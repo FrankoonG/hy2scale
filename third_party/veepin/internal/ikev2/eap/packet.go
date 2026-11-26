@@ -1,6 +1,7 @@
 package eap
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 )
@@ -169,4 +170,14 @@ func upperHex(b []byte) string {
 		out[i*2+1] = hexDigits[c&0x0f]
 	}
 	return string(out)
+}
+
+// authFailedMessage is the MSCHAPv2 failure text for a rejected credential. C
+// must be a 16-octet challenge in hex (RFC 2759 6): strongSwan rejects any
+// other value as an "invalid challenge" and logs that instead of the
+// authentication failure. (hy2scale P18)
+func authFailedMessage() string {
+	var c [16]byte
+	_, _ = rand.Read(c[:])
+	return "E=691 R=0 C=" + upperHex(c[:]) + " V=3 M=Authentication failed"
 }

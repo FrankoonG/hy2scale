@@ -130,6 +130,14 @@ type Handler interface {
 	Failed(error)
 }
 
+// Rekeyer is implemented by a Handler that takes a Quick Mode the initiator
+// runs again over the established IKE SA: the replacement ESP SA a client
+// negotiates before the first one's lifetime runs out. A Handler without it
+// leaves such a Quick Mode unanswered, as before. (hy2scale P18)
+type Rekeyer interface {
+	Rekeyed(Result)
+}
+
 // Config parameters one IKE session.
 type Config struct {
 	Role Role
@@ -167,6 +175,10 @@ type Config struct {
 	Send    func(msg []byte, natt bool) error
 	Handler Handler
 	Logger  *vlog.Logger
+	// StartFloated says the first message already arrived on the NAT-T port
+	// (a client re-authenticating over the NAT mapping it is using), so every
+	// reply goes there with the non-ESP marker. (hy2scale P18)
+	StartFloated bool
 }
 
 type sessionState int
@@ -264,6 +276,17 @@ type Session struct {
 	lastSentNATT bool
 	timer        *time.Timer
 	retries      int
+	sends        int // transmit count, to tell whether a handler replied
+
+	// hy2scale P18: the last inbound message accepted and the reply it got. A
+	// retransmission of it (the reply was lost) is answered with the same
+	// reply instead of being fed to a handler that has moved on.
+	lastIn, lastReply []byte
+	lastReplyNATT     bool
+
+	// hy2scale P18: the message ID of a rekey Quick Mode in flight on the
+	// established SA (0: none).
+	rekeyMsgID uint32
 }
 
 // InitiatorCookie extracts the initiator cookie that opens every ISAKMP header.
@@ -282,7 +305,7 @@ func InitiatorCookie(msg []byte) ([8]byte, bool) {
 // begins on the first inbound message.
 func NewSession(cfg Config) *Session {
 	logger := cfg.Logger
-	return &Session{cfg: cfg, logger: logger, psk: cfg.PSK}
+	return &Session{cfg: cfg, logger: logger, psk: cfg.PSK, floated: cfg.StartFloated}
 }
 
 // Start begins phase 1 (initiator only).
@@ -329,12 +352,42 @@ func (s *Session) HandleInbound(pkt []byte) (authenticated bool) {
 	if err != nil {
 		return false
 	}
-	// An established session still has one live exchange: the Informational one
-	// carrying dead-peer detection. Everything else after phase 2 is ignored.
+	// hy2scale P18: a retransmission of the message last accepted means our
+	// reply to it was lost; send the reply again.
+	if s.lastIn != nil && subtle.ConstantTimeCompare(s.lastIn, pkt) == 1 {
+		if s.lastReply != nil {
+			_ = s.cfg.Send(s.lastReply, s.lastReplyNATT)
+		}
+		return false
+	}
+	sends := s.sends
+	defer func() {
+		if s.state == stFailed {
+			return
+		}
+		if s.sends != sends && s.lastSent != nil {
+			s.lastIn = append([]byte(nil), pkt...)
+			s.lastReply, s.lastReplyNATT = s.lastSent, s.lastSentNATT
+		}
+	}()
+	// An established session still has two live exchanges: the Informational
+	// one carrying dead-peer detection, and a Quick Mode the initiator runs
+	// again to replace the ESP SA before it expires (hy2scale P18). Everything
+	// else after phase 2 is ignored.
 	if s.state == stDone {
 		if h.exchange == exchangeInformational && h.flags&flagEncryption != 0 {
 			if derr := s.handleDPD(h, first, rest); derr != nil {
 				s.logger.Printf("ikev1: DPD: %v", derr)
+				return false
+			}
+			return true
+		}
+		if h.exchange == exchangeQuick && h.flags&flagEncryption != 0 && s.cfg.Role == Responder {
+			if _, ok := s.cfg.Handler.(Rekeyer); !ok {
+				return false
+			}
+			if rerr := s.handleRekey(h, first, rest); rerr != nil {
+				s.logger.Printf("ikev1: rekey: %v", rerr)
 				return false
 			}
 			return true
@@ -410,6 +463,7 @@ func (s *Session) expectedExchange() uint8 {
 func (s *Session) transmit(msg []byte) error {
 	s.lastSent = msg
 	s.lastSentNATT = s.floated
+	s.sends++
 	s.retries = 0
 	s.armTimer()
 	return s.cfg.Send(msg, s.floated)

@@ -1,12 +1,15 @@
 package l2tp
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/xen0bit/veepin/dataplane"
 	"github.com/xen0bit/veepin/internal/ikev1"
@@ -118,6 +121,7 @@ func (s *Server) mtu() int {
 // Serve runs the data path until Close. It blocks.
 func (s *Server) Serve() error {
 	go s.tunLoop()
+	go s.janitor() // hy2scale P18
 	go s.recvIKE()
 	s.recvNATT()
 	return nil
@@ -190,7 +194,7 @@ func (s *Server) dispatchIKE(msg []byte, addr *net.UDPAddr, natt bool) {
 	if !ok {
 		return
 	}
-	p := s.peerFor(cookie, addr)
+	p := s.peerFor(cookie, addr, natt)
 	if p == nil {
 		// Refused by admission control; already logged.
 		return
@@ -211,6 +215,7 @@ func (s *Server) dispatchIKE(msg []byte, addr *net.UDPAddr, natt bool) {
 	// redirect the tunnel.
 	if p.ike.HandleInbound(msg) {
 		p.noteIKEAddr(addr, natt)
+		p.touch()
 	}
 }
 
@@ -220,7 +225,7 @@ func (s *Server) dispatchIKE(msg []byte, addr *net.UDPAddr, natt bool) {
 // This is where an unauthenticated peer makes the server allocate: the cookie is
 // chosen by the initiator, so without a bound, traffic with a varying cookie
 // creates one IKE responder -- with its Diffie-Hellman state -- per message.
-func (s *Server) peerFor(cookie [8]byte, addr *net.UDPAddr) *serverPeer {
+func (s *Server) peerFor(cookie [8]byte, addr *net.UDPAddr, natt bool) *serverPeer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p, ok := s.byCookie[cookie]; ok {
@@ -240,16 +245,26 @@ func (s *Server) peerFor(cookie [8]byte, addr *net.UDPAddr) *serverPeer {
 		// NAT-T port itself, which an un-NATed peer does.
 		nattAddr: &net.UDPAddr{IP: addr.IP, Port: nattPort},
 	}
+	p.touch()
+	localPort := uint16(defaultIKEPort)
+	if natt {
+		// hy2scale P18: a client re-authenticating ahead of expiry starts Main
+		// Mode on the NAT-T port it already uses. Answer it there: a reply
+		// from 500 is dropped by the client.
+		p.nattAddr = addr
+		localPort = nattPort
+	}
 	p.ike = ikev1.NewSession(ikev1.Config{
-		Role:      ikev1.Responder,
-		PSK:       s.cfg.PSK,
-		LocalIP:   s.localIPFor(addr),
-		PeerIP:    addr.IP,
-		LocalPort: defaultIKEPort,
-		PeerPort:  uint16(addr.Port),
-		Send:      p.sendIKE,
-		Handler:   p,
-		Logger:    s.logger,
+		Role:         ikev1.Responder,
+		PSK:          s.cfg.PSK,
+		LocalIP:      s.localIPFor(addr),
+		PeerIP:       addr.IP,
+		LocalPort:    localPort,
+		PeerPort:     uint16(addr.Port),
+		Send:         p.sendIKE,
+		Handler:      p,
+		Logger:       s.logger,
+		StartFloated: natt,
 	})
 	s.byCookie[cookie] = p
 	s.logger.Printf("l2tp: new peer %s (cookie %x)", addr, cookie)
@@ -323,14 +338,42 @@ func (s *Server) removePeer(p *serverPeer, err error) {
 		return
 	}
 	delete(s.byCookie, p.cookie)
-	if p.inSPI != 0 {
-		delete(s.bySPI, p.inSPI)
-		defer s.nattConn.ClaimESP(p.inSPI, false) // hy2scale P12, after the unlock
+	p.mu.Lock()
+	spis := []uint32{p.inSPI, p.prevSPI}
+	d := p.delegate
+	p.mu.Unlock()
+	for _, spi := range spis {
+		if spi != 0 && s.bySPI[spi] == p {
+			delete(s.bySPI, spi)
+			defer s.nattConn.ClaimESP(spi, false) // hy2scale P12, after the unlock
+		}
 	}
 	if v4 := p.innerIP.To4(); v4 != nil {
 		delete(s.byIP, binary.BigEndian.Uint32(v4))
 	}
+	// hy2scale P18: peers a re-authentication tied to this one go with it.
+	var linked []*serverPeer
+	for _, q := range s.byCookie {
+		q.mu.Lock()
+		if q.delegate == p {
+			linked = append(linked, q)
+		}
+		q.mu.Unlock()
+	}
 	s.mu.Unlock()
+	if d != nil {
+		d.mu.Lock()
+		carried := d.via == p
+		d.mu.Unlock()
+		if carried {
+			linked = append(linked, d) // its tunnel ran over this peer's SA
+		}
+	}
+	defer func() {
+		for _, q := range linked {
+			s.removePeer(q, fmt.Errorf("linked peer %s gone", p.addr))
+		}
+	}()
 
 	if p.innerIP != nil {
 		if s.cfg.OnSession != nil && p.up.Load() {
@@ -402,9 +445,20 @@ type serverPeer struct {
 	nattAddr *net.UDPAddr // where floated IKE and ESP go
 	sa       *esp.SA
 	inSPI    uint32
-	tunnel   *Tunnel
-	ppp      *ppp.ServerSession
-	innerIP  net.IP
+	// hy2scale P18: the SA a rekey replaced, still accepted inbound until the
+	// next rekey, since the client may send on it a little longer.
+	prev    *esp.SA
+	prevSPI uint32
+	// hy2scale P18: a client that re-authenticates (new IKE SA, new ESP SA)
+	// but keeps its L2TP tunnel reaches here through a new peer. That peer's
+	// delegate is the peer owning the tunnel, whose via is the peer whose SA
+	// the tunnel now runs over.
+	delegate, via *serverPeer
+	lastRx        atomic.Int64 // unix nanos of the last authenticated inbound
+	probing       atomic.Bool
+	tunnel        *Tunnel
+	ppp           *ppp.ServerSession
+	innerIP       net.IP
 
 	// up is set when PPP reports the network up, which it does only after
 	// MS-CHAPv2 has succeeded and IPCP has opened. Until then no IP frame from
@@ -467,25 +521,204 @@ func (p *serverPeer) established() bool {
 // can follow the peer's address on that and nothing weaker.
 func (p *serverPeer) handleESP(pkt []byte) (authenticated bool) {
 	p.mu.Lock()
-	sa, tun := p.sa, p.tunnel
+	sa, d := p.sa, p.delegate
+	if p.prev != nil && len(pkt) >= 4 && binary.BigEndian.Uint32(pkt[:4]) == p.prevSPI {
+		sa = p.prev // hy2scale P18
+	}
 	p.mu.Unlock()
-	if sa == nil || tun == nil {
+	if sa == nil {
 		return false
 	}
 	inner, nh, err := sa.Decapsulate(pkt)
 	if err != nil {
 		return false
 	}
+	p.touch()
 	if nh != ipProtoUDP {
 		return true // authentic, just not L2TP: nothing to deliver
 	}
 	if l2, port, ok := unwrapUDP(inner); ok {
+		// hy2scale P18: a re-authenticated client's L2TP still belongs to the
+		// tunnel it opened over its earlier IKE SA.
+		target := p
+		if d != nil {
+			target = d
+		} else if o := p.srv.adopt(p, l2); o != nil {
+			target = o
+		}
+		target.touch()
+		target.mu.Lock()
+		tun := target.tunnel
+		target.mu.Unlock()
+		if tun == nil {
+			return true
+		}
 		// hy2scale P9: replies go back to the port the peer's L2TP sent from.
 		// Only an authenticated packet gets here, so this cannot be steered.
-		p.l2tpPort.Store(uint32(port))
+		target.l2tpPort.Store(uint32(port))
 		tun.HandleInbound(l2)
 	}
 	return true
+}
+
+// touch records authenticated inbound traffic. (hy2scale P18)
+func (p *serverPeer) touch() { p.lastRx.Store(time.Now().UnixNano()) }
+
+func (p *serverPeer) idle(now time.Time) time.Duration {
+	return now.Sub(time.Unix(0, p.lastRx.Load()))
+}
+
+// Rekeyed installs the ESP SA a Quick Mode on the established IKE SA
+// negotiated. Outbound moves to it at once (the initiator holds its inbound
+// half since QM2); the SA it replaces stays accepted inbound until the next
+// rekey. (hy2scale P18)
+func (p *serverPeer) Rekeyed(r ikev1.Result) {
+	sa := newESPSA(r)
+	p.mu.Lock()
+	if p.sa == nil {
+		p.mu.Unlock()
+		return
+	}
+	drop := p.prevSPI
+	p.prev, p.prevSPI = p.sa, p.inSPI
+	p.sa, p.inSPI = sa, r.InSPI
+	p.mu.Unlock()
+	p.srv.mapSPI(r.InSPI, p)
+	p.srv.nattConn.ClaimESP(r.InSPI, true) // hy2scale P12
+	if drop != 0 {
+		p.srv.mu.Lock()
+		if p.srv.bySPI[drop] == p {
+			delete(p.srv.bySPI, drop)
+		}
+		p.srv.mu.Unlock()
+		p.srv.nattConn.ClaimESP(drop, false)
+	}
+	p.srv.logger.Printf("l2tp: IPsec SA rekeyed with %s (spi in=%#x out=%#x)", p.addr, r.InSPI, r.OutSPI)
+}
+
+// peersExcept snapshots every peer but p.
+func (s *Server) peersExcept(p *serverPeer) []*serverPeer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*serverPeer, 0, len(s.byCookie))
+	for _, q := range s.byCookie {
+		if q != p {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// adopt finds the tunnel an L2TP datagram from a newly keyed peer belongs to
+// when it is not the peer's own: the client re-authenticated (new IKE SA and
+// ESP SA) but kept the L2TP tunnel it opened over its earlier IKE SA, which a
+// fresh tunnel here would discard. Only the same client qualifies: the same
+// outer address, and the tunnel ID this server assigned to a tunnel that
+// carried a session. The new peer then carries that tunnel. (hy2scale P18)
+func (s *Server) adopt(p *serverPeer, l2 []byte) *serverPeer {
+	h, err := parseHeader(l2)
+	if err != nil || h.tunnelID == 0 {
+		return nil
+	}
+	p.mu.Lock()
+	own, ip := p.tunnel, p.addr.IP
+	p.mu.Unlock()
+	if own != nil && own.LocalTunnelID() == h.tunnelID {
+		return nil
+	}
+	for _, q := range s.peersExcept(p) {
+		q.mu.Lock()
+		ok := q.delegate == nil && q.tunnel != nil && q.ppp != nil &&
+			q.tunnel.LocalTunnelID() == h.tunnelID && q.addr.IP.Equal(ip)
+		if ok {
+			q.via = p
+		}
+		q.mu.Unlock()
+		if !ok {
+			continue
+		}
+		p.mu.Lock()
+		p.delegate = q
+		p.mu.Unlock()
+		s.logger.Printf("l2tp: %s re-authenticated; its L2TP tunnel continues over the new SA", p.addr)
+		return q
+	}
+	return nil
+}
+
+// supersede drops the peers a new session from the same client address
+// replaces: a client that reconnects from scratch leaves its earlier peer
+// behind, and nothing else says that one is gone. (hy2scale P18)
+func (s *Server) supersede(p *serverPeer) {
+	p.mu.Lock()
+	at := p.nattAddr
+	p.mu.Unlock()
+	for _, q := range s.peersExcept(p) {
+		q.mu.Lock()
+		stale := q.delegate == nil && q.tunnel != nil &&
+			q.nattAddr.Port == at.Port && q.nattAddr.IP.Equal(at.IP)
+		q.mu.Unlock()
+		if stale {
+			s.removePeer(q, errors.New("superseded by a new session from the same client"))
+		}
+	}
+}
+
+// janitor removes peers whose client has gone without a word. Nothing in the
+// protocol ends a session whose client simply disappears, so an established
+// peer gone quiet is probed with an L2TP HELLO, which a live client must
+// acknowledge, and removed when it does not. (hy2scale P18)
+func (s *Server) janitor() {
+	const (
+		every      = 30 * time.Second
+		quiet      = 3 * time.Minute // probe an established peer quiet this long
+		noSession  = 5 * time.Minute // keyed but no L2TP session
+		noSA       = 2 * time.Hour   // phase 1 only (re-authenticated ahead of use)
+		retired    = 2 * time.Minute // a carrier the tunnel has moved on from
+		helloAwait = 45 * time.Second
+	)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-t.C:
+		}
+		now := time.Now()
+		for _, q := range s.peersExcept(nil) {
+			q.mu.Lock()
+			d, keyed, tun, ps := q.delegate, q.sa != nil, q.tunnel, q.ppp
+			q.mu.Unlock()
+			idle := q.idle(now)
+			switch {
+			case d != nil:
+				d.mu.Lock()
+				current := d.via == q
+				d.mu.Unlock()
+				if !current && idle > retired {
+					s.removePeer(q, errors.New("re-authenticated again"))
+				}
+			case !keyed:
+				if idle > noSA {
+					s.removePeer(q, fmt.Errorf("no IPsec SA after %v", idle.Round(time.Second)))
+				}
+			case tun == nil || ps == nil:
+				if idle > noSession {
+					s.removePeer(q, fmt.Errorf("no L2TP session after %v", idle.Round(time.Second)))
+				}
+			case idle > quiet && q.probing.CompareAndSwap(false, true):
+				go func(q *serverPeer, tun *Tunnel) {
+					defer q.probing.Store(false)
+					ctx, cancel := context.WithTimeout(context.Background(), helloAwait)
+					defer cancel()
+					if err := tun.SendHello(ctx); err != nil {
+						s.removePeer(q, fmt.Errorf("no answer to an L2TP HELLO: %w", err))
+					}
+				}(q, tun)
+			}
+		}
+	}
 }
 
 // --- ikev1.Handler ---
@@ -505,8 +738,14 @@ func (p *serverPeer) Failed(err error) { p.srv.removePeer(p, err) }
 
 func (p *serverPeer) espSend(l2tp []byte) error {
 	p.mu.Lock()
-	sa, to := p.sa, p.nattAddr
+	sa, to, via := p.sa, p.nattAddr, p.via
 	p.mu.Unlock()
+	if via != nil {
+		// hy2scale P18: the tunnel now runs over a re-authenticated peer's SA.
+		via.mu.Lock()
+		sa, to = via.sa, via.nattAddr
+		via.mu.Unlock()
+	}
 	if sa == nil {
 		return errors.New("l2tp: ESP SA not ready")
 	}
@@ -590,6 +829,7 @@ func (h serverPPP) NetworkUp() {
 	// Mapped only now, so the TUN routes nothing to a peer that has not
 	// authenticated.
 	h.p.srv.mapIP(ip, h.p)
+	h.p.srv.supersede(h.p) // hy2scale P18
 	if cb := h.p.srv.cfg.OnSession; cb != nil {
 		h.p.mu.Lock()
 		user, a := h.p.user, h.p.inner4

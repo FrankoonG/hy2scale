@@ -1,6 +1,6 @@
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/credential.go b/dataplane/credential.go
 --- a/dataplane/credential.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/credential.go	2026-11-20 16:01:31.027375100 +1100
++++ b/dataplane/credential.go	2026-11-27 00:04:38.698095600 +1100
 @@ -0,0 +1,9 @@
 +package dataplane
 +
@@ -13,7 +13,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/cred
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/device.go b/dataplane/device.go
 --- a/dataplane/device.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/device.go	2026-11-20 16:01:31.030464800 +1100
++++ b/dataplane/device.go	2026-11-27 00:04:38.798653300 +1100
 @@ -0,0 +1,21 @@
 +package dataplane
 +
@@ -37,8 +37,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/devi
 +
 +var _ Device = (*TUN)(nil)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pktconn_linux.go b/dataplane/pktconn_linux.go
---- a/dataplane/pktconn_linux.go	2026-11-20 16:01:29.054192000 +1100
-+++ b/dataplane/pktconn_linux.go	2026-11-20 16:01:31.073200500 +1100
+--- a/dataplane/pktconn_linux.go	2026-11-27 00:04:40.245434500 +1100
++++ b/dataplane/pktconn_linux.go	2026-11-27 00:04:40.140614200 +1100
 @@ -57,6 +57,8 @@
  // It is a drop-in for the subset of *net.UDPConn these servers use.
  type PacketConn struct {
@@ -152,8 +152,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pktc
  func (p *PacketConn) remember(from *net.UDPAddr, local netip.Addr) {
  	ap, ok := addrPortOf(from)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pump.go b/dataplane/pump.go
---- a/dataplane/pump.go	2026-11-20 16:01:29.116612600 +1100
-+++ b/dataplane/pump.go	2026-11-20 16:01:31.100388000 +1100
+--- a/dataplane/pump.go	2026-11-27 00:04:41.049742400 +1100
++++ b/dataplane/pump.go	2026-11-27 00:04:40.945206300 +1100
 @@ -715,6 +715,10 @@
  		p.runVnet()
  		return
@@ -238,7 +238,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pump
  // it. Packets that are neither IPv4 nor IPv6, and packets matching no route, are
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/virtual.go b/dataplane/virtual.go
 --- a/dataplane/virtual.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/virtual.go	2026-11-20 16:01:31.190667200 +1100
++++ b/dataplane/virtual.go	2026-11-27 00:04:42.961473000 +1100
 @@ -0,0 +1,74 @@
 +package dataplane
 +
@@ -315,8 +315,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/virt
 +	return n, from, err
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.go b/ikev2/server.go
---- a/ikev2/server.go	2026-11-20 16:01:29.303014700 +1100
-+++ b/ikev2/server.go	2026-11-20 16:01:31.269055900 +1100
+--- a/ikev2/server.go	2026-11-27 00:04:43.550548000 +1100
++++ b/ikev2/server.go	2026-11-27 00:04:43.447127200 +1100
 @@ -95,6 +95,20 @@
  	// Logger receives progress logs; nil discards them.
  	Logger *slog.Logger
@@ -399,7 +399,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  		ike: srv, pump: pump, tun: tun,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/cryptoutil/modp_more.go b/internal/cryptoutil/modp_more.go
 --- a/internal/cryptoutil/modp_more.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/cryptoutil/modp_more.go	2026-11-20 16:01:31.327072200 +1100
++++ b/internal/cryptoutil/modp_more.go	2026-11-27 00:04:44.691752200 +1100
 @@ -0,0 +1,73 @@
 +package cryptoutil
 +
@@ -474,9 +474,29 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/crypt
 +		"1F612970CEE2D7AFB81BDD762170481CD0069127D5B05AA9"+
 +		"93B4EA988D8FDDC186FFB7DC90A6C08F4DF435C934063199"+
 +		"FFFFFFFFFFFFFFFF", 16)
+diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/aggressive.go b/internal/ikev1/aggressive.go
+--- a/internal/ikev1/aggressive.go	2026-11-27 00:04:45.297726000 +1100
++++ b/internal/ikev1/aggressive.go	2026-11-27 00:04:45.197353600 +1100
+@@ -282,10 +282,16 @@
+ 	case s.cfg.ModeCfg:
+ 		s.xauthDone = true
+ 		s.state = stWaitCfgReq
++		s.stopTimer() // hy2scale P18, see below
+ 		return nil
+ 	default:
+ 		s.xauthDone = true
+ 		s.state = stWaitQM1
++		// hy2scale P18: our last phase-1 message needs no answer, so it must
++		// not time out. A client re-authenticating ahead of expiry may run
++		// Quick Mode only much later; a lost one is resent when the
++		// initiator retransmits the message it answered.
++		s.stopTimer()
+ 		return nil
+ 	}
+ }
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/const.go b/internal/ikev1/const.go
---- a/internal/ikev1/const.go	2026-11-20 16:01:29.443135200 +1100
-+++ b/internal/ikev1/const.go	2026-11-20 16:01:31.362834000 +1100
+--- a/internal/ikev1/const.go	2026-11-27 00:04:45.480112000 +1100
++++ b/internal/ikev1/const.go	2026-11-27 00:04:45.385384100 +1100
 @@ -77,8 +77,9 @@
  
  // ESP transform IDs (RFC 2407 section 4.4.4).
@@ -518,8 +538,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  // ID types (RFC 2407 section 4.6.2.1). ID_KEY_ID is an opaque octet string,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/crypto.go b/internal/ikev1/crypto.go
---- a/internal/ikev1/crypto.go	2026-11-20 16:01:29.457656900 +1100
-+++ b/internal/ikev1/crypto.go	2026-11-20 16:01:31.376503400 +1100
+--- a/internal/ikev1/crypto.go	2026-11-27 00:04:45.699817500 +1100
++++ b/internal/ikev1/crypto.go	2026-11-27 00:04:45.594086400 +1100
 @@ -3,8 +3,10 @@
  import (
  	"crypto/aes"
@@ -563,8 +583,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		return nil, fmt.Errorf("ikev1: unsupported hash %d", id)
  	}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/exchange.go b/internal/ikev1/exchange.go
---- a/internal/ikev1/exchange.go	2026-11-20 16:01:29.483826100 +1100
-+++ b/internal/ikev1/exchange.go	2026-11-20 16:01:31.392225400 +1100
+--- a/internal/ikev1/exchange.go	2026-11-27 00:04:46.092224400 +1100
++++ b/internal/ikev1/exchange.go	2026-11-27 00:04:45.996793600 +1100
 @@ -7,10 +7,7 @@
  // integKeyLen returns the HMAC key length in octets for an ESP integrity
  // transform.
@@ -587,7 +607,26 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	}
  	s.prop = prop
  	s.propNum = num
-@@ -388,21 +386,41 @@
+@@ -361,7 +359,18 @@
+ }
+ 
+ func (s *Session) respHandleQM1(h header, first uint8, rest []byte) error {
++	if err := s.respQM1(h, first, rest); err != nil {
++		return err
++	}
++	s.state = stWaitQM3
++	return nil
++}
++
++// respQM1 answers a QM1 with QM2, leaving the state alone so a rekey on an
++// established session can use it too. (hy2scale P18)
++func (s *Session) respQM1(h header, first uint8, rest []byte) error {
+ 	s.qmMsgID = h.messageID
++	s.qmShared = nil
+ 	s.qmIV = s.keys.quickModeIV(s.qmMsgID)
+ 	payloads, plain, consumed, err := s.recvDecrypt(&s.qmIV, first, rest)
+ 	if err != nil {
+@@ -388,21 +397,41 @@
  	if proto != protoESP || len(spi) != 4 {
  		return fmt.Errorf("ikev1: QM1 SA malformed")
  	}
@@ -634,21 +673,94 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	// Echo the two traffic-selector IDs if present.
  	for _, p := range payloads {
  		if p.typ == payloadID {
-@@ -433,8 +451,3 @@
- 	s.finish()
+@@ -412,11 +441,20 @@
+ 	_, contentChain := payloadChain(content)
+ 	hash2 := s.keys.prf.Apply(s.keys.skeyidA, concat(be32(s.qmMsgID), s.qmNi, contentChain))
+ 	msg := append([]payload{{typ: payloadHash, body: hash2}}, content...)
+-	s.state = stWaitQM3
+ 	return s.sendEncrypted(exchangeQuick, s.qmMsgID, &s.qmIV, msg)
+ }
+ 
+ func (s *Session) respHandleQM3(first uint8, rest []byte) error {
++	if err := s.respQM3(first, rest); err != nil {
++		return err
++	}
++	s.advance()
++	s.finish()
++	return nil
++}
++
++// respQM3 verifies QM3's HASH(3). (hy2scale P18)
++func (s *Session) respQM3(first uint8, rest []byte) error {
+ 	payloads, _, _, err := s.recvDecrypt(&s.qmIV, first, rest)
+ 	if err != nil {
+ 		return err
+@@ -429,12 +467,32 @@
+ 	if !constEq(want, hp.body) {
+ 		return fmt.Errorf("ikev1: QM HASH(3) verification failed")
+ 	}
+-	s.advance()
+-	s.finish()
  	return nil
  }
--
+ 
 -// withNum returns a copy of the ESP proposal — the number is set by the SA
 -// builder's transform index, so this is a passthrough kept for symmetry with the
 -// selection API.
 -func withNum(p espProposal, _ uint8) espProposal { return p }
++// handleRekey runs a Quick Mode the initiator starts on the established IKE
++// SA to replace the ESP SA (RFC 2409 5.5: any number of Quick Modes may run
++// under one phase-1 SA). QM1 is answered at once; QM3 completes it and hands
++// the new SA to the Handler's Rekeyed. A failure leaves the established
++// session and its current SA as they were. (hy2scale P18)
++func (s *Session) handleRekey(h header, first uint8, rest []byte) error {
++	if s.rekeyMsgID != 0 && h.messageID == s.rekeyMsgID {
++		if err := s.respQM3(first, rest); err != nil {
++			return err
++		}
++		s.rekeyMsgID = 0
++		r := s.result()
++		s.logger.Printf("ikev1: ESP SA rekeyed (spi in=%#x out=%#x)", r.InSPI, r.OutSPI)
++		s.cfg.Handler.(Rekeyer).Rekeyed(r)
++		return nil
++	}
++	s.rekeyMsgID = 0
++	if err := s.respQM1(h, first, rest); err != nil {
++		return err
++	}
++	s.rekeyMsgID = h.messageID
++	// Nothing retransmits QM2 on a timer here (an established session has no
++	// timer); a QM1 retransmission gets it again from HandleInbound.
++	s.stopTimer()
++	return nil
++}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/helpers.go b/internal/ikev1/helpers.go
---- a/internal/ikev1/helpers.go	2026-11-20 16:01:29.501008300 +1100
-+++ b/internal/ikev1/helpers.go	2026-11-20 16:01:31.408648900 +1100
-@@ -74,11 +74,12 @@
+--- a/internal/ikev1/helpers.go	2026-11-27 00:04:46.274334700 +1100
++++ b/internal/ikev1/helpers.go	2026-11-27 00:04:46.178945400 +1100
+@@ -73,12 +73,33 @@
+ // finish derives the ESP keying material for both directions and reports the SA
  // to the handler.
  func (s *Session) finish() {
++	r := s.result()
++	s.state = stDone
++	if s.timer != nil {
++		s.timer.Stop()
++		s.timer = nil
++	}
++	s.cfg.Handler.Established(r)
++}
++
++// stopTimer stops retransmitting without forgetting the last message, which a
++// retransmitted request still gets back. (hy2scale P18)
++func (s *Session) stopTimer() {
++	if s.timer != nil {
++		s.timer.Stop()
++		s.timer = nil
++	}
++}
++
++// result is the ESP SA the last Quick Mode keyed. (hy2scale P18)
++func (s *Session) result() Result {
  	encrID, keyLn, integID := espResultIDs(s.esp)
 -	encKeyLen := int(keyLn) / 8
 +	encKeyLen := espEncKeyLen(s.esp) // hy2scale P8: AES-GCM adds its salt
@@ -662,7 +774,21 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  	r := Result{
  		EncrID: encrID, EncrKeyLn: keyLn, IntegID: integID,
-@@ -115,9 +116,17 @@
+@@ -89,12 +110,7 @@
+ 		ModeCfg: s.assigned,
+ 		User:    s.xauthUser,
+ 	}
+-	s.state = stDone
+-	if s.timer != nil {
+-		s.timer.Stop()
+-		s.timer = nil
+-	}
+-	s.cfg.Handler.Established(r)
++	return r
+ }
+ 
+ // defaultESPProposals is what this session offers in Quick Mode, in the
+@@ -115,9 +131,17 @@
  func espResultIDs(p espProposal) (encrID, keyLn, integID uint16) {
  	encrID = espEncrAESCBC
  	keyLn = p.keyBits
@@ -682,7 +808,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		integID = espAuthHMACSHA196
  	}
  	return encrID, keyLn, integID
-@@ -153,15 +162,18 @@
+@@ -153,15 +177,18 @@
  // PSK to an XAuth profile would skip it, and a peer that offers XAuth to a
  // profile with no credentials to give would stall — both are better refused
  // here, where the reason is still legible.
@@ -704,7 +830,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  			return p, t.num, true
  		}
  	}
-@@ -170,12 +182,13 @@
+@@ -170,12 +197,13 @@
  
  func espPropFromAttrs(transformID uint8, attrs []attr) (espProposal, bool) {
  	auth, ok := basicAttrOf(attrs, ipsecAttrAuthAlg)
@@ -720,7 +846,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  }
  
  // supportedESP reports whether a phase-2 proposal matches the profile. The
-@@ -189,17 +202,32 @@
+@@ -189,17 +217,32 @@
  	} else {
  		okEncap = p.encap == encapUDPTransport || p.encap == encapTransport || p.encap == encapUDPTransportDraft
  	}
@@ -762,8 +888,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  // phase2Selectors are the traffic selectors Quick Mode names, local first.
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/keymat.go b/internal/ikev1/keymat.go
---- a/internal/ikev1/keymat.go	2026-11-20 16:01:29.529543800 +1100
-+++ b/internal/ikev1/keymat.go	2026-11-20 16:01:31.427449400 +1100
+--- a/internal/ikev1/keymat.go	2026-11-27 00:04:46.661657200 +1100
++++ b/internal/ikev1/keymat.go	2026-11-27 00:04:46.549622600 +1100
 @@ -95,8 +95,11 @@
  //
  // It returns n octets, from which the caller slices the encryption then the
@@ -779,8 +905,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	out := append([]byte(nil), block...)
  	for len(out) < n {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/sa.go b/internal/ikev1/sa.go
---- a/internal/ikev1/sa.go	2026-11-20 16:01:29.588364400 +1100
-+++ b/internal/ikev1/sa.go	2026-11-20 16:01:31.450362500 +1100
+--- a/internal/ikev1/sa.go	2026-11-27 00:04:47.446269400 +1100
++++ b/internal/ikev1/sa.go	2026-11-27 00:04:47.348300600 +1100
 @@ -15,6 +15,10 @@
  	group       uint16 // groupMODP2048 / groupMODP1024
  	auth        uint16 // authPSK
@@ -923,9 +1049,35 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		basicAttr(ipsecAttrEncapMode, p.encap),
  		basicAttr(ipsecAttrAuthAlg, p.authAlg),
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/session.go b/internal/ikev1/session.go
---- a/internal/ikev1/session.go	2026-11-20 16:01:29.603443900 +1100
-+++ b/internal/ikev1/session.go	2026-11-20 16:01:31.467670300 +1100
-@@ -255,6 +255,7 @@
+--- a/internal/ikev1/session.go	2026-11-27 00:04:47.640845400 +1100
++++ b/internal/ikev1/session.go	2026-11-27 00:04:47.536558100 +1100
+@@ -130,6 +130,14 @@
+ 	Failed(error)
+ }
+ 
++// Rekeyer is implemented by a Handler that takes a Quick Mode the initiator
++// runs again over the established IKE SA: the replacement ESP SA a client
++// negotiates before the first one's lifetime runs out. A Handler without it
++// leaves such a Quick Mode unanswered, as before. (hy2scale P18)
++type Rekeyer interface {
++	Rekeyed(Result)
++}
++
+ // Config parameters one IKE session.
+ type Config struct {
+ 	Role Role
+@@ -167,6 +175,10 @@
+ 	Send    func(msg []byte, natt bool) error
+ 	Handler Handler
+ 	Logger  *vlog.Logger
++	// StartFloated says the first message already arrived on the NAT-T port
++	// (a client re-authenticating over the NAT mapping it is using), so every
++	// reply goes there with the non-ESP marker. (hy2scale P18)
++	StartFloated bool
+ }
+ 
+ type sessionState int
+@@ -255,6 +267,7 @@
  	qmNi, qmNr []byte
  	inSPI      uint32 // our inbound ESP SPI
  	outSPI     uint32 // peer's inbound ESP SPI (stamped on our outbound ESP)
@@ -933,9 +1085,92 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  	// Retransmission of the last message we sent. lastSentNATT pins it to the
  	// port it originally went out on: the responder floats immediately after
+@@ -263,6 +276,17 @@
+ 	lastSentNATT bool
+ 	timer        *time.Timer
+ 	retries      int
++	sends        int // transmit count, to tell whether a handler replied
++
++	// hy2scale P18: the last inbound message accepted and the reply it got. A
++	// retransmission of it (the reply was lost) is answered with the same
++	// reply instead of being fed to a handler that has moved on.
++	lastIn, lastReply []byte
++	lastReplyNATT     bool
++
++	// hy2scale P18: the message ID of a rekey Quick Mode in flight on the
++	// established SA (0: none).
++	rekeyMsgID uint32
+ }
+ 
+ // InitiatorCookie extracts the initiator cookie that opens every ISAKMP header.
+@@ -281,7 +305,7 @@
+ // begins on the first inbound message.
+ func NewSession(cfg Config) *Session {
+ 	logger := cfg.Logger
+-	return &Session{cfg: cfg, logger: logger, psk: cfg.PSK}
++	return &Session{cfg: cfg, logger: logger, psk: cfg.PSK, floated: cfg.StartFloated}
+ }
+ 
+ // Start begins phase 1 (initiator only).
+@@ -328,8 +352,28 @@
+ 	if err != nil {
+ 		return false
+ 	}
+-	// An established session still has one live exchange: the Informational one
+-	// carrying dead-peer detection. Everything else after phase 2 is ignored.
++	// hy2scale P18: a retransmission of the message last accepted means our
++	// reply to it was lost; send the reply again.
++	if s.lastIn != nil && subtle.ConstantTimeCompare(s.lastIn, pkt) == 1 {
++		if s.lastReply != nil {
++			_ = s.cfg.Send(s.lastReply, s.lastReplyNATT)
++		}
++		return false
++	}
++	sends := s.sends
++	defer func() {
++		if s.state == stFailed {
++			return
++		}
++		if s.sends != sends && s.lastSent != nil {
++			s.lastIn = append([]byte(nil), pkt...)
++			s.lastReply, s.lastReplyNATT = s.lastSent, s.lastSentNATT
++		}
++	}()
++	// An established session still has two live exchanges: the Informational
++	// one carrying dead-peer detection, and a Quick Mode the initiator runs
++	// again to replace the ESP SA before it expires (hy2scale P18). Everything
++	// else after phase 2 is ignored.
+ 	if s.state == stDone {
+ 		if h.exchange == exchangeInformational && h.flags&flagEncryption != 0 {
+ 			if derr := s.handleDPD(h, first, rest); derr != nil {
+@@ -338,6 +382,16 @@
+ 			}
+ 			return true
+ 		}
++		if h.exchange == exchangeQuick && h.flags&flagEncryption != 0 && s.cfg.Role == Responder {
++			if _, ok := s.cfg.Handler.(Rekeyer); !ok {
++				return false
++			}
++			if rerr := s.handleRekey(h, first, rest); rerr != nil {
++				s.logger.Printf("ikev1: rekey: %v", rerr)
++				return false
++			}
++			return true
++		}
+ 		return false
+ 	}
+ 	if err := s.dispatch(h, first, rest); err != nil {
+@@ -409,6 +463,7 @@
+ func (s *Session) transmit(msg []byte) error {
+ 	s.lastSent = msg
+ 	s.lastSentNATT = s.floated
++	s.sends++
+ 	s.retries = 0
+ 	s.armTimer()
+ 	return s.cfg.Send(msg, s.floated)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/suites.go b/internal/ikev1/suites.go
 --- a/internal/ikev1/suites.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ikev1/suites.go	2026-11-20 16:01:31.484179500 +1100
++++ b/internal/ikev1/suites.go	2026-11-27 00:04:47.732065900 +1100
 @@ -0,0 +1,133 @@
 +package ikev1
 +
@@ -1070,9 +1305,34 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
 +	}
 +	return b.String()
 +}
+diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/eap/packet.go b/internal/ikev2/eap/packet.go
+--- a/internal/ikev2/eap/packet.go	2026-11-27 00:04:48.965721900 +1100
++++ b/internal/ikev2/eap/packet.go	2026-11-27 00:04:48.860156500 +1100
+@@ -1,6 +1,7 @@
+ package eap
+ 
+ import (
++	"crypto/rand"
+ 	"encoding/binary"
+ 	"fmt"
+ )
+@@ -170,3 +171,13 @@
+ 	}
+ 	return string(out)
+ }
++
++// authFailedMessage is the MSCHAPv2 failure text for a rejected credential. C
++// must be a 16-octet challenge in hex (RFC 2759 6): strongSwan rejects any
++// other value as an "invalid challenge" and logs that instead of the
++// authentication failure. (hy2scale P18)
++func authFailedMessage() string {
++	var c [16]byte
++	_, _ = rand.Read(c[:])
++	return "E=691 R=0 C=" + upperHex(c[:]) + " V=3 M=Authentication failed"
++}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/eap/server.go b/internal/ikev2/eap/server.go
---- a/internal/ikev2/eap/server.go	2026-11-20 16:01:29.715533900 +1100
-+++ b/internal/ikev2/eap/server.go	2026-11-20 16:01:31.539835400 +1100
+--- a/internal/ikev2/eap/server.go	2026-11-27 00:04:49.168263900 +1100
++++ b/internal/ikev2/eap/server.go	2026-11-27 00:04:49.064911200 +1100
 @@ -4,18 +4,20 @@
  	"crypto/rand"
  	"crypto/subtle"
@@ -1098,7 +1358,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	// MSK is the 64-octet Master Session Key, used by IKEv2 as the shared
  	// secret for the final AUTH payloads. Valid only when Success is true.
  	MSK []byte
-@@ -123,7 +125,7 @@
+@@ -123,24 +125,34 @@
  		return Packet{}, false, err
  	}
  
@@ -1107,7 +1367,10 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	if !ok {
  		s.result = Result{Success: false, Username: fields.Name}
  		s.state = stateDone
-@@ -133,9 +135,19 @@
+ 		return Packet{
+ 			Code: CodeRequest, Identifier: nextID(resp.Identifier), Type: TypeMSCHAPv2,
+-			Data: mschapFailure(s.mschapID, "E=691 R=0 C=0 V=3 M=Authentication failed"),
++			Data: mschapFailure(s.mschapID, authFailedMessage()),
  		}, false, nil
  	}
  
@@ -1130,6 +1393,12 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  		s.result = Result{Success: false, Username: fields.Name}
  		s.state = stateDone
  		return Packet{
+ 			Code: CodeRequest, Identifier: nextID(resp.Identifier), Type: TypeMSCHAPv2,
+-			Data: mschapFailure(s.mschapID, "E=691 R=0 C=0 V=3 M=Authentication failed"),
++			Data: mschapFailure(s.mschapID, authFailedMessage()),
+ 		}, false, nil
+ 	}
+ 
 @@ -154,7 +166,7 @@
  		fields.PeerChallenge, s.authChallenge, fields.Name)
  	s.result = Result{
@@ -1140,8 +1409,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	}
  	s.state = stateSuccessSent
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/child_info.go b/internal/ikev2/ike/child_info.go
---- a/internal/ikev2/ike/child_info.go	2026-11-20 16:01:29.811484900 +1100
-+++ b/internal/ikev2/ike/child_info.go	2026-11-20 16:01:31.608382100 +1100
+--- a/internal/ikev2/ike/child_info.go	2026-11-27 00:04:50.347193800 +1100
++++ b/internal/ikev2/ike/child_info.go	2026-11-27 00:04:50.248266000 +1100
 @@ -87,6 +87,7 @@
  	newSA.ClientIP6 = sa.ClientIP6
  	newSA.assigned = sa.assigned
@@ -1159,8 +1428,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  	// Response under the OLD SA: SA (accepted proposal carrying our new
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/datapath.go b/internal/ikev2/ike/datapath.go
---- a/internal/ikev2/ike/datapath.go	2026-11-20 16:01:29.865484900 +1100
-+++ b/internal/ikev2/ike/datapath.go	2026-11-20 16:01:31.650212400 +1100
+--- a/internal/ikev2/ike/datapath.go	2026-11-27 00:04:50.951979000 +1100
++++ b/internal/ikev2/ike/datapath.go	2026-11-27 00:04:50.858405500 +1100
 @@ -256,8 +256,15 @@
  	// not the espTunnel inside it: Pump.RemoveTunnel matches by identity, so
  	// removing the inner one would leave the wrapper routing packets forever.
@@ -1198,8 +1467,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  }
  
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/ike_auth.go b/internal/ikev2/ike/ike_auth.go
---- a/internal/ikev2/ike/ike_auth.go	2026-11-20 16:01:29.912582700 +1100
-+++ b/internal/ikev2/ike/ike_auth.go	2026-11-20 16:01:31.685103400 +1100
+--- a/internal/ikev2/ike/ike_auth.go	2026-11-27 00:04:51.544161800 +1100
++++ b/internal/ikev2/ike/ike_auth.go	2026-11-27 00:04:51.435850500 +1100
 @@ -61,7 +61,7 @@
  			s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
  			return
@@ -1263,8 +1532,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  // narrowTSiToAssignment rewrites the initiator's proposed TSi to name exactly
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/peers.go b/internal/ikev2/ike/peers.go
---- a/internal/ikev2/ike/peers.go	2026-11-20 16:01:30.010495600 +1100
-+++ b/internal/ikev2/ike/peers.go	2026-11-20 16:01:31.742481900 +1100
+--- a/internal/ikev2/ike/peers.go	2026-11-27 00:04:52.720392500 +1100
++++ b/internal/ikev2/ike/peers.go	2026-11-27 00:04:52.624449300 +1100
 @@ -66,7 +66,7 @@
  		sa.mu.Lock()
  		for _, child := range sa.Children {
@@ -1275,8 +1544,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  				LastActive: sa.lastSeen,
  			}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/server.go b/internal/ikev2/ike/server.go
---- a/internal/ikev2/ike/server.go	2026-11-20 16:01:30.083819600 +1100
-+++ b/internal/ikev2/ike/server.go	2026-11-20 16:01:31.795623200 +1100
+--- a/internal/ikev2/ike/server.go	2026-11-27 00:04:53.488136500 +1100
++++ b/internal/ikev2/ike/server.go	2026-11-27 00:04:53.386583000 +1100
 @@ -5,6 +5,7 @@
  	"crypto/x509"
  	"fmt"
@@ -1392,8 +1661,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  // exchange. on4500 indicates the message arrived on the NAT-T port.
  func (s *Server) handlePacket(pkt []byte, remote *net.UDPAddr, on4500 bool) {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/client.go b/internal/l2tp/client.go
---- a/internal/l2tp/client.go	2026-11-20 16:01:30.292029700 +1100
-+++ b/internal/l2tp/client.go	2026-11-20 16:01:31.896089800 +1100
+--- a/internal/l2tp/client.go	2026-11-27 00:04:55.900311600 +1100
++++ b/internal/l2tp/client.go	2026-11-27 00:04:55.799290300 +1100
 @@ -249,7 +249,7 @@
  	if err != nil || nh != ipProtoUDP {
  		return
@@ -1413,8 +1682,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  		return err
  	}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/ipsec.go b/internal/l2tp/ipsec.go
---- a/internal/l2tp/ipsec.go	2026-11-20 16:01:30.308386900 +1100
-+++ b/internal/l2tp/ipsec.go	2026-11-20 16:01:31.912719100 +1100
+--- a/internal/l2tp/ipsec.go	2026-11-27 00:04:56.092830400 +1100
++++ b/internal/l2tp/ipsec.go	2026-11-27 00:04:55.996262700 +1100
 @@ -59,10 +59,18 @@
  // wrapUDP prepends the inner UDP header to an L2TP datagram, producing the
  // transport-mode ESP payload. The checksum is left zero: IPv4 UDP permits it,
@@ -1455,9 +1724,25 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  
  // isIKE reports whether a datagram on the shared NAT-T port is an IKE message
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/server.go b/internal/l2tp/server.go
---- a/internal/l2tp/server.go	2026-11-20 16:01:30.337692300 +1100
-+++ b/internal/l2tp/server.go	2026-11-20 16:01:31.942695800 +1100
-@@ -20,6 +20,12 @@
+--- a/internal/l2tp/server.go	2026-11-27 00:04:56.486411500 +1100
++++ b/internal/l2tp/server.go	2026-11-27 00:04:56.400601200 +1100
+@@ -1,12 +1,15 @@
+ package l2tp
+ 
+ import (
++	"context"
+ 	"encoding/binary"
+ 	"errors"
++	"fmt"
+ 	"net"
+ 	"net/netip"
+ 	"sync"
+ 	"sync/atomic"
++	"time"
+ 
+ 	"github.com/xen0bit/veepin/dataplane"
+ 	"github.com/xen0bit/veepin/internal/ikev1"
+@@ -20,6 +23,12 @@
  type ServerConfig struct {
  	PSK   []byte
  	Users map[string]string // username -> password for MS-CHAPv2
@@ -1470,7 +1755,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  	// PublicIP is the server's outer address as clients reach it. It becomes the
  	// IKE identity and the phase-2 traffic selector, so a server listening on the
  	// wildcard — where the socket cannot name it — must be told.
-@@ -77,9 +83,7 @@
+@@ -77,9 +86,7 @@
  }
  
  // NewServer builds a server over the two bound UDP sockets and a TUN.
@@ -1481,16 +1766,77 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  	logger := cfg.Logger
  	var shaper *dataplane.Shaper
  	if cfg.Shape > 0 {
-@@ -239,7 +243,7 @@
+@@ -114,6 +121,7 @@
+ // Serve runs the data path until Close. It blocks.
+ func (s *Server) Serve() error {
+ 	go s.tunLoop()
++	go s.janitor() // hy2scale P18
+ 	go s.recvIKE()
+ 	s.recvNATT()
+ 	return nil
+@@ -186,7 +194,7 @@
+ 	if !ok {
+ 		return
+ 	}
+-	p := s.peerFor(cookie, addr)
++	p := s.peerFor(cookie, addr, natt)
+ 	if p == nil {
+ 		// Refused by admission control; already logged.
+ 		return
+@@ -207,6 +215,7 @@
+ 	// redirect the tunnel.
+ 	if p.ike.HandleInbound(msg) {
+ 		p.noteIKEAddr(addr, natt)
++		p.touch()
+ 	}
+ }
+ 
+@@ -216,7 +225,7 @@
+ // This is where an unauthenticated peer makes the server allocate: the cookie is
+ // chosen by the initiator, so without a bound, traffic with a varying cookie
+ // creates one IKE responder -- with its Diffie-Hellman state -- per message.
+-func (s *Server) peerFor(cookie [8]byte, addr *net.UDPAddr) *serverPeer {
++func (s *Server) peerFor(cookie [8]byte, addr *net.UDPAddr, natt bool) *serverPeer {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 	if p, ok := s.byCookie[cookie]; ok {
+@@ -236,16 +245,26 @@
+ 		// NAT-T port itself, which an un-NATed peer does.
+ 		nattAddr: &net.UDPAddr{IP: addr.IP, Port: nattPort},
+ 	}
++	p.touch()
++	localPort := uint16(defaultIKEPort)
++	if natt {
++		// hy2scale P18: a client re-authenticating ahead of expiry starts Main
++		// Mode on the NAT-T port it already uses. Answer it there: a reply
++		// from 500 is dropped by the client.
++		p.nattAddr = addr
++		localPort = nattPort
++	}
  	p.ike = ikev1.NewSession(ikev1.Config{
- 		Role:      ikev1.Responder,
- 		PSK:       s.cfg.PSK,
+-		Role:      ikev1.Responder,
+-		PSK:       s.cfg.PSK,
 -		LocalIP:   s.publicIP(),
-+		LocalIP:   s.localIPFor(addr),
- 		PeerIP:    addr.IP,
- 		LocalPort: defaultIKEPort,
- 		PeerPort:  uint16(addr.Port),
-@@ -256,6 +260,15 @@
+-		PeerIP:    addr.IP,
+-		LocalPort: defaultIKEPort,
+-		PeerPort:  uint16(addr.Port),
+-		Send:      p.sendIKE,
+-		Handler:   p,
+-		Logger:    s.logger,
++		Role:         ikev1.Responder,
++		PSK:          s.cfg.PSK,
++		LocalIP:      s.localIPFor(addr),
++		PeerIP:       addr.IP,
++		LocalPort:    localPort,
++		PeerPort:     uint16(addr.Port),
++		Send:         p.sendIKE,
++		Handler:      p,
++		Logger:       s.logger,
++		StartFloated: natt,
+ 	})
+ 	s.byCookie[cookie] = p
+ 	s.logger.Printf("l2tp: new peer %s (cookie %x)", addr, cookie)
+@@ -256,6 +275,15 @@
  // traffic selector: the configured one, else the IKE socket's bound address when
  // it is concrete. Listening on the wildcard without configuring one leaves it
  // nil, which yields an empty ID — workable only with a peer matching on %any.
@@ -1506,16 +1852,48 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  func (s *Server) publicIP() net.IP {
  	if s.cfg.PublicIP != nil {
  		return s.cfg.PublicIP
-@@ -312,6 +325,7 @@
+@@ -310,15 +338,47 @@
+ 		return
+ 	}
  	delete(s.byCookie, p.cookie)
- 	if p.inSPI != 0 {
- 		delete(s.bySPI, p.inSPI)
-+		defer s.nattConn.ClaimESP(p.inSPI, false) // hy2scale P12, after the unlock
+-	if p.inSPI != 0 {
+-		delete(s.bySPI, p.inSPI)
++	p.mu.Lock()
++	spis := []uint32{p.inSPI, p.prevSPI}
++	d := p.delegate
++	p.mu.Unlock()
++	for _, spi := range spis {
++		if spi != 0 && s.bySPI[spi] == p {
++			delete(s.bySPI, spi)
++			defer s.nattConn.ClaimESP(spi, false) // hy2scale P12, after the unlock
++		}
  	}
  	if v4 := p.innerIP.To4(); v4 != nil {
  		delete(s.byIP, binary.BigEndian.Uint32(v4))
-@@ -319,6 +333,9 @@
+ 	}
++	// hy2scale P18: peers a re-authentication tied to this one go with it.
++	var linked []*serverPeer
++	for _, q := range s.byCookie {
++		q.mu.Lock()
++		if q.delegate == p {
++			linked = append(linked, q)
++		}
++		q.mu.Unlock()
++	}
  	s.mu.Unlock()
++	if d != nil {
++		d.mu.Lock()
++		carried := d.via == p
++		d.mu.Unlock()
++		if carried {
++			linked = append(linked, d) // its tunnel ran over this peer's SA
++		}
++	}
++	defer func() {
++		for _, q := range linked {
++			s.removePeer(q, fmt.Errorf("linked peer %s gone", p.addr))
++		}
++	}()
  
  	if p.innerIP != nil {
 +		if s.cfg.OnSession != nil && p.up.Load() {
@@ -1524,7 +1902,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  		s.pool.Release(p.innerIP)
  	}
  	p.mu.Lock()
-@@ -330,9 +347,15 @@
+@@ -330,9 +390,15 @@
  	s.logger.Printf("l2tp: peer %s gone: %v", p.addr, err)
  }
  
@@ -1542,7 +1920,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  }
  
  // tunLoop routes TUN egress to the peer owning the inner destination address.
-@@ -352,14 +375,18 @@
+@@ -352,14 +418,18 @@
  			continue
  		}
  		p.mu.Lock()
@@ -1563,7 +1941,31 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  		}
  	}
  }
-@@ -385,6 +412,11 @@
+@@ -375,9 +445,20 @@
+ 	nattAddr *net.UDPAddr // where floated IKE and ESP go
+ 	sa       *esp.SA
+ 	inSPI    uint32
+-	tunnel   *Tunnel
+-	ppp      *ppp.ServerSession
+-	innerIP  net.IP
++	// hy2scale P18: the SA a rekey replaced, still accepted inbound until the
++	// next rekey, since the client may send on it a little longer.
++	prev    *esp.SA
++	prevSPI uint32
++	// hy2scale P18: a client that re-authenticates (new IKE SA, new ESP SA)
++	// but keeps its L2TP tunnel reaches here through a new peer. That peer's
++	// delegate is the peer owning the tunnel, whose via is the peer whose SA
++	// the tunnel now runs over.
++	delegate, via *serverPeer
++	lastRx        atomic.Int64 // unix nanos of the last authenticated inbound
++	probing       atomic.Bool
++	tunnel        *Tunnel
++	ppp           *ppp.ServerSession
++	innerIP       net.IP
+ 
+ 	// up is set when PPP reports the network up, which it does only after
+ 	// MS-CHAPv2 has succeeded and IPCP has opened. Until then no IP frame from
+@@ -385,6 +466,11 @@
  	// group PSK that got the peer this far authenticates no user.
  	up     atomic.Bool
  	inner4 netip.Addr
@@ -1575,19 +1977,217 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  }
  
  // noteIKEAddr records where a peer's IKE now comes from. After the float that is
-@@ -447,7 +479,10 @@
+@@ -435,24 +521,206 @@
+ // can follow the peer's address on that and nothing weaker.
+ func (p *serverPeer) handleESP(pkt []byte) (authenticated bool) {
+ 	p.mu.Lock()
+-	sa, tun := p.sa, p.tunnel
++	sa, d := p.sa, p.delegate
++	if p.prev != nil && len(pkt) >= 4 && binary.BigEndian.Uint32(pkt[:4]) == p.prevSPI {
++		sa = p.prev // hy2scale P18
++	}
+ 	p.mu.Unlock()
+-	if sa == nil || tun == nil {
++	if sa == nil {
+ 		return false
+ 	}
+ 	inner, nh, err := sa.Decapsulate(pkt)
+ 	if err != nil {
+ 		return false
+ 	}
++	p.touch()
  	if nh != ipProtoUDP {
  		return true // authentic, just not L2TP: nothing to deliver
  	}
 -	if l2, ok := unwrapUDP(inner); ok {
 +	if l2, port, ok := unwrapUDP(inner); ok {
++		// hy2scale P18: a re-authenticated client's L2TP still belongs to the
++		// tunnel it opened over its earlier IKE SA.
++		target := p
++		if d != nil {
++			target = d
++		} else if o := p.srv.adopt(p, l2); o != nil {
++			target = o
++		}
++		target.touch()
++		target.mu.Lock()
++		tun := target.tunnel
++		target.mu.Unlock()
++		if tun == nil {
++			return true
++		}
 +		// hy2scale P9: replies go back to the port the peer's L2TP sent from.
 +		// Only an authenticated packet gets here, so this cannot be steered.
-+		p.l2tpPort.Store(uint32(port))
++		target.l2tpPort.Store(uint32(port))
  		tun.HandleInbound(l2)
  	}
  	return true
-@@ -462,6 +497,7 @@
+ }
+ 
++// touch records authenticated inbound traffic. (hy2scale P18)
++func (p *serverPeer) touch() { p.lastRx.Store(time.Now().UnixNano()) }
++
++func (p *serverPeer) idle(now time.Time) time.Duration {
++	return now.Sub(time.Unix(0, p.lastRx.Load()))
++}
++
++// Rekeyed installs the ESP SA a Quick Mode on the established IKE SA
++// negotiated. Outbound moves to it at once (the initiator holds its inbound
++// half since QM2); the SA it replaces stays accepted inbound until the next
++// rekey. (hy2scale P18)
++func (p *serverPeer) Rekeyed(r ikev1.Result) {
++	sa := newESPSA(r)
++	p.mu.Lock()
++	if p.sa == nil {
++		p.mu.Unlock()
++		return
++	}
++	drop := p.prevSPI
++	p.prev, p.prevSPI = p.sa, p.inSPI
++	p.sa, p.inSPI = sa, r.InSPI
++	p.mu.Unlock()
++	p.srv.mapSPI(r.InSPI, p)
++	p.srv.nattConn.ClaimESP(r.InSPI, true) // hy2scale P12
++	if drop != 0 {
++		p.srv.mu.Lock()
++		if p.srv.bySPI[drop] == p {
++			delete(p.srv.bySPI, drop)
++		}
++		p.srv.mu.Unlock()
++		p.srv.nattConn.ClaimESP(drop, false)
++	}
++	p.srv.logger.Printf("l2tp: IPsec SA rekeyed with %s (spi in=%#x out=%#x)", p.addr, r.InSPI, r.OutSPI)
++}
++
++// peersExcept snapshots every peer but p.
++func (s *Server) peersExcept(p *serverPeer) []*serverPeer {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	out := make([]*serverPeer, 0, len(s.byCookie))
++	for _, q := range s.byCookie {
++		if q != p {
++			out = append(out, q)
++		}
++	}
++	return out
++}
++
++// adopt finds the tunnel an L2TP datagram from a newly keyed peer belongs to
++// when it is not the peer's own: the client re-authenticated (new IKE SA and
++// ESP SA) but kept the L2TP tunnel it opened over its earlier IKE SA, which a
++// fresh tunnel here would discard. Only the same client qualifies: the same
++// outer address, and the tunnel ID this server assigned to a tunnel that
++// carried a session. The new peer then carries that tunnel. (hy2scale P18)
++func (s *Server) adopt(p *serverPeer, l2 []byte) *serverPeer {
++	h, err := parseHeader(l2)
++	if err != nil || h.tunnelID == 0 {
++		return nil
++	}
++	p.mu.Lock()
++	own, ip := p.tunnel, p.addr.IP
++	p.mu.Unlock()
++	if own != nil && own.LocalTunnelID() == h.tunnelID {
++		return nil
++	}
++	for _, q := range s.peersExcept(p) {
++		q.mu.Lock()
++		ok := q.delegate == nil && q.tunnel != nil && q.ppp != nil &&
++			q.tunnel.LocalTunnelID() == h.tunnelID && q.addr.IP.Equal(ip)
++		if ok {
++			q.via = p
++		}
++		q.mu.Unlock()
++		if !ok {
++			continue
++		}
++		p.mu.Lock()
++		p.delegate = q
++		p.mu.Unlock()
++		s.logger.Printf("l2tp: %s re-authenticated; its L2TP tunnel continues over the new SA", p.addr)
++		return q
++	}
++	return nil
++}
++
++// supersede drops the peers a new session from the same client address
++// replaces: a client that reconnects from scratch leaves its earlier peer
++// behind, and nothing else says that one is gone. (hy2scale P18)
++func (s *Server) supersede(p *serverPeer) {
++	p.mu.Lock()
++	at := p.nattAddr
++	p.mu.Unlock()
++	for _, q := range s.peersExcept(p) {
++		q.mu.Lock()
++		stale := q.delegate == nil && q.tunnel != nil &&
++			q.nattAddr.Port == at.Port && q.nattAddr.IP.Equal(at.IP)
++		q.mu.Unlock()
++		if stale {
++			s.removePeer(q, errors.New("superseded by a new session from the same client"))
++		}
++	}
++}
++
++// janitor removes peers whose client has gone without a word. Nothing in the
++// protocol ends a session whose client simply disappears, so an established
++// peer gone quiet is probed with an L2TP HELLO, which a live client must
++// acknowledge, and removed when it does not. (hy2scale P18)
++func (s *Server) janitor() {
++	const (
++		every      = 30 * time.Second
++		quiet      = 3 * time.Minute // probe an established peer quiet this long
++		noSession  = 5 * time.Minute // keyed but no L2TP session
++		noSA       = 2 * time.Hour   // phase 1 only (re-authenticated ahead of use)
++		retired    = 2 * time.Minute // a carrier the tunnel has moved on from
++		helloAwait = 45 * time.Second
++	)
++	t := time.NewTicker(every)
++	defer t.Stop()
++	for {
++		select {
++		case <-s.done:
++			return
++		case <-t.C:
++		}
++		now := time.Now()
++		for _, q := range s.peersExcept(nil) {
++			q.mu.Lock()
++			d, keyed, tun, ps := q.delegate, q.sa != nil, q.tunnel, q.ppp
++			q.mu.Unlock()
++			idle := q.idle(now)
++			switch {
++			case d != nil:
++				d.mu.Lock()
++				current := d.via == q
++				d.mu.Unlock()
++				if !current && idle > retired {
++					s.removePeer(q, errors.New("re-authenticated again"))
++				}
++			case !keyed:
++				if idle > noSA {
++					s.removePeer(q, fmt.Errorf("no IPsec SA after %v", idle.Round(time.Second)))
++				}
++			case tun == nil || ps == nil:
++				if idle > noSession {
++					s.removePeer(q, fmt.Errorf("no L2TP session after %v", idle.Round(time.Second)))
++				}
++			case idle > quiet && q.probing.CompareAndSwap(false, true):
++				go func(q *serverPeer, tun *Tunnel) {
++					defer q.probing.Store(false)
++					ctx, cancel := context.WithTimeout(context.Background(), helloAwait)
++					defer cancel()
++					if err := tun.SendHello(ctx); err != nil {
++						s.removePeer(q, fmt.Errorf("no answer to an L2TP HELLO: %w", err))
++					}
++				}(q, tun)
++			}
++		}
++	}
++}
++
+ // --- ikev1.Handler ---
+ 
+ func (p *serverPeer) Established(r ikev1.Result) {
+@@ -462,6 +730,7 @@
  	p.tunnel = NewTunnel(RoleLNS, p.espSend, p) // LNS starts passively on SCCRQ
  	p.mu.Unlock()
  	p.srv.mapSPI(r.InSPI, p)
@@ -1595,7 +2195,19 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  	p.srv.logger.Printf("l2tp: IPsec SA established with %s (spi in=%#x out=%#x)", p.addr, r.InSPI, r.OutSPI)
  }
  
-@@ -474,7 +510,7 @@
+@@ -469,12 +738,18 @@
+ 
+ func (p *serverPeer) espSend(l2tp []byte) error {
+ 	p.mu.Lock()
+-	sa, to := p.sa, p.nattAddr
++	sa, to, via := p.sa, p.nattAddr, p.via
+ 	p.mu.Unlock()
++	if via != nil {
++		// hy2scale P18: the tunnel now runs over a re-authenticated peer's SA.
++		via.mu.Lock()
++		sa, to = via.sa, via.nattAddr
++		via.mu.Unlock()
++	}
  	if sa == nil {
  		return errors.New("l2tp: ESP SA not ready")
  	}
@@ -1604,7 +2216,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  	if err != nil {
  		return err
  	}
-@@ -506,15 +542,23 @@
+@@ -506,15 +781,23 @@
  }
  
  func (p *serverPeer) DataFrame(frame []byte) {
@@ -1631,7 +2243,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  	if ps != nil {
  		ps.Receive(frame)
  	}
-@@ -525,7 +569,19 @@
+@@ -525,7 +808,19 @@
  // serverPPP adapts serverPeer to ppp.ServerHandler.
  type serverPPP struct{ p *serverPeer }
  
@@ -1652,11 +2264,12 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  func (h serverPPP) NetworkUp() {
  	h.p.mu.Lock()
  	ip := h.p.innerIP
-@@ -534,7 +590,20 @@
+@@ -534,7 +829,21 @@
  	// Mapped only now, so the TUN routes nothing to a peer that has not
  	// authenticated.
  	h.p.srv.mapIP(ip, h.p)
 -	h.p.srv.logger.Printf("l2tp: PPP up for %s", h.p.addr)
++	h.p.srv.supersede(h.p) // hy2scale P18
 +	if cb := h.p.srv.cfg.OnSession; cb != nil {
 +		h.p.mu.Lock()
 +		user, a := h.p.user, h.p.inner4
@@ -1675,8 +2288,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  func (h serverPPP) Closed(err error) { h.p.srv.removePeer(h.p, err) }
  
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/mschap/mppe.go b/internal/mschap/mppe.go
---- a/internal/mschap/mppe.go	2026-11-20 16:01:30.372710500 +1100
-+++ b/internal/mschap/mppe.go	2026-11-20 16:01:31.976368200 +1100
+--- a/internal/mschap/mppe.go	2026-11-27 00:04:56.889505300 +1100
++++ b/internal/mschap/mppe.go	2026-11-27 00:04:56.798994900 +1100
 @@ -72,3 +72,14 @@
  	copy(hlak[16:], recv)
  	return hlak
@@ -1693,8 +2306,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/mscha
 +	return send, recv
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openvpn/control/control.go b/internal/openvpn/control/control.go
---- a/internal/openvpn/control/control.go	2026-11-20 16:01:30.419849300 +1100
-+++ b/internal/openvpn/control/control.go	2026-11-20 16:01:32.010590600 +1100
+--- a/internal/openvpn/control/control.go	2026-11-27 00:04:57.515416300 +1100
++++ b/internal/openvpn/control/control.go	2026-11-27 00:04:57.412327200 +1100
 @@ -318,6 +318,14 @@
  	if p.Opcode == wire.PACKV1 {
  		return // pure ack: nothing to deliver
@@ -1711,8 +2324,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		if len(payload) == 0 {
  			continue // the hard reset carries no TLS bytes
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openvpn/server.go b/internal/openvpn/server.go
---- a/internal/openvpn/server.go	2026-11-20 16:01:30.534673800 +1100
-+++ b/internal/openvpn/server.go	2026-11-20 16:01:32.066786700 +1100
+--- a/internal/openvpn/server.go	2026-11-27 00:04:59.149271200 +1100
++++ b/internal/openvpn/server.go	2026-11-27 00:04:59.055568200 +1100
 @@ -1,11 +1,14 @@
  package openvpn
  
@@ -2653,7 +3266,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/ccp_server.go b/internal/ppp/ccp_server.go
 --- a/internal/ppp/ccp_server.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ppp/ccp_server.go	2026-11-20 16:01:32.116394300 +1100
++++ b/internal/ppp/ccp_server.go	2026-11-27 00:05:00.250471200 +1100
 @@ -0,0 +1,284 @@
 +package ppp
 +
@@ -2941,7 +3554,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/c
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/mppe.go b/internal/ppp/mppe.go
 --- a/internal/ppp/mppe.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ppp/mppe.go	2026-11-20 16:01:32.140704500 +1100
++++ b/internal/ppp/mppe.go	2026-11-27 00:05:00.980500600 +1100
 @@ -0,0 +1,157 @@
 +package ppp
 +
@@ -3101,8 +3714,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/m
 +	return plain, false, true
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/server.go b/internal/ppp/server.go
---- a/internal/ppp/server.go	2026-11-20 16:01:30.683997600 +1100
-+++ b/internal/ppp/server.go	2026-11-20 16:01:32.170245700 +1100
+--- a/internal/ppp/server.go	2026-11-27 00:05:01.414408700 +1100
++++ b/internal/ppp/server.go	2026-11-27 00:05:01.295135000 +1100
 @@ -6,17 +6,21 @@
  	"fmt"
  	"net"
@@ -3199,8 +3812,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/s
  	s.sendIPCPConfigReq()
  }
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/l2tp/server.go b/l2tp/server.go
---- a/l2tp/server.go	2026-11-20 16:01:30.817693200 +1100
-+++ b/l2tp/server.go	2026-11-20 16:01:32.253752400 +1100
+--- a/l2tp/server.go	2026-11-27 00:05:03.057567300 +1100
++++ b/l2tp/server.go	2026-11-27 00:05:02.940330900 +1100
 @@ -4,6 +4,7 @@
  	"fmt"
  	"log/slog"

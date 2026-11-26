@@ -282,10 +282,16 @@ func (s *Session) afterPhase1() error {
 	case s.cfg.ModeCfg:
 		s.xauthDone = true
 		s.state = stWaitCfgReq
+		s.stopTimer() // hy2scale P18, see below
 		return nil
 	default:
 		s.xauthDone = true
 		s.state = stWaitQM1
+		// hy2scale P18: our last phase-1 message needs no answer, so it must
+		// not time out. A client re-authenticating ahead of expiry may run
+		// Quick Mode only much later; a lost one is resent when the
+		// initiator retransmits the message it answered.
+		s.stopTimer()
 		return nil
 	}
 }

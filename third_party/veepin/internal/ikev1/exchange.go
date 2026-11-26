@@ -359,7 +359,18 @@ func (s *Session) respHandleMM5(first uint8, rest []byte) error {
 }
 
 func (s *Session) respHandleQM1(h header, first uint8, rest []byte) error {
+	if err := s.respQM1(h, first, rest); err != nil {
+		return err
+	}
+	s.state = stWaitQM3
+	return nil
+}
+
+// respQM1 answers a QM1 with QM2, leaving the state alone so a rekey on an
+// established session can use it too. (hy2scale P18)
+func (s *Session) respQM1(h header, first uint8, rest []byte) error {
 	s.qmMsgID = h.messageID
+	s.qmShared = nil
 	s.qmIV = s.keys.quickModeIV(s.qmMsgID)
 	payloads, plain, consumed, err := s.recvDecrypt(&s.qmIV, first, rest)
 	if err != nil {
@@ -430,11 +441,20 @@ func (s *Session) respHandleQM1(h header, first uint8, rest []byte) error {
 	_, contentChain := payloadChain(content)
 	hash2 := s.keys.prf.Apply(s.keys.skeyidA, concat(be32(s.qmMsgID), s.qmNi, contentChain))
 	msg := append([]payload{{typ: payloadHash, body: hash2}}, content...)
-	s.state = stWaitQM3
 	return s.sendEncrypted(exchangeQuick, s.qmMsgID, &s.qmIV, msg)
 }
 
 func (s *Session) respHandleQM3(first uint8, rest []byte) error {
+	if err := s.respQM3(first, rest); err != nil {
+		return err
+	}
+	s.advance()
+	s.finish()
+	return nil
+}
+
+// respQM3 verifies QM3's HASH(3). (hy2scale P18)
+func (s *Session) respQM3(first uint8, rest []byte) error {
 	payloads, _, _, err := s.recvDecrypt(&s.qmIV, first, rest)
 	if err != nil {
 		return err
@@ -447,7 +467,32 @@ func (s *Session) respHandleQM3(first uint8, rest []byte) error {
 	if !constEq(want, hp.body) {
 		return fmt.Errorf("ikev1: QM HASH(3) verification failed")
 	}
-	s.advance()
-	s.finish()
+	return nil
+}
+
+// handleRekey runs a Quick Mode the initiator starts on the established IKE
+// SA to replace the ESP SA (RFC 2409 5.5: any number of Quick Modes may run
+// under one phase-1 SA). QM1 is answered at once; QM3 completes it and hands
+// the new SA to the Handler's Rekeyed. A failure leaves the established
+// session and its current SA as they were. (hy2scale P18)
+func (s *Session) handleRekey(h header, first uint8, rest []byte) error {
+	if s.rekeyMsgID != 0 && h.messageID == s.rekeyMsgID {
+		if err := s.respQM3(first, rest); err != nil {
+			return err
+		}
+		s.rekeyMsgID = 0
+		r := s.result()
+		s.logger.Printf("ikev1: ESP SA rekeyed (spi in=%#x out=%#x)", r.InSPI, r.OutSPI)
+		s.cfg.Handler.(Rekeyer).Rekeyed(r)
+		return nil
+	}
+	s.rekeyMsgID = 0
+	if err := s.respQM1(h, first, rest); err != nil {
+		return err
+	}
+	s.rekeyMsgID = h.messageID
+	// Nothing retransmits QM2 on a timer here (an established session has no
+	// timer); a QM1 retransmission gets it again from HandleInbound.
+	s.stopTimer()
 	return nil
 }

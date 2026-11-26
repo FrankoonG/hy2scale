@@ -73,6 +73,26 @@ func afterHash(plain []byte, payloads []payload, consumed int) []byte {
 // finish derives the ESP keying material for both directions and reports the SA
 // to the handler.
 func (s *Session) finish() {
+	r := s.result()
+	s.state = stDone
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.cfg.Handler.Established(r)
+}
+
+// stopTimer stops retransmitting without forgetting the last message, which a
+// retransmitted request still gets back. (hy2scale P18)
+func (s *Session) stopTimer() {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+}
+
+// result is the ESP SA the last Quick Mode keyed. (hy2scale P18)
+func (s *Session) result() Result {
 	encrID, keyLn, integID := espResultIDs(s.esp)
 	encKeyLen := espEncKeyLen(s.esp) // hy2scale P8: AES-GCM adds its salt
 	total := encKeyLen + integKeyLen(integID)
@@ -90,12 +110,7 @@ func (s *Session) finish() {
 		ModeCfg: s.assigned,
 		User:    s.xauthUser,
 	}
-	s.state = stDone
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
-	}
-	s.cfg.Handler.Established(r)
+	return r
 }
 
 // defaultESPProposals is what this session offers in Quick Mode, in the

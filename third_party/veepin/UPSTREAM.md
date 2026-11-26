@@ -93,6 +93,24 @@ Every change is marked `hy2scale P<n>` in the source.
   authenticator response, key MPPE / the MSK from the matched password, and
   report its `Identity` as the session's user. `VerifyUser` returns the
   identity OpenVPN reports.
+- **P18 — L2TP/IPsec rekey and re-authentication.**
+  - IKEv1 responder:
+    - An established session answers a Quick Mode the initiator runs again
+      (ESP rekey) and hands the new SA to a Handler that implements
+      `ikev1.Rekeyer`.
+    - A retransmitted message gets the reply it got before.
+    - The last phase-1 message no longer times out.
+    - A Main Mode that starts on the NAT-T port (`Config.StartFloated`) is
+      answered there.
+  - L2TP server:
+    - A rekeyed peer keeps the replaced SA inbound until the next rekey.
+    - A re-authenticated client (new IKE SA) that keeps its L2TP tunnel is
+      matched to it by tunnel ID and outer address, and the tunnel continues
+      over the new SA.
+    - A new session from the same client address replaces the old one.
+    - Quiet peers are probed with an L2TP HELLO and removed when it goes
+      unanswered.
+  - EAP-MSCHAPv2 failure carries a valid `C=` challenge.
 
 ## Updating
 

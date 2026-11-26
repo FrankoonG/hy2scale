@@ -131,7 +131,7 @@ func (s *Server) handleResponseState(resp Packet) (Packet, bool, error) {
 		s.state = stateDone
 		return Packet{
 			Code: CodeRequest, Identifier: nextID(resp.Identifier), Type: TypeMSCHAPv2,
-			Data: mschapFailure(s.mschapID, "E=691 R=0 C=0 V=3 M=Authentication failed"),
+			Data: mschapFailure(s.mschapID, authFailedMessage()),
 		}, false, nil
 	}
 
@@ -152,7 +152,7 @@ func (s *Server) handleResponseState(resp Packet) (Packet, bool, error) {
 		s.state = stateDone
 		return Packet{
 			Code: CodeRequest, Identifier: nextID(resp.Identifier), Type: TypeMSCHAPv2,
-			Data: mschapFailure(s.mschapID, "E=691 R=0 C=0 V=3 M=Authentication failed"),
+			Data: mschapFailure(s.mschapID, authFailedMessage()),
 		}, false, nil
 	}
 
