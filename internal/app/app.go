@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/audit"
@@ -505,70 +506,36 @@ func (a *App) Run(ctx context.Context) error {
 		a.store.Update(func(c *Config) { c.KnownInboundIDs = nil })
 	}
 
-	// Start hy2 server if configured — check port first
+	// The servers below bind their ports directly, never after a probe: a
+	// probe socket closed right before the real bind can still hold the
+	// port in a child forked meanwhile (the iptables / ip runs of this
+	// start) until it execs, and the real bind then fails on a free port.
+	// Each start reports its own bind error.
+
+	// Start hy2 server if configured
 	if cfg.Server != nil {
-		port := 5565
-		if cfg.Server.Listen != "" {
-			primary := extractPrimaryAddr(cfg.Server.Listen)
-			if _, p, err := net.SplitHostPort(primary); err == nil {
-				if pn, err := strconv.Atoi(p); err == nil {
-					port = pn
-				}
-			}
-		}
-		conflicts := CheckPorts([]PortConflict{{Port: port, Proto: "udp", Desc: "hy2 server"}})
-		if len(conflicts) > 0 {
-			return fmt.Errorf("FATAL: hy2 server port %d/udp is already in use — cannot start", port)
-		}
 		if err := a.restartServer(); err != nil {
+			if errors.Is(err, syscall.EADDRINUSE) {
+				return fmt.Errorf("FATAL: hy2 server port %s/udp is already in use — cannot start: %w",
+					serverPort(cfg.Server.Listen), err)
+			}
 			return err
 		}
 	}
 
-	// Start proxies (SOCKS5 etc) — check port before each
+	// Start proxies (SOCKS5 etc); one whose port is taken logs and stays off
 	for _, pc := range cfg.Proxies {
-		if pc.Enabled {
-			if _, p, err := net.SplitHostPort(pc.Listen); err == nil {
-				if pn, _ := strconv.Atoi(p); pn > 0 {
-					if c := CheckPorts([]PortConflict{{Port: pn, Proto: "tcp", Desc: pc.Protocol}}); len(c) > 0 {
-						log.Printf("[%s] port %d/tcp in use — proxy disabled", pc.Protocol, pn)
-						continue
-					}
-				}
-			}
-		}
 		a.StartProxy(pc)
 	}
 
 	// Start SS server if configured
 	if cfg.SS != nil && cfg.SS.Enabled {
-		if _, p, err := net.SplitHostPort(cfg.SS.Listen); err == nil {
-			if pn, _ := strconv.Atoi(p); pn > 0 {
-				if c := CheckPorts([]PortConflict{{Port: pn, Proto: "tcp", Desc: "shadowsocks"}}); len(c) > 0 {
-					log.Printf("[ss] port %d/tcp in use — shadowsocks disabled", pn)
-					cfg.SS = nil
-				}
-			}
-		}
-		if cfg.SS != nil {
-			a.StartSS(*cfg.SS)
-		}
+		a.StartSS(*cfg.SS)
 	}
 
 	// Start the Trojan server if configured
 	if cfg.Trojan != nil && cfg.Trojan.Enabled {
-		start := true
-		if _, p, err := net.SplitHostPort(cfg.Trojan.Listen); err == nil {
-			if pn, _ := strconv.Atoi(p); pn > 0 {
-				if c := CheckPorts([]PortConflict{{Port: pn, Proto: "tcp", Desc: "trojan"}}); len(c) > 0 {
-					log.Printf("[trojan] port %d/tcp in use — trojan disabled", pn)
-					start = false
-				}
-			}
-		}
-		if start {
-			a.StartTrojan(*cfg.Trojan)
-		}
+		a.StartTrojan(*cfg.Trojan)
 	}
 
 	// Userspace VPN servers (IKEv2 and L2TP share udp/500+4500)
@@ -590,13 +557,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Start WireGuard
 	if cfg.WireGuard != nil && cfg.WireGuard.Enabled {
-		wgPort := cfg.WireGuard.ListenPort
-		if wgPort == 0 {
-			wgPort = 51820
-		}
-		if c := CheckPorts([]PortConflict{{Port: wgPort, Proto: "udp", Desc: "wireguard"}}); len(c) > 0 {
-			log.Printf("[wireguard] port %d/udp in use — wireguard disabled", wgPort)
-		} else if err := a.StartWireGuard(*cfg.WireGuard); err != nil {
+		if err := a.StartWireGuard(*cfg.WireGuard); err != nil {
 			log.Printf("[wireguard] start error: %v", err)
 		}
 	}
@@ -2688,4 +2649,15 @@ type RemoteAccessTarget struct {
 	TCP     bool   `yaml:"tcp,omitempty" json:"tcp"`
 	UDP     bool   `yaml:"udp,omitempty" json:"udp"`
 	Created int64  `yaml:"created,omitempty" json:"created"` // unix ms
+}
+
+// serverPort is the primary port of a server listen address ("5565" when
+// none is given).
+func serverPort(listen string) string {
+	if listen != "" {
+		if _, p, err := net.SplitHostPort(extractPrimaryAddr(listen)); err == nil && p != "" {
+			return p
+		}
+	}
+	return "5565"
 }
