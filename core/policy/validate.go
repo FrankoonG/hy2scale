@@ -237,6 +237,9 @@ func checkEnd(cfg *Config, t *Terminal, path string, k SetKind) *Error {
 		default:
 			return errAt(path+".mode", "unknown mode %q", t.Mode)
 		}
+		if f, err := t.Quality.Check(); err != nil {
+			return errAt(path+".quality."+f, "%v", err)
+		}
 	case TermIface:
 		if strings.TrimSpace(t.Iface) == "" {
 			return errAt(path+".iface", "interface required")

@@ -1,4 +1,5 @@
 import { api } from './client';
+import type { QualityTuning } from './types';
 
 /** Condition sets / policy sets / direct entry (docs/v1.4.0-policy.md). */
 
@@ -14,7 +15,7 @@ export type Cond =
 
 export type Terminal =
   | { type: 'deny'; reject?: boolean }
-  | { type: 'exit'; paths: string[]; mode?: '' | 'quality' | 'aggregate' }
+  | { type: 'exit'; paths: string[]; mode?: '' | 'quality' | 'aggregate'; quality?: QualityTuning }
   | { type: 'iface'; iface: string; src?: string }
   | { type: 'call'; policy: string }
   | { type: 'default' };

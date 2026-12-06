@@ -43,7 +43,7 @@ export default function IKEv2Tab() {
       setPskUserMode(!!ikev2.psk_user_mode);
       setLocalId(ikev2.local_id || '');
       setMtu(String(ikev2.mtu || 1400));
-      setExitPath(apiToExitPath(ikev2.default_exit, ikev2.default_exit_paths, ikev2.default_exit_mode));
+      setExitPath(apiToExitPath(ikev2.default_exit, ikev2.default_exit_paths, ikev2.default_exit_mode, ikev2.default_exit_quality));
       setExitPolicy(ikev2.default_exit_policy || '');
     }
   });
@@ -62,6 +62,7 @@ export default function IKEv2Tab() {
         default_exit: (exitData as any).exit_via || '',
         default_exit_paths: (exitData as any).exit_paths,
         default_exit_mode: (exitData as any).exit_mode,
+        default_exit_quality: (exitData as any).exit_quality,
         default_exit_policy: mode === 'psk' ? exitPolicy : undefined,
       } as any);
       toast.success(t('ikev2.saved'));

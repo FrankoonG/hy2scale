@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,6 +34,8 @@ type UserConfig struct {
 	ExitVia       string   `yaml:"exit_via" json:"exit_via"`
 	ExitPaths     []string `yaml:"exit_paths,omitempty" json:"exit_paths,omitempty"`
 	ExitMode      string   `yaml:"exit_mode,omitempty" json:"exit_mode,omitempty"` // ""|"quality"|"aggregate"
+	// ExitQuality: quality mode's own settings (nil = automatic)
+	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
 	// ExitPolicy: a policy set id; when set, the exit fields above are
 	// ignored and the user's flows enter that set (core/policy).
 	ExitPolicy   string `yaml:"exit_policy,omitempty" json:"exit_policy"`
@@ -135,6 +138,8 @@ type ProxyConfig struct {
 	ExitVia   string   `yaml:"exit_via,omitempty" json:"exit_via,omitempty"`
 	ExitPaths []string `yaml:"exit_paths,omitempty" json:"exit_paths,omitempty"`
 	ExitMode  string   `yaml:"exit_mode,omitempty" json:"exit_mode,omitempty"`
+	// ExitQuality: quality mode's own settings (nil = automatic)
+	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
 	// ExitPolicy: a policy set id (overrides the exit fields).
 	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"`
 }

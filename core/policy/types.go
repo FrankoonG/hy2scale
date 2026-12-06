@@ -128,8 +128,8 @@ var Direct = Start{}
 func AtPolicy(id string) Start { return Start{Policy: id} }
 
 // ViaExit is a fixed exit group start.
-func ViaExit(paths []string, mode string) Start {
-	return Start{Exit: &Terminal{Type: TermExit, Paths: paths, Mode: mode}}
+func ViaExit(paths []string, mode string, q *Quality) Start {
+	return Start{Exit: &Terminal{Type: TermExit, Paths: paths, Mode: mode, Quality: q.ForMode(mode)}}
 }
 
 // Hop is one rule (or default end) the evaluation passed through.
@@ -254,6 +254,8 @@ type Terminal struct {
 	Reject bool     `yaml:"reject,omitempty" json:"reject,omitempty"` // deny
 	Paths  []string `yaml:"paths,omitempty" json:"paths,omitempty"`   // exit
 	Mode   string   `yaml:"mode,omitempty" json:"mode,omitempty"`     // exit: ""|quality|aggregate
+	// exit, quality mode: its own settings (nil = automatic)
+	Quality *Quality `yaml:"quality,omitempty" json:"quality,omitempty"`
 	Iface  string   `yaml:"iface,omitempty" json:"iface,omitempty"`   // iface
 	Src    string   `yaml:"src,omitempty" json:"src,omitempty"`       // iface: source address (optional)
 	Policy string   `yaml:"policy,omitempty" json:"policy,omitempty"` // call

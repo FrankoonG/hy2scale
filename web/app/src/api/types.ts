@@ -147,6 +147,20 @@ export interface PunchStatus {
 // ===== Users =====
 export type TrafficReset = '' | 'daily' | 'weekly' | 'monthly';
 
+/** A quality exit's own settings; an absent field keeps the automatic value. */
+export interface QualityTuning {
+  bad_ratio?: number;
+  bad_extra_ms?: number;
+  loss_live?: number;
+  loss_new?: number;
+  stuck_ms?: number;
+  baseline_min?: number;
+  up_s?: number;
+  stuck_up_s?: number;
+  max_up_s?: number;
+  standby?: number;
+}
+
 export interface UserConfig {
   id: string;
   username: string;
@@ -165,6 +179,7 @@ export interface UserConfig {
   exit_via: string;
   exit_paths?: string[];
   exit_mode?: '' | 'quality' | 'aggregate';
+  exit_quality?: QualityTuning;
   traffic_limit: number;
   traffic_used: number;
   /** Rate limits in bytes per second (from / to the user); 0 = unlimited. */
@@ -257,6 +272,7 @@ export interface ProxyConfig {
   exit_via?: string;
   exit_paths?: string[];
   exit_mode?: '' | 'quality' | 'aggregate';
+  exit_quality?: QualityTuning;
   /** Policy set id; non-empty = the policy set is chosen instead of the exit group. */
   exit_policy?: string;
 }
@@ -319,6 +335,7 @@ export interface IKEv2Config {
   psk_user_mode?: boolean;
   default_exit: string;
   default_exit_mode?: string;
+  default_exit_quality?: QualityTuning;
   default_exit_policy?: string;
   default_exit_paths?: string[];
   dns: string;
@@ -383,6 +400,7 @@ export interface WireGuardPeer {
   exit_via?: string;
   exit_paths?: string[];
   exit_mode?: string;
+  exit_quality?: QualityTuning;
   /** Policy set id; non-empty = the policy set is chosen instead of the exit group. */
   exit_policy?: string;
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 	"github.com/FrankoonG/hy2scale/internal/vpnmux"
 	"github.com/xen0bit/veepin/dataplane"
@@ -45,9 +46,11 @@ type IKEv2Config struct {
 	DefaultExitPaths  []string `yaml:"default_exit_paths,omitempty" json:"default_exit_paths,omitempty"` // quality / aggregate candidates
 	DefaultExitMode   string   `yaml:"default_exit_mode,omitempty" json:"default_exit_mode,omitempty"`   // ""|"quality"|"aggregate"
 	DefaultExitPolicy string   `yaml:"default_exit_policy,omitempty" json:"default_exit_policy"`         // a policy set id (overrides default_exit*)
-	DNS               string   `yaml:"dns" json:"dns"`                                                   // unused: the node DNS setting is pushed
-	ProxyPort         int      `yaml:"proxy_port" json:"proxy_port"`                                     // unused since 1.4.0
-	MTU               int      `yaml:"mtu" json:"mtu"`                                                   // tunnel MTU, default 1400
+	// DefaultExitQuality: quality mode's own settings (nil = automatic)
+	DefaultExitQuality *policy.Quality `yaml:"default_exit_quality,omitempty" json:"default_exit_quality,omitempty"`
+	DNS                string          `yaml:"dns" json:"dns"`               // unused: the node DNS setting is pushed
+	ProxyPort          int             `yaml:"proxy_port" json:"proxy_port"` // unused since 1.4.0
+	MTU                int             `yaml:"mtu" json:"mtu"`               // tunnel MTU, default 1400
 }
 
 // L2TPConfig holds the L2TP/IPsec server configuration.
@@ -326,7 +329,7 @@ func (a *App) userRoute(id, proto string) vpnRoute {
 	if u := a.vpnUser(name, proto); u != nil {
 		s := userSelRow(u, row)
 		r.userID, r.policy = u.ID, s.policy
-		r.exitVia, r.exitPaths, r.exitMode = s.via, s.paths, s.mode
+		r.exitVia, r.exitPaths, r.exitMode, r.quality = s.via, s.paths, s.mode, s.quality
 	}
 	return r
 }
@@ -506,7 +509,7 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 		}
 		c := a.store.Get().IKEv2
 		if c != nil && c.Mode == "psk" && !c.PSKUserMode {
-			return vpnRoute{user: "__psk__", policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode}, true
+			return vpnRoute{user: "__psk__", policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode, quality: c.DefaultExitQuality}, true
 		}
 		return a.userRoute(id, "ikev2"), true
 	}

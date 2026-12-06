@@ -61,6 +61,9 @@ func (s *Server) addProxy(w http.ResponseWriter, r *http.Request) {
 	if pc.Protocol == "" {
 		pc.Protocol = "socks5"
 	}
+	if !exitQuality(w, &pc.ExitQuality, pc.ExitMode) {
+		return
+	}
 	if err := s.app.CheckExitPolicy(pc.ExitPolicy); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -91,6 +94,9 @@ func (s *Server) updateProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pc.ID = id
+	if !exitQuality(w, &pc.ExitQuality, pc.ExitMode) {
+		return
+	}
 	if len(pc.ExitPaths) > 0 {
 		pc.ExitVia = pc.ExitPaths[0]
 	} else if pc.ExitVia != "" {
@@ -268,6 +274,7 @@ func (s *Server) getIKEv2Config(w http.ResponseWriter, r *http.Request) {
 		result["default_exit"] = cfg.IKEv2.DefaultExit
 		result["default_exit_mode"] = cfg.IKEv2.DefaultExitMode
 		result["default_exit_paths"] = cfg.IKEv2.DefaultExitPaths
+		result["default_exit_quality"] = cfg.IKEv2.DefaultExitQuality
 		result["proxy_port"] = cfg.IKEv2.ProxyPort
 		result["mtu"] = cfg.IKEv2.MTU
 	} else {
@@ -296,6 +303,9 @@ func (s *Server) updateIKEv2Config(w http.ResponseWriter, r *http.Request) {
 	}
 	if ikev2.Mode != "mschapv2" && ikev2.Mode != "psk" {
 		http.Error(w, "mode must be 'mschapv2' or 'psk'", 400)
+		return
+	}
+	if !exitQuality(w, &ikev2.DefaultExitQuality, ikev2.DefaultExitMode) {
 		return
 	}
 	if err := s.app.CheckExitPolicy(ikev2.DefaultExitPolicy); err != nil {

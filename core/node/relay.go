@@ -529,6 +529,7 @@ type Stats struct {
 }
 
 type Node struct {
+	addrBook atomic.Pointer[addrBookHolder] // slots.go
 	name   string
 	nodeID string // cluster-unique stable identifier; sent in peerMeta.NodeID
 	// instanceID: this installation's random id; sent in peerMeta.Iid
@@ -3443,11 +3444,12 @@ func (n *Node) copyCount(dst io.Writer, src io.Reader, counter *atomic.Uint64, p
 }
 
 // ConnHint names hop name in a via chain together with the connection its
-// dialer should carry it over: "x@1" = dial peer x on its connection 1
-// (an index into the dialer's healthy connections to x, modulo their
-// number). A chain through a multi-address hop can so be spread over every
-// connection of that hop. Only nodes from 1.3.12 read hints; the ingress
-// never sends one to an older node.
+// dialer should carry it over: "x@1" = dial peer x on its address slot 1
+// (slots.go: the connection to x's second configured address, modulo
+// their number; 1.3.12–1.4.6 read it as an index into the healthy
+// connections). A chain through a multi-address hop can so be spread over
+// every connection of that hop. Only nodes from 1.3.12 read hints; the
+// ingress never sends one to an older node.
 func ConnHint(name string, idx int) string { return proto.ConnHint(name, idx) }
 
 // SplitConnHint: "x@1" → ("x", 1); "x" → ("x", -1).
@@ -3462,10 +3464,14 @@ func (n *Node) dialChain(ctx context.Context, chain, addr string) (net.Conn, err
 	parts := strings.Split(chain, "/")
 	first, idx := SplitConnHint(parts[0])
 	parts[0] = first
-	if len(parts) > 1 {
-		return n.DialViaIdx(ctx, parts, addr, idx)
+	if idx < 0 { // no hint: any connection, as always
+		if len(parts) > 1 {
+			return n.DialViaIdx(ctx, parts, addr, -1)
+		}
+		return n.DialTCPIdx(ctx, first, addr, -1)
 	}
-	return n.DialTCPIdx(ctx, first, addr, idx)
+	// a hint pins the hop to one of this node's address slots (slots.go)
+	return n.DialViaSlot(ctx, parts, addr, idx)
 }
 
 func parseVia(reqAddr string) (nodeName, targetAddr string, ok bool) {

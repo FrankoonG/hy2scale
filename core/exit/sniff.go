@@ -136,8 +136,9 @@ func IsLoopbackAddr(addr net.Addr) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// RouteFunc maps a destination to the exit a flow takes ("" = dial here).
-type RouteFunc func(addr string) (via string, paths []string, mode string, err error)
+// RouteFunc maps a destination to the route a flow takes (Exit "" = dial
+// here).
+type RouteFunc func(addr string) (Route, error)
 
 // DialSniffed dials a flow to the IP destination dst whose client sent
 // peeked first (waited: the sniff window ended before a whole hello). here
@@ -165,25 +166,27 @@ func (e *Engine) dialSniffed(ctx context.Context, route RouteFunc, here func(con
 	}
 
 	target := dst
-	via, paths, mode, err := "", []string(nil), "", error(nil)
+	var rt Route
+	var err error
 	if name != "" {
 		_, port, _ := net.SplitHostPort(dst)
 		target = net.JoinHostPort(name, port)
-		if via, paths, mode, err = route(target); err != nil {
+		if rt, err = route(target); err != nil {
 			return nil, err
 		}
 	}
-	if via == "" {
-		if via, paths, mode, err = route(dst); err != nil {
+	if rt.Exit == "" {
+		if rt, err = route(dst); err != nil {
 			return nil, err
 		}
 	}
+	via := rt.Exit
 	switch {
 	case via != "":
 		if target != dst {
 			debugLog("[sniff] %s → %s via %s", dst, target, via)
 		}
-		return e.dialExitWithPaths(ctx, via, paths, mode, target)
+		return e.dialExitWithPaths(WithQuality(ctx, rt.Quality), via, rt.Paths, rt.Mode, target)
 	case localClient:
 		return here(ctx, dst)
 	case target == dst:

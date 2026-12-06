@@ -373,6 +373,7 @@ func New(dataDir string) (*App, error) {
 	a.refreshEgress()
 	a.installChildListen()
 	a.exit = exit.New(a.node, exitHost{a})
+	a.node.SetAddrBook(addrBook{a})
 	a.pol = policy.NewEngine()
 	a.initPolicy()
 	if needsKindMigration(a.store.Get()) {
@@ -2660,4 +2661,33 @@ func serverPort(listen string) string {
 		}
 	}
 	return "5565"
+}
+
+// addrBook tells the relay which configured address each connection to an
+// outbound peer serves (core/node address slots).
+type addrBook struct{ a *App }
+
+func (b addrBook) entry(peer string) (ClientEntry, bool) {
+	for _, cl := range b.a.store.Get().Clients {
+		if cl.Name == peer {
+			return cl, true
+		}
+	}
+	return ClientEntry{}, false
+}
+
+func (b addrBook) PeerAddrs(peer string) []string {
+	if cl, ok := b.entry(peer); ok {
+		return cl.AllAddrs()
+	}
+	return nil
+}
+
+func (b addrBook) PrimaryAddr(peer string) string {
+	if cl, ok := b.entry(peer); ok {
+		if v, ok := b.a.primaryDial.Load(cl.Addr); ok {
+			return v.(string)
+		}
+	}
+	return ""
 }

@@ -31,14 +31,15 @@ import (
 
 // exitSel is a source's exit selection.
 type exitSel struct {
-	policy string // policy set id ("" = none)
-	via    string
-	paths  []string
-	mode   string
+	policy  string // policy set id ("" = none)
+	via     string
+	paths   []string
+	mode    string
+	quality *policy.Quality // quality mode's own settings (nil = automatic)
 }
 
-func selOf(pol, via string, paths []string, mode string) exitSel {
-	return exitSel{policy: pol, via: via, paths: paths, mode: mode}
+func selOf(pol, via string, paths []string, mode string, q *policy.Quality) exitSel {
+	return exitSel{policy: pol, via: via, paths: paths, mode: mode, quality: q}
 }
 
 // set reports whether the selection is not "nothing".
@@ -53,7 +54,7 @@ func (s exitSel) start() policy.Start {
 		paths = []string{s.via}
 	}
 	if len(paths) > 0 {
-		return policy.ViaExit(paths, s.mode)
+		return policy.ViaExit(paths, s.mode, s.quality)
 	}
 	return policy.Direct
 }
@@ -73,18 +74,18 @@ func userSelRow(u *UserConfig, row string) exitSel {
 				row = cs[0].Row
 			}
 		}
-		return selOf(u.RowPolicy[row], "", nil, "")
+		return selOf(u.RowPolicy[row], "", nil, "", nil)
 	case KindAccess:
 		return exitSel{}
 	}
-	return selOf("", u.ExitVia, u.ExitPaths, u.ExitMode)
+	return selOf("", u.ExitVia, u.ExitPaths, u.ExitMode, u.ExitQuality)
 }
 
 func proxySel(pc *ProxyConfig) exitSel {
 	if pc == nil {
 		return exitSel{}
 	}
-	return selOf(pc.ExitPolicy, pc.ExitVia, pc.ExitPaths, pc.ExitMode)
+	return selOf(pc.ExitPolicy, pc.ExitVia, pc.ExitPaths, pc.ExitMode, pc.ExitQuality)
 }
 
 // flowSrc is the source side of a flow's policy fields.
@@ -204,7 +205,7 @@ func denyErr(ctx context.Context, d policy.Decision) error {
 }
 
 func exitRouteOf(t policy.Terminal) exit.Route {
-	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode}
+	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality}
 }
 
 // dial executes the decision.
@@ -241,7 +242,7 @@ func addrPort(addr string) string {
 // call names the sniffed host when there is one; every call answers the
 // same decision.
 func (r *routed) routeFunc(ctx context.Context) exit.RouteFunc {
-	return func(addr string) (string, []string, string, error) {
+	return func(addr string) (exit.Route, error) {
 		if !r.done {
 			if h, _, err := net.SplitHostPort(addr); err == nil && net.ParseIP(strings.Trim(h, "[]")) == nil && h != r.c.DstHost {
 				r.c.Sniffed = policy.NormalizeDomain(h)
@@ -250,12 +251,11 @@ func (r *routed) routeFunc(ctx context.Context) exit.RouteFunc {
 		d := r.decide(ctx)
 		switch d.Terminal.Type {
 		case policy.TermDeny:
-			return "", nil, "", denyErr(ctx, d)
+			return exit.Route{}, denyErr(ctx, d)
 		case policy.TermExit:
-			rt := exitRouteOf(d.Terminal)
-			return rt.Exit, rt.Paths, rt.Mode, nil
+			return exitRouteOf(d.Terminal), nil
 		}
-		return "", nil, "", nil
+		return exit.Route{}, nil
 	}
 }
 
@@ -368,7 +368,7 @@ func relayPlainTCP(ctx context.Context, ex *exit.Engine, addr string, bridged bo
 		return ex.DialLocalTCP(ctx, exit.RewriteLocalAddr(a))
 	}
 	if !bridged && exit.WantSniff(addr) {
-		none := func(string) (string, []string, string, error) { return "", nil, "", nil }
+		none := func(string) (exit.Route, error) { return exit.Route{}, nil }
 		return exit.NewDeferredDial(func(peeked []byte, waited bool) (net.Conn, error) {
 			return ex.DialSniffed(ctx, none, here, addr, peeked, waited, false)
 		}), nil
@@ -527,7 +527,7 @@ func (a *App) PolicyTest(ctx context.Context, start string, src PolicyTestSource
 			if wg := cfg.WireGuard; wg != nil {
 				for _, p := range wg.Peers {
 					if p.Name == src.User {
-						sel = selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode)
+						sel = selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality)
 					}
 				}
 			}

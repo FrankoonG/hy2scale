@@ -78,8 +78,8 @@ export default function TerminalEditor({ value, onChange, kind, policies, ifaceA
         <div className="term-exit">
           <ExitPathList
             label=""
-            value={{ paths: value.paths.length ? value.paths : [''], mode: value.mode || '' }}
-            onChange={(v) => onChange({ type: 'exit', paths: v.paths, mode: v.mode })}
+            value={{ paths: value.paths.length ? value.paths : [''], mode: value.mode || '', quality: value.quality }}
+            onChange={(v) => onChange({ type: 'exit', paths: v.paths, mode: v.mode, quality: v.mode === 'quality' ? v.quality : undefined })}
           />
         </div>
       )}

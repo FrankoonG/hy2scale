@@ -5,10 +5,14 @@ import { useExitPaths } from '@/hooks/useExitPaths';
 import { useNodeStore } from '@/store/node';
 import type { TopologyNode } from '@/api';
 import { findPaths } from '@/components/topo/graphModel';
+import type { QualityTuning } from '@/api/types';
+import { QualityTuningFields } from '@/components/QualityTuningFields';
 
 export interface ExitPathValue {
   paths: string[];
   mode: '' | 'quality' | 'aggregate';
+  /** quality mode's own settings (absent = automatic) */
+  quality?: QualityTuning;
 }
 
 interface ExitPathListProps {
@@ -19,6 +23,8 @@ interface ExitPathListProps {
   placeholder?: string;
   /** Paths offered first (e.g. recently tested ones). */
   recent?: string[];
+  /** Offer quality mode's own settings (default true). */
+  tuning?: boolean;
 }
 
 interface PathItem {
@@ -50,7 +56,7 @@ export function pathHasMultiConn(topology: TopologyNode[], path: string, selfId?
   return false;
 }
 
-export function ExitPathList({ value, onChange, label, placeholder, recent }: ExitPathListProps) {
+export function ExitPathList({ value, onChange, label, placeholder, recent, tuning = true }: ExitPathListProps) {
   const { t } = useTranslation();
   // Several lists can share a form (policy rules): one radio group each.
   const radioName = `exitMode-${useId()}`;
@@ -121,9 +127,9 @@ export function ExitPathList({ value, onChange, label, placeholder, recent }: Ex
     const sig = JSON.stringify({ paths, mode: m });
     if (sig !== lastEmittedRef.current) {
       lastEmittedRef.current = sig;
-      onChange({ paths, mode: m });
+      onChange({ paths, mode: m, quality: value.quality });
     }
-  }, [items, mode, onChange]);
+  }, [items, mode, onChange, value.quality]);
 
   const updateItem = useCallback((id: number, val: string) => {
     setItems((prev) => prev.map((it) => it.id === id ? { ...it, value: val } : it));
@@ -155,8 +161,8 @@ export function ExitPathList({ value, onChange, label, placeholder, recent }: Ex
   }, []);
 
   const setMode = useCallback((m: '' | 'quality' | 'aggregate') => {
-    onChange({ paths: items.map((it) => it.value), mode: m });
-  }, [items, onChange]);
+    onChange({ paths: items.map((it) => it.value), mode: m, quality: value.quality });
+  }, [items, onChange, value.quality]);
 
   const filledItems = items.filter((it) => it.value);
   const hasMultiple = filledItems.length > 1;
@@ -231,6 +237,10 @@ export function ExitPathList({ value, onChange, label, placeholder, recent }: Ex
           />
         )}
       />
+      {tuning && mode === 'quality' && (
+        <QualityTuningFields value={value.quality}
+          onChange={(q) => onChange({ paths: items.map((it) => it.value), mode, quality: q })} />
+      )}
     </FormGroup>
   );
 }
@@ -242,11 +252,12 @@ export function exitPathToApi(val: ExitPathValue) {
     exit_via: filtered[0] || '',
     exit_paths: filtered.length > 1 ? filtered : undefined,
     exit_mode: val.mode || undefined,
+    exit_quality: val.mode === 'quality' ? val.quality : undefined,
   };
 }
 
 /** Parse API response into ExitPathValue */
-export function apiToExitPath(exitVia?: string, exitPaths?: string[], exitMode?: string): ExitPathValue {
+export function apiToExitPath(exitVia?: string, exitPaths?: string[], exitMode?: string, quality?: QualityTuning): ExitPathValue {
   const paths = exitPaths && exitPaths.length > 0 ? exitPaths : (exitVia ? [exitVia] : ['']);
-  return { paths, mode: (exitMode as ExitPathValue['mode']) || '' };
+  return { paths, mode: (exitMode as ExitPathValue['mode']) || '', quality };
 }

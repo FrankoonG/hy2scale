@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -92,6 +93,17 @@ type subflow struct {
 
 	dead     bool
 	retiring bool
+	// selector (selector.go): when it stopped being the data carrier, and
+	// whether it holds one of the process's standby slots
+	idleSince time.Time
+	standby   atomic.Bool
+}
+
+// releaseStandby frees the subflow's standby slot (once).
+func (sf *subflow) releaseStandby() {
+	if sf.standby.CompareAndSwap(true, false) {
+		standbyLive.Add(-1)
+	}
 }
 
 func (sf *subflow) inflight() uint64 { return sf.written - sf.pongMark }
@@ -198,6 +210,9 @@ func newSession(id [16]byte, mode Mode, isServer bool, logf func(string, ...any)
 	s.cond = sync.NewCond(&s.mu)
 	if s.logf == nil {
 		s.logf = func(string, ...any) {}
+	}
+	if !isServer {
+		clientLive.Add(1)
 	}
 	go s.manage()
 	return s
@@ -422,7 +437,7 @@ func (s *session) abortLocked(err error, tellPeer bool) {
 // attach adds a connected subflow (handshake already done).
 func (s *session) attach(conn net.Conn, br *bufio.Reader, id uint32, path string) *subflow {
 	sf := &subflow{s: s, id: id, path: path, conn: conn, br: br, pings: map[uint32]pingRec{},
-		added: time.Now(), rateAt: time.Now()}
+		added: time.Now(), rateAt: time.Now(), idleSince: time.Now()}
 	s.mu.Lock()
 	if s.dead {
 		s.mu.Unlock()
@@ -504,7 +519,7 @@ func (s *session) killLocked(sf *subflow, why error) {
 	}
 	s.reAck = true
 	go sf.conn.Close()
-	if !s.dead {
+	if !s.dead && !errors.Is(why, errStandbyDrop) {
 		s.logf("[msess] %s: subflow %d (%s) down: %v", s.sidShort(), sf.id, sf.path, why)
 	}
 	s.cond.Broadcast()
@@ -689,6 +704,7 @@ func (sf *subflow) writeLoop() {
 
 func (sf *subflow) readLoop() {
 	s := sf.s
+	defer sf.releaseStandby() // the subflow ends with its read loop, however it ends
 	buf := make([]byte, 12+SegmentSize)
 	for {
 		f, err := readFrame(sf.br, buf)
@@ -969,6 +985,9 @@ func (s *session) ackCarrierLocked() *subflow {
 func (s *session) manage() {
 	t := time.NewTimer(50 * time.Millisecond)
 	defer t.Stop()
+	if !s.isServer {
+		defer clientLive.Add(-1)
+	}
 	for {
 		select {
 		case <-s.done:

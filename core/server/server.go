@@ -235,7 +235,7 @@ func LocalTCP(ctx context.Context, ex *exit.Engine, addr string, bridged bool) (
 		return ex.DialLocalTCP(ctx, exit.RewriteLocalAddr(a))
 	}
 	if !bridged && exit.WantSniff(addr) {
-		none := func(string) (string, []string, string, error) { return "", nil, "", nil }
+		none := func(string) (exit.Route, error) { return exit.Route{}, nil }
 		return exit.NewDeferredDial(func(peeked []byte, waited bool) (net.Conn, error) {
 			return ex.DialSniffed(ctx, none, here, addr, peeked, waited, false)
 		}), nil

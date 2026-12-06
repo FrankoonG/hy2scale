@@ -199,6 +199,7 @@ func (a *App) PutPolicySet(id string, ps policy.PolicySet) (policy.PolicySet, []
 			modeErr = &policy.Error{Path: path + ".mode", Msg: err.Error()}
 		} else {
 			t.Mode = m
+			t.Quality = t.Quality.ForMode(m)
 		}
 	})
 	if modeErr != nil {

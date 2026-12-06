@@ -68,7 +68,11 @@ func (s *Server) updateWireGuardConfig(w http.ResponseWriter, r *http.Request) {
 	if cfg.WireGuard != nil && len(wg.Peers) == 0 {
 		wg.Peers = cfg.WireGuard.Peers
 	}
-	for _, p := range wg.Peers {
+	for i := range wg.Peers {
+		p := &wg.Peers[i]
+		if !exitQuality(w, &p.ExitQuality, p.ExitMode) {
+			return
+		}
 		if err := s.app.CheckExitPolicy(p.ExitPolicy); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
@@ -104,6 +108,9 @@ func (s *Server) addWGPeer(w http.ResponseWriter, r *http.Request) {
 	} else if peer.ExitVia != "" {
 		peer.ExitPaths = []string{peer.ExitVia}
 	}
+	if !exitQuality(w, &peer.ExitQuality, peer.ExitMode) {
+		return
+	}
 	if err := s.app.CheckExitPolicy(peer.ExitPolicy); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -136,6 +143,9 @@ func (s *Server) updateWGPeer(w http.ResponseWriter, r *http.Request) {
 		updated.ExitVia = updated.ExitPaths[0]
 	} else if updated.ExitVia != "" {
 		updated.ExitPaths = []string{updated.ExitVia}
+	}
+	if !exitQuality(w, &updated.ExitQuality, updated.ExitMode) {
+		return
 	}
 	if err := s.app.CheckExitPolicy(updated.ExitPolicy); err != nil {
 		http.Error(w, err.Error(), 400)

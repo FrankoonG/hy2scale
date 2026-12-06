@@ -63,6 +63,24 @@ type probeState struct {
 	fails   int
 	lastUse time.Time
 	running bool
+
+	// health (health.go)
+	short     []rttSample // HealthWindow of raw samples
+	mins      []minuteLow // BaselineWindow of per-minute lows
+	minute    int64
+	minuteRTT []time.Duration
+	lastBad   time.Time // last time probes failed or stopped
+	views     map[Tuning]*healthView
+	hotUntil  time.Time // probed every ProbeHot until then
+	hotSince  time.Time // ...from then on
+	// local load (health.go): bytes sessions moved over the path
+	loadBytes   uint64
+	loadAt      time.Time
+	loadedUntil time.Time
+	carryUntil  time.Time
+	peakRate    float64   // bytes/s, decaying (PeakDecay)
+	firstAt     time.Time // first sample
+	pingDue     time.Time // the PING in flight times out then
 }
 
 var (
@@ -107,6 +125,15 @@ type PathScore struct {
 	SRTTMs float64 `json:"srtt_ms"`
 	Fails  int     `json:"fails"`
 	AgeS   float64 `json:"age_s"` // since the last good sample
+	// health (health.go)
+	Health  string  `json:"health"`
+	BaseMs  float64 `json:"base_ms"`
+	CurMs   float64 `json:"cur_ms"`
+	Spike   float64 `json:"spike"`
+	UsableS float64 `json:"usable_s"`
+	Hot     bool    `json:"hot"`
+	Lossy   bool    `json:"lossy"`
+	Loaded  bool    `json:"loaded"`
 }
 
 // Snapshot lists every tracked path (diagnostics).
@@ -114,8 +141,12 @@ func (pr *Prober) Snapshot() []PathScore {
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
 	out := make([]PathScore, 0, len(pr.paths))
+	now := time.Now()
 	for name, st := range pr.paths {
-		ps := PathScore{Name: name, SRTTMs: float64(st.srtt.Microseconds()) / 1000, Fails: st.fails, AgeS: -1}
+		h := st.healthLocked(now, nil)
+		ps := PathScore{Name: name, SRTTMs: float64(st.srtt.Microseconds()) / 1000, Fails: st.fails, AgeS: -1,
+			Health: h.State.String(), BaseMs: float64(h.Base.Microseconds()) / 1000, CurMs: float64(h.Cur.Microseconds()) / 1000,
+			Spike: h.Spike, UsableS: h.Usable.Round(100 * time.Millisecond).Seconds(), Hot: st.hot(now), Lossy: h.Lossy, Loaded: h.Loaded}
 		if !st.sampled.IsZero() {
 			ps.AgeS = time.Since(st.sampled).Round(100 * time.Millisecond).Seconds()
 		}
@@ -237,12 +268,15 @@ func (pr *Prober) record(name string, rtt time.Duration, err error) {
 	if st == nil {
 		return
 	}
+	st.pingDue = time.Time{}
 	if err != nil {
 		st.fails++
 		st.srtt = 0
+		st.lastBad = time.Now()
 		return
 	}
 	st.fails = 0
+	st.addSampleLocked(time.Now(), rtt)
 	if st.srtt == 0 || time.Since(st.sampled) > ProbeFresh {
 		st.srtt = rtt
 	} else {
@@ -291,6 +325,10 @@ func (pr *Prober) loop(st *probeState) {
 		c, br, _, err := probeHandshake(context.Background(), p, 10*time.Second)
 		if err != nil {
 			pr.record(p.Name, 0, err)
+			if pr.isHot(st) { // a session waits on it: look again soon
+				time.Sleep(ProbeHot)
+				continue
+			}
 			// short cap: a path that is back must not stay "failed" for long
 			time.Sleep(backoff)
 			if backoff < 4*time.Second {
@@ -314,8 +352,14 @@ func (pr *Prober) pingLoop(st *probeState, name string, c net.Conn, br *bufio.Re
 	buf := make([]byte, 64)
 	var seq uint32
 	for first := true; ; first = false {
+		hot, timeout := pr.timing(st)
 		if !first {
-			time.Sleep(ProbeEvery)
+			if hot {
+				time.Sleep(ProbeHot)
+			} else {
+				time.Sleep(ProbeEvery)
+			}
+			hot, timeout = pr.timing(st)
 		}
 		pr.mu.Lock()
 		idle := pr.closed || time.Since(st.lastUse) > ProbeIdle
@@ -328,7 +372,14 @@ func (pr *Prober) pingLoop(st *probeState, name string, c net.Conn, br *bufio.Re
 		binary.BigEndian.PutUint32(p[:4], seq)
 		t0 := time.Now()
 		binary.BigEndian.PutUint64(p[4:], uint64(t0.UnixNano()))
-		c.SetDeadline(t0.Add(DeadMin))
+		deadline := t0.Add(DeadMin)
+		if hot {
+			deadline = t0.Add(timeout)
+		}
+		c.SetDeadline(deadline)
+		pr.mu.Lock()
+		st.pingDue = deadline // a PING in flight: no answer yet is no gap
+		pr.mu.Unlock()
 		if _, err := c.Write(append(appendHdr(nil, fPing, seq, 12), p[:]...)); err != nil {
 			pr.record(name, 0, err)
 			return
@@ -343,6 +394,19 @@ func (pr *Prober) pingLoop(st *probeState, name string, c net.Conn, br *bufio.Re
 		}
 		pr.record(name, time.Since(t0), nil)
 	}
+}
+
+// timing: whether the path is hot, and its hot PING timeout.
+func (pr *Prober) timing(st *probeState) (bool, time.Duration) {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	return st.hot(time.Now()), st.hotTimeout()
+}
+
+func (pr *Prober) isHot(st *probeState) bool {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	return st.hot(time.Now())
 }
 
 func (pr *Prober) Close() {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/internal/app"
 )
 
@@ -147,6 +148,9 @@ func (s *Server) addUserAPI(w http.ResponseWriter, r *http.Request) {
 	} else {
 		u.ExitMode = sanitized
 	}
+	if !exitQuality(w, &u.ExitQuality, u.ExitMode) {
+		return
+	}
 	if u.ID == "" {
 		b := make([]byte, 4)
 		rand.Read(b)
@@ -226,6 +230,9 @@ func (s *Server) updateUserAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	} else {
 		u.ExitMode = sanitized
+	}
+	if !exitQuality(w, &u.ExitQuality, u.ExitMode) {
+		return
 	}
 	if err := s.app.UpdateUser(id, u); err != nil {
 		http.Error(w, err.Error(), 500)
@@ -425,5 +432,16 @@ func (s *Server) normalizeKind(w http.ResponseWriter, u *app.UserConfig, old *ap
 			return false
 		}
 	}
+	return true
+}
+
+// exitQuality validates a quality exit's own settings (400 on a bad value)
+// and keeps them only in quality mode.
+func exitQuality(w http.ResponseWriter, q **policy.Quality, mode string) bool {
+	if _, err := (*q).Check(); err != nil {
+		http.Error(w, "exit_quality: "+err.Error(), 400)
+		return false
+	}
+	*q = (*q).ForMode(mode)
 	return true
 }

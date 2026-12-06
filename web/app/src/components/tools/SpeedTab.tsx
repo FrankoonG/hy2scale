@@ -71,7 +71,7 @@ export default function SpeedTab({ avail }: { avail?: ToolAvail }) {
           </Field>
           {mode === 'node' ? (
             <div className="tool-paths" data-testid="speed-chain">
-              <ExitPathList label={t('tools.node')} value={exit} onChange={setExit} placeholder={t('tools.nodePh')} recent={recentPaths} />
+              <ExitPathList label={t('tools.node')} value={exit} onChange={setExit} placeholder={t('tools.nodePh')} recent={recentPaths} tuning={false} />
             </div>
           ) : (
             <Field label="URL" grow>

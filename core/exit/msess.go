@@ -150,6 +150,9 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	}
 	cfg := msess.DialConfig{Mode: mode, Target: addr, Paths: paths, Prober: e.ms.prober,
 		Grace: e.PathLossGrace(), Logf: log.Printf}
+	if mode == msess.ModeSelector {
+		cfg.Tuning = TuningOf(qualityOf(ctx))
+	}
 	dial := msess.Dial
 	if packet {
 		dial = msess.DialPacket
@@ -251,10 +254,12 @@ func (e *Engine) msessLegacy(parts []string) bool {
 	return e.ms.isLegacy(parts[len(parts)-1])
 }
 
-// msessCarriers: the subflow routes of one exit chain — one per QUIC
-// connection of every hop reached over several addresses. Subflow i takes
-// connection i (modulo their number) at each such hop: the first hop
-// locally, a later hop through a relay.ConnHint read by the node dialing it.
+// msessCarriers: the subflow routes of one exit chain — one per address
+// slot of every hop reached over several addresses. Carrier i takes slot i
+// (modulo their number) at each such hop: the first hop locally, a later
+// hop through a relay.ConnHint read by the node dialing it. A carrier is
+// pinned to its addresses: it never moves to another connection, so its
+// name keeps meaning the same route (the selector's order and probes).
 func (e *Engine) msessCarriers(parts []string, r proto.Restrict) []msess.Path {
 	exit := parts[len(parts)-1]
 	name := strings.Join(parts, "/")
@@ -268,7 +273,7 @@ func (e *Engine) msessCarriers(parts []string, r proto.Restrict) []msess.Path {
 	}
 	subflow := func(hello []byte) string { return proto.WithRestrict(relay.MsessAddr(hello), r) }
 	if len(parts) > 1 {
-		first := e.node.PeerConnCount(hop)
+		first := e.node.PeerSlots(hop)
 		conns := e.hopConns(parts)
 		n := first
 		for _, c := range conns {
@@ -304,25 +309,25 @@ func (e *Engine) msessCarriers(parts []string, r proto.Restrict) []msess.Path {
 			}
 			out = append(out, msess.Path{Name: fmt.Sprintf("%s@%d", name, i), Exit: exit, Capable: capable,
 				Dial: func(ctx context.Context) (net.Conn, error) {
-					return e.node.DialViaIdx(ctx, chain, relay.StreamMsess, idx)
+					return e.node.DialViaSlot(ctx, chain, relay.StreamMsess, idx)
 				},
 				Open: func(ctx context.Context, hello []byte) (net.Conn, error) {
-					c, err := e.node.DialViaIdx(ctx, chain, subflow(hello), idx)
+					c, err := e.node.DialViaSlot(ctx, chain, subflow(hello), idx)
 					return c, msessOpenErr(err)
 				}})
 		}
 		return out
 	}
-	if k := e.node.PeerConnCount(hop); k > 1 {
+	if k := e.node.PeerSlots(hop); k > 1 {
 		out := make([]msess.Path, 0, k)
 		for i := 0; i < k; i++ {
 			idx := i
 			out = append(out, msess.Path{Name: fmt.Sprintf("%s@%d", name, i), Exit: exit, Capable: capable,
 				Dial: func(ctx context.Context) (net.Conn, error) {
-					return e.node.DialTCPIdx(ctx, hop, relay.StreamMsess, idx)
+					return e.node.DialTCPSlot(ctx, hop, relay.StreamMsess, idx)
 				},
 				Open: func(ctx context.Context, hello []byte) (net.Conn, error) {
-					c, err := e.node.DialTCPIdx(ctx, hop, subflow(hello), idx)
+					c, err := e.node.DialTCPSlot(ctx, hop, subflow(hello), idx)
 					return c, msessOpenErr(err)
 				}})
 		}
@@ -472,7 +477,8 @@ func (e *Engine) MsessPaths() []msess.PathScore { return e.ms.prober.Snapshot() 
 func (e *Engine) MsessStats() map[string]int {
 	st, rs := e.ms.server.Stats(), e.ms.restricted.Stats()
 	return map[string]int{"exit_sessions": st.Sessions + rs.Sessions, "exit_subflows": st.Subflows + rs.Subflows,
-		"exit_pending": st.Pending + rs.Pending, "probed_paths": e.ms.prober.Count()}
+		"exit_pending": st.Pending + rs.Pending, "probed_paths": e.ms.prober.Count(),
+		"client_sessions": int(msess.ClientCount()), "standbys": int(msess.StandbyCount())}
 }
 
 // MsessBreakdown: the live exit sessions by opening peer and by target,

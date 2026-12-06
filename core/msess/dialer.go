@@ -25,15 +25,11 @@ type DialError struct{ Msg string }
 
 func (e *DialError) Error() string { return "msess: exit dial failed: " + e.Msg }
 
-// Selector switching policy (rendr-derived).
+// Path manager tunables (the selector's own: selector.go).
 var (
-	SwitchBand     = 0.25                 // candidate must beat active by this fraction...
-	SwitchFloor    = 5 * time.Millisecond // ...and by this much
-	SwitchDwell    = 3 * time.Second      // sustained this long
-	SwitchCooldown = 15 * time.Second     // between quality switches
-	RetireGrace    = 2 * time.Second      // old carrier kept this long after a switch
-	JoinStagger    = time.Second          // failover: start the next candidate if none attached yet
-	MaxSubflows    = 6
+	RetireGrace = 2 * time.Second // a carrier switched away from is kept at least this long
+	JoinStagger = time.Second     // failover: start the next candidate if none attached yet
+	MaxSubflows = 6
 	// MaxPathJoins: joins racing on one path. Through a relay hop each join
 	// may be forwarded over another connection, so when the only candidate
 	// path has a join stuck on a dead connection, another join on the same
@@ -55,7 +51,9 @@ type DialConfig struct {
 	// (≤ 800 ms) for RTT samples — for a pinned route (direct mode), whose
 	// candidates are only the carriers of one path.
 	NoProbeWait bool
-	Logf        func(string, ...any)
+	// Tuning: the selector's own settings (zero = defaults).
+	Tuning Tuning
+	Logf   func(string, ...any)
 }
 
 // Conn is the app-facing end of a session (net.Conn + CloseWrite).
@@ -131,13 +129,36 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 	unsupported, busy, tried := 0, 0, 0
 	var lastErr, unsupErr error
 	for _, exit := range exits {
-		var group []Path
-		for _, p := range ranked {
-			if p.Exit == exit {
+		// the paths to this exit: the selector keeps configuration order and
+		// opens on the first settled one (usable for UpWindow), then the
+		// first usable one; bond takes the ranked order
+		var group, try []Path
+		if cfg.Mode == ModeSelector {
+			var usable, rest []Path
+			for _, p := range cfg.Paths {
+				if p.Exit != exit {
+					continue
+				}
 				group = append(group, p)
+				switch h := pr.HealthFor(p.Name, &cfg.Tuning); {
+				case h.Settled(cfg.Tuning.upWindow()):
+					try = append(try, p)
+				case h.State.Usable():
+					usable = append(usable, p)
+				default:
+					rest = append(rest, p)
+				}
 			}
+			try = append(append(try, usable...), rest...)
+		} else {
+			for _, p := range ranked {
+				if p.Exit == exit {
+					group = append(group, p)
+				}
+			}
+			try = group
 		}
-		for _, p := range group {
+		for _, p := range try {
 			tried++
 			grace := ClampGrace(cfg.Grace)
 			kind := byte(kindOpen)
@@ -169,7 +190,7 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 			s.lastDgram = time.Now()
 			s.mu.Unlock()
 			pm := &pathMgr{s: s, cfg: cfg, exit: exit, paths: group, backoff: map[string]time.Time{},
-				fails: map[string]int{}, dialing: map[string]int{}, lastSwitch: time.Now()}
+				fails: map[string]int{}, dialing: map[string]int{}, lastSwitch: time.Now(), opened: time.Now(), rateAt: time.Now()}
 			s.nextSub = 1
 			s.onEvent = pm.onEvent
 			sf := s.attach(conn, br, 1, p.Name)
@@ -248,8 +269,22 @@ type pathMgr struct {
 	lastEval   time.Time
 	lastJoin   time.Time
 	lastSwitch time.Time
-	betterPath string
-	betterFrom time.Time
+	opened     time.Time
+
+	// selector (selector.go)
+	win       map[string]time.Duration // a path's longer up-window after it flapped
+	upAt      map[string]time.Time     // when the session last moved up to a path
+	leftStuck map[string]bool          // left because data stalled on it
+	leftAt    map[string]time.Time     // when the session last moved down off a path
+	lastDecay time.Time
+	lastHot   time.Time
+	jitter    time.Duration
+	busyUntil time.Time // moved BusyRate recently (both directions)
+	busySince time.Time // start of the current busy spell
+	rateBytes uint64
+	rateAt    time.Time
+	loaded    []rttSample // the active path's RTT while busy (loadedRefLocked)
+	loadPath  string
 }
 
 // onEvent runs under s.mu: only bookkeeping and goroutine spawns here.
@@ -262,7 +297,10 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 	now := time.Now()
 	switch ev {
 	case "down":
-		if sf.retiring {
+		// a carrier closing with its session (the app closed, or both
+		// directions are done) is no fault of the path
+		s := pm.s
+		if sf.retiring || s.dead || s.closed || s.finAcked && s.peerFin {
 			return
 		}
 		pm.fails[sf.path]++
@@ -338,91 +376,15 @@ func (pm *pathMgr) evalLocked(now time.Time) {
 		raceAgain(joinSpare)
 		return
 	}
-	// selector
-	if s.active == nil || s.active.dead {
-		for _, sf := range s.subs {
-			if !sf.dead && !sf.retiring {
-				s.setActiveLocked(sf)
-				return
-			}
-		}
-		// Race rejoins: a candidate can be stalled too (a join into it then
-		// hangs for the whole handshake timeout), so if nothing attached
-		// within JoinStagger, start the next one as well; the first to
-		// attach becomes active, later ones retire.
-		if len(pm.dialing) > 0 && now.Sub(pm.lastJoin) < JoinStagger {
-			return
-		}
-		for _, p := range ranked {
-			if usable(p) {
-				pm.startJoinLocked(p, joinFailover)
-				pm.lastJoin = now
-				return
-			}
-		}
-		if raceAgain(joinFailover) {
-			return
-		}
-		if len(pm.dialing) == 0 {
-			// all in backoff: take the one whose backoff ends first
-			var pick *Path
-			for i := range ranked {
-				p := ranked[i]
-				if live[p.Name] == nil && pm.dialing[p.Name] == 0 &&
-					(pick == nil || pm.backoff[p.Name].Before(pm.backoff[pick.Name])) {
-					pick = &p
-				}
-			}
-			if pick != nil && pm.backoff[pick.Name].Sub(now) < 500*time.Millisecond {
-				pm.startJoinLocked(*pick, joinFailover)
-				pm.lastJoin = now
-			}
-		}
-		return
-	}
-	// quality: move to a clearly better path after dwell, respecting cooldown
-	cur := s.active.path
-	curRTT, ok := pm.cfg.Prober.Score(cur)
-	if !ok {
-		curRTT = s.active.srtt
-	}
-	if curRTT == 0 || len(pm.dialing) > 0 {
-		return
-	}
-	var best *Path
-	var bestRTT time.Duration
-	for i := range ranked {
-		p := ranked[i]
-		if p.Name == cur {
-			continue
-		}
-		if rtt, ok := pm.cfg.Prober.Score(p.Name); ok && !now.Before(pm.backoff[p.Name]) {
-			best, bestRTT = &p, rtt
-			break
-		}
-	}
-	if best == nil || float64(bestRTT) >= float64(curRTT)*(1-SwitchBand) || curRTT-bestRTT < SwitchFloor {
-		pm.betterPath = ""
-		return
-	}
-	if pm.betterPath != best.Name {
-		pm.betterPath, pm.betterFrom = best.Name, now
-		return
-	}
-	if now.Sub(pm.betterFrom) >= SwitchDwell && now.Sub(pm.lastSwitch) >= SwitchCooldown {
-		pm.cfg.Logf("[msess] %s: quality switch %s (%s) → %s (%s)", s.sidShort(), cur,
-			curRTT.Round(time.Millisecond), best.Name, bestRTT.Round(time.Millisecond))
-		pm.lastSwitch = now
-		pm.betterPath = ""
-		pm.startJoinLocked(*best, joinSwitch)
-	}
+	pm.evalSelectorLocked(now)
 }
 
 // Join kinds.
 const (
 	joinSpare    = iota // bond: one more carrier
 	joinFailover        // selector: becomes active unless a racing join already did
-	joinSwitch          // selector quality switch: becomes active
+	joinSwitch          // selector switch: becomes active
+	joinStandby         // selector: an idle warm standby (holds a standby slot)
 )
 
 // startJoinLocked dials a join subflow on p in the background.
@@ -441,6 +403,9 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 			delete(pm.dialing, p.Name)
 		}
 		if err != nil {
+			if kind == joinStandby {
+				standbyLive.Add(-1)
+			}
 			pm.fails[p.Name]++
 			pm.backoff[p.Name] = time.Now().Add(time.Second << min(pm.fails[p.Name], 5))
 			pm.mu.Unlock()
@@ -455,13 +420,21 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 		pm.mu.Unlock()
 		sf := s.attach(conn, br, id, p.Name)
 		if sf == nil {
+			if kind == joinStandby {
+				standbyLive.Add(-1)
+			}
 			return
+		}
+		if kind == joinStandby {
+			sf.standby.Store(true)
 		}
 		s.mu.Lock()
 		if s.mode == ModeSelector {
 			// attach() already made sf active when nothing was: that is a win too
 			if kind == joinSwitch || s.active == nil || s.active.dead || s.active == sf {
-				s.setActiveLocked(sf)
+				s.switchKeepLocked(sf, true)
+			} else if kind == joinStandby {
+				// warm standby: attached and idle
 			} else {
 				sf.retiring = true // lost the failover race: no penalty for its path
 				go s.kill(sf, errors.New("lost join race"))

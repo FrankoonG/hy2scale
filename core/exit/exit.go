@@ -17,6 +17,7 @@ import (
 	"time"
 
 	relay "github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
@@ -47,6 +48,8 @@ type Route struct {
 	Exit  string
 	Paths []string
 	Mode  string
+	// Quality: a quality route's own settings (nil = automatic)
+	Quality *policy.Quality
 }
 
 // Engine dials flows to their exits and serves the exit side.
@@ -74,6 +77,7 @@ func (e *Engine) Start(ctx context.Context) { e.ctx = ctx }
 // Dial opens a flow to addr ("host:port") on network "tcp" or "udp" through
 // the route. Restrictions carried by ctx apply at the exit.
 func (e *Engine) Dial(ctx context.Context, r Route, network, addr string) (net.Conn, error) {
+	ctx = WithQuality(ctx, r.Quality)
 	if network == "udp" {
 		return e.dialExitUDPPaths(ctx, r.Exit, r.Paths, r.Mode, addr)
 	}
