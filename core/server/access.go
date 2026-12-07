@@ -219,6 +219,7 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 	}
 	base, cr := proto.ParseRestrict(target)
 	base, sel := proto.ParseEgress(base) // the client's choice of exit interface rides on
+	base, echo := proto.ParseEcho(base)  // and an ICMP echo flow's mark
 	switch {
 	case proto.IsMsessAddr(base), exit.IsBondStream(base):
 	case full && (base == proto.StreamAPI || base == proto.StreamPunch || base == proto.StreamListPeer ||
@@ -231,7 +232,7 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 			return "", fmt.Errorf("target %q: %v", base, err)
 		}
 	}
-	tagged := proto.WithEgress(base, sel)
+	tagged := proto.WithEgress(proto.WithEcho(base, echo), sel)
 	if r := g.Restrict | cr; r != 0 && o.ex.ChainTags(parts) {
 		tagged = proto.WithRestrict(tagged, r)
 	}

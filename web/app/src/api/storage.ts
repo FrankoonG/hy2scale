@@ -61,7 +61,7 @@ export function uploadGeoDatabase(file: File, onProgress?: (pct: number) => void
 
 export interface AuditRecord {
   id: string; start: number; end: number; partial?: boolean;
-  proto: 'tcp' | 'udp';
+  proto: 'tcp' | 'udp' | 'icmp';
   /** Application protocol, when told (tls, http, quic, dns, ssh, …). */
   app?: string;
   inbound: string; user?: string; src?: string;

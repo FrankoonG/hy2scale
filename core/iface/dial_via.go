@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
@@ -26,6 +27,9 @@ func (m *Manager) DialVia(ctx context.Context, name, src, network, addr string) 
 		if err := m.checkTarget(ctx, ip); err != nil {
 			return nil, err
 		}
+	}
+	if proto.EchoFrom(ctx) {
+		return m.echoVia(ctx, name, src, addr)
 	}
 	if m.IsChild(name) {
 		i := m.Child(name)

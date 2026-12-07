@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
@@ -31,6 +32,7 @@ type egressPort struct {
 	fam   int
 	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
 	look  func(ctx context.Context, host string) ([]netip.Addr, error)
+	echo  func(ctx context.Context, dst netip.Addr) (net.Conn, error)
 }
 
 // egressSet is the current egress of both families. legacy: no selection
@@ -109,10 +111,24 @@ func (m *Manager) makePort(name string, fam int) *egressPort {
 			}
 			return i.LookupIP(ctx, nw, host)
 		}
+		p.echo = func(ctx context.Context, dst netip.Addr) (net.Conn, error) {
+			i := m.Child(name)
+			if i == nil {
+				return nil, fmt.Errorf("interface %s is not running", name)
+			}
+			c, err := i.PingConn(dst)
+			if err != nil {
+				return nil, err
+			}
+			return connEcho(c, dst), nil
+		}
 		return p
 	}
 	p.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return KernelDial(ctx, name, fam, network, addr, DefaultRouteIface(fam) != name)
+	}
+	p.echo = func(ctx context.Context, dst netip.Addr) (net.Conn, error) {
+		return KernelEcho(ctx, dst, name, "", DefaultRouteIface(fam) != name)
 	}
 	p.look = func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, nw, host)
@@ -160,6 +176,9 @@ func (m *Manager) Dial(ctx context.Context, network, addr string) (net.Conn, err
 		if err := m.checkTarget(ctx, ip); err != nil {
 			return nil, err
 		}
+	}
+	if proto.EchoFrom(ctx) {
+		return m.echo(ctx, set, addr)
 	}
 	if set == nil || set.legacy {
 		return PlainDialCtl(ctx, network, addr, m.targetControl(ctx))

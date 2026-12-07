@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -243,6 +244,14 @@ func (a *App) startVPN(proto string, gateways []netip.Addr, mtu int,
 		return vpnErr(proto, err)
 	}
 	a.installVPNForwarders(n, func(ip string) (vpnRoute, bool) { return resolve(n, ip) })
+	n.echo = newEchoer(a, n.ctx, proto, n.ep.send, func(src netip.Addr) (echoClient, bool) {
+		r, ok := resolve(n, src.String())
+		if !ok {
+			return echoClient{}, false
+		}
+		return echoClient{sel: r.sel(), src: r.src(proto, net.JoinHostPort(src.String(), "0")),
+			ident: Ident(r.user, r.row), user: r.user, peer: n.clientPeer(src.String())}, true
+	}, func(dst netip.Addr) bool { return slices.Contains(gateways, dst) })
 	srv, err := build(n)
 	if err != nil {
 		n.close()

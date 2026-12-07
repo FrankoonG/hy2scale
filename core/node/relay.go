@@ -2136,8 +2136,13 @@ func (n *Node) dialUDPAndStream(ctx context.Context, peerName string, client hyc
 	} else {
 		base, r := proto.ParseRestrict(addr)
 		base, sel := proto.ParseEgress(base)
-		af = n.BeginRelay(src, "udp", base)
-		dctx := proto.ContextEgress(relaySource(audit.NewContext(ctx, af), peerName), sel)
+		base, echo := proto.ParseEcho(base) // an ICMP echo flow: answered by real pings
+		nw := "udp"
+		if echo {
+			nw = "icmp"
+		}
+		af = n.BeginRelay(src, nw, base)
+		dctx := proto.ContextEcho(proto.ContextEgress(relaySource(audit.NewContext(ctx, af), peerName), sel), echo)
 		if r != 0 {
 			udpConn, err = n.dialRestricted(dctx, "udp", base, r)
 		} else {

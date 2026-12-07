@@ -550,8 +550,17 @@ func (e *Engine) chainTags(parts []string) bool {
 // interface not offered there) fails the flow — it never leaves through
 // another interface instead.
 func (e *Engine) egressTarget(ctx context.Context, parts []string, addr string) (string, error) {
+	if len(parts) == 0 {
+		return addr, nil
+	}
+	if proto.EchoFrom(ctx) {
+		if err := e.echoAnswered(parts); err != nil {
+			return "", err
+		}
+		addr = proto.WithEcho(addr, true)
+	}
 	sel := egressOf(ctx)
-	if sel == "" || len(parts) == 0 {
+	if sel == "" {
 		return addr, nil
 	}
 	exit := parts[len(parts)-1]
@@ -568,6 +577,20 @@ func (e *Engine) egressTarget(ctx context.Context, parts []string, addr string) 
 		return "", fmt.Errorf("exit interface %s: not offered by %s", sel, exit)
 	}
 	return proto.WithEgress(addr, sel), nil
+}
+
+// echoAnswered: nil when the exit of parts answers ICMP echo flows (an
+// older exit would never send the pings: the flow fails instead).
+func (e *Engine) echoAnswered(parts []string) error {
+	exit := parts[len(parts)-1]
+	info, ok := e.nodeInfoAt(parts)
+	if !ok {
+		return fmt.Errorf("icmp echo: %s is not reachable", exit)
+	}
+	if !proto.EchoOf(info.Attrs) {
+		return fmt.Errorf("icmp echo: %s does not answer pings (needs an update)", exit)
+	}
+	return nil
 }
 
 // tagTarget adds the restrictions carried by ctx to a target dialled

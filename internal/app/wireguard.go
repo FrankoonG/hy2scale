@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -151,6 +152,18 @@ func (a *App) StartWireGuard(cfg WireGuardConfig) error {
 	// (must be registered before any packets arrive)
 	installTCPForwarder(gvStack, a, cfg)
 	installUDPForwarder(gvStack, a, cfg)
+	if t, ok := tunDev.(*wgTun); ok {
+		local := []netip.Addr{localAddr, local6.Addr()}
+		t.echo = newEchoer(a, a.appCtx, audit.InWireGuard, t.send, func(src netip.Addr) (echoClient, bool) {
+			ip := src.String()
+			key, sel, ok := a.wgPeerRoute(ip)
+			if !ok {
+				return echoClient{}, false
+			}
+			return echoClient{sel: sel, src: wgSrc(key, net.JoinHostPort(ip, "0")), ident: wgPeerName(key),
+				peer: a.wgEndpoint(ip)}, true
+		}, func(dst netip.Addr) bool { return slices.Contains(local, dst) }).handle
+	}
 
 	// Create WireGuard device
 	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "[wg] "))

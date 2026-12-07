@@ -474,6 +474,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.ApplyIIDAttr()
 	go a.node.RunAttrs(ctx)
 	go a.runExitIfacesAttr(ctx)
+	a.node.SetAttr(proto.AttrEcho, []byte("true")) // this node sends the pings of echo flows (icmp_echo.go)
 	a.ApplyMDNS()
 	go func() { <-ctx.Done(); stopMDNS() }()
 	go a.tree.Run(ctx)

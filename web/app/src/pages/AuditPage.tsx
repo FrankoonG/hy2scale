@@ -41,7 +41,7 @@ const GROUPS: Group[] = ['inbound', 'exit', 'proto', 'app', 'result'];
 const GROUP_VALUES: Record<Group, string[]> = {
   inbound: INBOUNDS,
   exit: ['direct', 'node', 'blocked'],
-  proto: ['tcp', 'udp'],
+  proto: ['tcp', 'udp', 'icmp'],
   app: APP_FILTER,
   result: ['ok', 'error', 'refused', 'blocked'],
 };

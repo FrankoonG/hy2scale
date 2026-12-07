@@ -22,6 +22,7 @@ func (i *Iface) DialContext(ctx context.Context, network, address string) (net.C
 func (i *Iface) ListenPacket(network string, laddr netip.AddrPort) (net.PacketConn, error) {
 	return nil, errUnsupported
 }
+func (i *Iface) PingConn(dst netip.Addr) (net.Conn, error) { return nil, errUnsupported }
 func (i *Iface) LookupIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	return nil, errUnsupported
 }

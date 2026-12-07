@@ -279,8 +279,14 @@ func (o *outbound) UDP(reqAddr string) (hyserver.UDPConn, error) {
 	}
 	base, r := proto.ParseRestrict(reqAddr)
 	base, sel := proto.ParseEgress(base) // the sender's choice of exit interface
-	af := o.n.BeginRelay(src, "udp", base)
+	base, echo := proto.ParseEcho(base)  // an ICMP echo flow: answered by real pings
+	nw := "udp"
+	if echo {
+		nw = "icmp"
+	}
+	af := o.n.BeginRelay(src, nw, base)
 	pctx := policy.WithSource(o.ctx, policy.Source{Kind: policy.KindRelay, Node: authID, Addr: peerAddr})
+	pctx = proto.ContextEcho(pctx, echo)
 	conn, err := o.ex.DialLocalUDP(proto.ContextEgress(audit.NewContext(exit.WithRestrict(pctx, r), af), sel), exit.RewriteLocalAddr(base))
 	if err != nil {
 		af.End(err)

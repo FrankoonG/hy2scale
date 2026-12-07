@@ -19,7 +19,7 @@ export const FIELDS: FieldInfo[] = [
   { field: 'src_port', input: 'text', placeholder: '1024-65535' },
   { field: 'in_iface', input: 'text', placeholder: 'eth1' },
   { field: 'src_mac', input: 'text', placeholder: 'aa:bb:cc:dd:ee:ff' },
-  { field: 'proto', input: 'choice', choices: ['tcp', 'udp'] },
+  { field: 'proto', input: 'choice', choices: ['tcp', 'udp', 'icmp'] },
   { field: 'dst_ip', input: 'text', placeholder: '10.0.0.0/8' },
   { field: 'dst_port', input: 'text', placeholder: '443, 8000-9000' },
   { field: 'dst_domain', input: 'text', placeholder: 'example.com, =exact.com, ~keyword' },

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"sync"
 
 	"golang.zx2c4.com/wireguard/tun"
 
@@ -27,6 +28,24 @@ type wgTun struct {
 	notifyHandle   *channel.NotificationHandle
 	incomingPacket chan *buffer.View
 	mtu            int
+	// echo takes the clients' pings (icmp_echo.go); nil = none
+	echo   func(pkt []byte) bool
+	mu     sync.Mutex // guards incomingPacket against send (a ping reply) after Close
+	closed bool
+}
+
+// send queues a packet built outside the stack (a ping reply) towards the
+// clients; dropped when the queue is full or the device closed.
+func (t *wgTun) send(b []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.incomingPacket == nil {
+		return
+	}
+	select {
+	case t.incomingPacket <- buffer.NewViewWithData(b):
+	default:
+	}
 }
 
 func (t *wgTun) File() *os.File          { return nil }
@@ -42,10 +61,13 @@ func (t *wgTun) Close() error {
 	t.Stack.RemoveNIC(1)
 	t.Stack.Close()
 	t.ep.Close()
+	t.mu.Lock()
+	t.closed = true
 	if t.incomingPacket != nil {
 		close(t.incomingPacket)
 		t.incomingPacket = nil
 	}
+	t.mu.Unlock()
 	return nil
 }
 
@@ -66,6 +88,9 @@ func (t *wgTun) Write(bufs [][]byte, offset int) (int, error) {
 	for _, buf := range bufs {
 		pkt := buf[offset:]
 		if len(pkt) == 0 {
+			continue
+		}
+		if t.echo != nil && t.echo(pkt) {
 			continue
 		}
 		pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{

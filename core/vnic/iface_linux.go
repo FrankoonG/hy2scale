@@ -803,6 +803,36 @@ func (i *Iface) udpConn(local, remote *tcpip.FullAddress, proto tcpip.NetworkPro
 
 const udpBufSize = 4 << 20 // the netstack's maximum
 
+// PingConn opens a ping endpoint to dst on the interface: a Write sends one
+// ICMP echo request message (the stack sets its ID and checksum), a Read
+// returns the next echo reply message from dst. The family's primary
+// address is the source.
+func (i *Iface) PingConn(dst netip.Addr) (net.Conn, error) {
+	dst = dst.Unmap().WithZone("")
+	src, err := i.source(dst.Is4(), dst)
+	if err != nil {
+		return nil, &net.OpError{Op: "dial", Net: "icmp", Err: err}
+	}
+	tp := icmp.ProtocolNumber4
+	if !dst.Is4() {
+		tp = icmp.ProtocolNumber6
+	}
+	var wq waiter.Queue
+	ep, terr := i.s.NewEndpoint(tp, protoOf(dst), &wq)
+	if terr != nil {
+		return nil, &net.OpError{Op: "dial", Net: "icmp", Err: errors.New(terr.String())}
+	}
+	if terr := ep.Bind(tcpip.FullAddress{NIC: nicID, Addr: src}); terr != nil {
+		ep.Close()
+		return nil, &net.OpError{Op: "bind", Net: "icmp", Err: errors.New(terr.String())}
+	}
+	if terr := ep.Connect(tcpip.FullAddress{NIC: nicID, Addr: tcpipAddr(dst)}); terr != nil {
+		ep.Close()
+		return nil, &net.OpError{Op: "connect", Net: "icmp", Err: errors.New(terr.String())}
+	}
+	return gonet.NewUDPConn(&wq, ep), nil
+}
+
 // ListenPacket opens an unconnected UDP socket on the interface. An
 // unspecified laddr address means the family's primary address.
 func (i *Iface) ListenPacket(network string, laddr netip.AddrPort) (net.PacketConn, error) {

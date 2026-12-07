@@ -69,7 +69,7 @@ type Conn struct {
 	SrcPort uint16
 	InIface string // inbound interface (capture layer 2)
 	SrcMAC  string // source MAC (capture layer 2, neighbour table)
-	Proto   string // "tcp" | "udp"
+	Proto   string // "tcp" | "udp" | "icmp" (a VPN client's ping)
 	DstIP   netip.Addr
 	DstPort uint16
 	// DstHost: the host name the client asked for ("" = it asked for DstIP).

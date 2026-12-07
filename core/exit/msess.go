@@ -79,8 +79,13 @@ func (e *Engine) initMsess() {
 // subflow opened it.
 func (e *Engine) dialSessionTarget(ctx context.Context, r proto.Restrict, network, addr string) (net.Conn, error) {
 	addr, sel := proto.ParseEgress(addr) // the sender's choice of exit interface
-	af := e.node.BeginRelayCtx(ctx, network, addr)
-	ctx = proto.ContextEgress(ctx, sel)
+	addr, echo := proto.ParseEcho(addr)  // an ICMP echo flow: answered by real pings
+	nw := network
+	if echo {
+		nw = "icmp"
+	}
+	af := e.node.BeginRelayCtx(ctx, nw, addr)
+	ctx = proto.ContextEcho(proto.ContextEgress(ctx, sel), echo)
 	if sel != "" {
 		// the chosen interface is the exit: no rewrite to this node's loopback
 		c, err := e.dialLocal(audit.NewContext(WithRestrict(ctx, r), af), network, addr)
@@ -160,7 +165,22 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	if len(paths) == 0 {
 		return nil, false, nil
 	}
-	if egressOf(ctx) != "" {
+	if proto.EchoFrom(ctx) {
+		// every exit the session may land on must answer pings
+		for _, s := range append([]string{exitVia}, exitPaths...) {
+			if s == "" {
+				continue
+			}
+			parts, err := e.exitChain(s)
+			if err == nil {
+				err = e.echoAnswered(parts)
+			}
+			if err != nil {
+				return nil, true, err
+			}
+		}
+	}
+	if egressOf(ctx) != "" || proto.EchoFrom(ctx) {
 		spec := exitVia
 		for _, s := range exitPaths {
 			if s != "" {

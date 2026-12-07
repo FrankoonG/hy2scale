@@ -68,6 +68,8 @@ type vpnNet struct {
 	clients map[netip.Addr]string
 	// peers: where each tunnel address's client connects from
 	peers map[netip.Addr]netip.AddrPort
+	// echo answers the clients' pings (icmp_echo.go); set before serving
+	echo *echoer
 }
 
 func newVPNNet(parent context.Context, proto string, gateways []netip.Addr, mtu int) (*vpnNet, error) {
@@ -241,6 +243,19 @@ func (l *vpnLink) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
 	return n, nil
 }
 
+// send queues a packet built outside the stack (a ping reply) towards the
+// clients; dropped when the queue is full.
+func (l *vpnLink) send(b []byte) {
+	p := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(b)})
+	select {
+	case l.out <- p:
+	case <-l.done:
+		p.DecRef()
+	default:
+		p.DecRef()
+	}
+}
+
 func (l *vpnLink) read(ctx context.Context) *stack.PacketBuffer {
 	select {
 	case p := <-l.out:
@@ -318,6 +333,9 @@ func (d *vpnDevice) Write(p []byte) (int, error) {
 	}
 	if len(p) == 0 {
 		return 0, nil
+	}
+	if e := d.n.echo; e != nil && e.handle(p) {
+		return len(p), nil
 	}
 	var proto tcpip.NetworkProtocolNumber
 	switch p[0] >> 4 {

@@ -184,6 +184,15 @@ func (a *App) route(sel exitSel, src flowSrc, network, addr string) *routed {
 		owner: exit.Owner{Kind: src.kind, ID: src.user, Set: sel.policy}}
 }
 
+// forEcho: an ICMP echo flow (proto.EchoFrom) is dialled as a datagram
+// flow but matched as proto "icmp", so tcp/udp conditions do not take it.
+func (r *routed) forEcho(ctx context.Context) *routed {
+	if proto.EchoFrom(ctx) {
+		r.c.Proto = "icmp"
+	}
+	return r
+}
+
 // decide evaluates the flow once and records the decision on its audit
 // record.
 func (r *routed) decide(ctx context.Context) policy.Decision {
@@ -330,7 +339,7 @@ func (a *App) dialRelayLocal(ctx context.Context, network, addr string) (net.Con
 		}
 		return a.dialDirect(policy.WithDecided(ctx), network, addr)
 	}
-	return a.route(exitSel{}, a.relaySrc(ctx), network, addr).dial(ctx)
+	return a.route(exitSel{}, a.relaySrc(ctx), network, addr).forEcho(ctx).dial(ctx)
 }
 
 // relayPlainDial dials a peer's plain reverse-dial target (core/node):
@@ -344,9 +353,12 @@ func (a *App) relayPlainDial(ctx context.Context, network, addr string) (net.Con
 		if af := audit.FromContext(ctx); af != nil {
 			af.SetPolicy("", "", policy.TermDefault)
 		}
+		if proto.EchoFrom(ctx) {
+			return a.dialDirect(policy.WithDecided(ctx), network, addr) // the pings are sent by the egress
+		}
 		return sockmark.DialContext(ctx, network, addr)
 	}
-	return a.route(exitSel{}, a.relaySrc(ctx), network, addr).dial(ctx)
+	return a.route(exitSel{}, a.relaySrc(ctx), network, addr).forEcho(ctx).dial(ctx)
 }
 
 // relaySrc: the source of a flow other nodes (or node-access users) send

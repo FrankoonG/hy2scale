@@ -139,7 +139,7 @@ export function suggest(text: string, n: number, col: number, d: YamlData): { fr
       }
       const field = sibling(lines, n, keyCol, 'field');
       if (field === 'src_kind') return { from, options: enums(SOURCE_KINDS) };
-      if (field === 'proto') return { from, options: enums(['tcp', 'udp']) };
+      if (field === 'proto') return { from, options: enums(['tcp', 'udp', 'icmp']) };
       if (field === 'user') return { from, options: named(d.users) };
       if (field === 'in_iface') return { from, options: enums(d.ifaces) };
       return null;

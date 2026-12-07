@@ -282,8 +282,8 @@ func compileValue(l *leaf, v string) (*leaf, error) {
 			}
 		case FieldProto:
 			s = strings.ToLower(s)
-			if s != "tcp" && s != "udp" {
-				return l, fmt.Errorf("proto must be tcp or udp")
+			if s != "tcp" && s != "udp" && s != "icmp" {
+				return l, fmt.Errorf("proto must be tcp, udp or icmp")
 			}
 		}
 		if s == "" {
