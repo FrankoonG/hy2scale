@@ -81,6 +81,11 @@ type Channel struct {
 	closed    chan struct{}
 	errOnce   sync.Once
 	err       error
+
+	// settle carries WaitAcked's requests to the pump; waiters (pump-owned)
+	// are closed once nothing sent is left unacknowledged. (hy2scale P19)
+	settle  chan chan struct{}
+	waiters []chan struct{}
 }
 
 // New creates a client-role control channel that transmits through send, tagging
@@ -91,7 +96,7 @@ type Channel struct {
 // returned Channel is a net.Conn ready for crypto/tls; the caller must route
 // inbound control datagrams to Deliver.
 func New(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper) (*Channel, error) {
-	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetClientV2)
+	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetClientV2, nil)
 }
 
 // NewServer is the server-role counterpart of New: it behaves identically but
@@ -99,12 +104,24 @@ func New(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapp
 // PControlHardResetClientV2. The caller creates one per accepted client, after
 // the client's hard reset, and runs crypto/tls in server mode over it.
 func NewServer(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper) (*Channel, error) {
-	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetServerV2)
+	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetServerV2, nil)
 }
 
-func newChannel(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper, hardReset uint8) (*Channel, error) {
+// NewServerRenegotiation is the server's channel for a new key state of an
+// established session (hy2scale P19): the client opened it with
+// P_CONTROL_SOFT_RESET_V1 under a new key_id. It keeps the session's ID
+// (local) and shares its control-channel wrapper, whose packet IDs and
+// replay window belong to the session; its own reliable messages are
+// numbered from 0 again, message 0 being the server's soft reset.
+func NewServerRenegotiation(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper, local wire.SessionID) (*Channel, error) {
+	return newChannel(send, keyID, timeout, wrap, wire.PControlSoftResetV1, &local)
+}
+
+func newChannel(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper, hardReset uint8, local *wire.SessionID) (*Channel, error) {
 	var sid wire.SessionID
-	if _, err := rand.Read(sid[:]); err != nil {
+	if local != nil {
+		sid = *local
+	} else if _, err := rand.Read(sid[:]); err != nil {
 		return nil, err
 	}
 	c := &Channel{
@@ -119,6 +136,7 @@ func newChannel(send func([]byte) error, keyID uint8, timeout time.Duration, wra
 		inbound:         make(chan []byte, inboundQueue),
 		outbound:        make(chan []byte),
 		closed:          make(chan struct{}),
+		settle:          make(chan chan struct{}),
 	}
 	// The hard reset is reliable message 0 with no TLS payload.
 	c.sender.Queue(nil)
@@ -162,6 +180,12 @@ func (c *Channel) pump() {
 	defer timer.Stop()
 	for {
 		c.transmit(time.Now())
+		if len(c.waiters) > 0 && c.sender.InFlight() == 0 {
+			for _, w := range c.waiters {
+				close(w)
+			}
+			c.waiters = nil
+		}
 
 		wait := time.Hour
 		if d, ok := c.sender.NextDue(time.Now()); ok {
@@ -189,6 +213,8 @@ func (c *Channel) pump() {
 			c.handleDatagram(dg)
 		case chunk := <-writes:
 			c.sender.Queue(chunk)
+		case w := <-c.settle:
+			c.waiters = append(c.waiters, w)
 		case <-timer.C:
 		}
 	}
@@ -389,6 +415,29 @@ func (c *Channel) Write(p []byte) (int, error) {
 		written += n
 	}
 	return written, nil
+}
+
+// WaitAcked waits until the peer has acknowledged everything written so far
+// (it is ordered after every Write that returned), or timeout. (hy2scale P19)
+func (c *Channel) WaitAcked(timeout time.Duration) bool {
+	w := make(chan struct{})
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case c.settle <- w:
+	case <-c.closed:
+		return false
+	case <-t.C:
+		return false
+	}
+	select {
+	case <-w:
+		return true
+	case <-c.closed:
+		return false
+	case <-t.C:
+		return false
+	}
 }
 
 // Close stops the pump. It does not close the shared UDP socket, which the data

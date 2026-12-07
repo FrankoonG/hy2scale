@@ -1,6 +1,6 @@
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/credential.go b/dataplane/credential.go
 --- a/dataplane/credential.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/credential.go	2026-11-27 00:04:38.698095600 +1100
++++ b/dataplane/credential.go	2026-12-07 23:49:42.485632000 +1100
 @@ -0,0 +1,9 @@
 +package dataplane
 +
@@ -13,7 +13,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/cred
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/device.go b/dataplane/device.go
 --- a/dataplane/device.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/device.go	2026-11-27 00:04:38.798653300 +1100
++++ b/dataplane/device.go	2026-12-07 23:49:42.487778400 +1100
 @@ -0,0 +1,21 @@
 +package dataplane
 +
@@ -37,8 +37,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/devi
 +
 +var _ Device = (*TUN)(nil)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pktconn_linux.go b/dataplane/pktconn_linux.go
---- a/dataplane/pktconn_linux.go	2026-11-27 00:04:40.245434500 +1100
-+++ b/dataplane/pktconn_linux.go	2026-11-27 00:04:40.140614200 +1100
+--- a/dataplane/pktconn_linux.go	2026-12-07 23:49:41.242231800 +1100
++++ b/dataplane/pktconn_linux.go	2026-12-07 23:49:42.518469000 +1100
 @@ -57,6 +57,8 @@
  // It is a drop-in for the subset of *net.UDPConn these servers use.
  type PacketConn struct {
@@ -152,8 +152,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pktc
  func (p *PacketConn) remember(from *net.UDPAddr, local netip.Addr) {
  	ap, ok := addrPortOf(from)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pump.go b/dataplane/pump.go
---- a/dataplane/pump.go	2026-11-27 00:04:41.049742400 +1100
-+++ b/dataplane/pump.go	2026-11-27 00:04:40.945206300 +1100
+--- a/dataplane/pump.go	2026-12-07 23:49:41.267086200 +1100
++++ b/dataplane/pump.go	2026-12-07 23:49:42.554059100 +1100
 @@ -715,6 +715,10 @@
  		p.runVnet()
  		return
@@ -238,7 +238,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pump
  // it. Packets that are neither IPv4 nor IPv6, and packets matching no route, are
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/virtual.go b/dataplane/virtual.go
 --- a/dataplane/virtual.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/virtual.go	2026-11-27 00:04:42.961473000 +1100
++++ b/dataplane/virtual.go	2026-12-07 23:49:42.639547700 +1100
 @@ -0,0 +1,74 @@
 +package dataplane
 +
@@ -315,8 +315,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/virt
 +	return n, from, err
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.go b/ikev2/server.go
---- a/ikev2/server.go	2026-11-27 00:04:43.550548000 +1100
-+++ b/ikev2/server.go	2026-11-27 00:04:43.447127200 +1100
+--- a/ikev2/server.go	2026-12-07 23:49:41.372217300 +1100
++++ b/ikev2/server.go	2026-12-07 23:49:42.663673100 +1100
 @@ -95,6 +95,20 @@
  	// Logger receives progress logs; nil discards them.
  	Logger *slog.Logger
@@ -399,7 +399,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  		ike: srv, pump: pump, tun: tun,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/cryptoutil/modp_more.go b/internal/cryptoutil/modp_more.go
 --- a/internal/cryptoutil/modp_more.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/cryptoutil/modp_more.go	2026-11-27 00:04:44.691752200 +1100
++++ b/internal/cryptoutil/modp_more.go	2026-12-07 23:49:42.720299700 +1100
 @@ -0,0 +1,73 @@
 +package cryptoutil
 +
@@ -475,8 +475,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/crypt
 +		"93B4EA988D8FDDC186FFB7DC90A6C08F4DF435C934063199"+
 +		"FFFFFFFFFFFFFFFF", 16)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/aggressive.go b/internal/ikev1/aggressive.go
---- a/internal/ikev1/aggressive.go	2026-11-27 00:04:45.297726000 +1100
-+++ b/internal/ikev1/aggressive.go	2026-11-27 00:04:45.197353600 +1100
+--- a/internal/ikev1/aggressive.go	2026-12-07 23:49:41.434262800 +1100
++++ b/internal/ikev1/aggressive.go	2026-12-07 23:49:42.726886800 +1100
 @@ -282,10 +282,16 @@
  	case s.cfg.ModeCfg:
  		s.xauthDone = true
@@ -495,8 +495,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	}
  }
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/const.go b/internal/ikev1/const.go
---- a/internal/ikev1/const.go	2026-11-27 00:04:45.480112000 +1100
-+++ b/internal/ikev1/const.go	2026-11-27 00:04:45.385384100 +1100
+--- a/internal/ikev1/const.go	2026-12-07 23:49:41.449658700 +1100
++++ b/internal/ikev1/const.go	2026-12-07 23:49:42.744456300 +1100
 @@ -77,8 +77,9 @@
  
  // ESP transform IDs (RFC 2407 section 4.4.4).
@@ -538,8 +538,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  // ID types (RFC 2407 section 4.6.2.1). ID_KEY_ID is an opaque octet string,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/crypto.go b/internal/ikev1/crypto.go
---- a/internal/ikev1/crypto.go	2026-11-27 00:04:45.699817500 +1100
-+++ b/internal/ikev1/crypto.go	2026-11-27 00:04:45.594086400 +1100
+--- a/internal/ikev1/crypto.go	2026-12-07 23:49:41.464345800 +1100
++++ b/internal/ikev1/crypto.go	2026-12-07 23:49:42.746651400 +1100
 @@ -3,8 +3,10 @@
  import (
  	"crypto/aes"
@@ -583,8 +583,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		return nil, fmt.Errorf("ikev1: unsupported hash %d", id)
  	}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/exchange.go b/internal/ikev1/exchange.go
---- a/internal/ikev1/exchange.go	2026-11-27 00:04:46.092224400 +1100
-+++ b/internal/ikev1/exchange.go	2026-11-27 00:04:45.996793600 +1100
+--- a/internal/ikev1/exchange.go	2026-12-07 23:49:41.480825700 +1100
++++ b/internal/ikev1/exchange.go	2026-12-07 23:49:42.751296400 +1100
 @@ -7,10 +7,7 @@
  // integKeyLen returns the HMAC key length in octets for an ESP integrity
  // transform.
@@ -735,8 +735,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
 +	return nil
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/helpers.go b/internal/ikev1/helpers.go
---- a/internal/ikev1/helpers.go	2026-11-27 00:04:46.274334700 +1100
-+++ b/internal/ikev1/helpers.go	2026-11-27 00:04:46.178945400 +1100
+--- a/internal/ikev1/helpers.go	2026-12-07 23:49:41.500048100 +1100
++++ b/internal/ikev1/helpers.go	2026-12-07 23:49:42.769801800 +1100
 @@ -73,12 +73,33 @@
  // finish derives the ESP keying material for both directions and reports the SA
  // to the handler.
@@ -888,8 +888,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  // phase2Selectors are the traffic selectors Quick Mode names, local first.
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/keymat.go b/internal/ikev1/keymat.go
---- a/internal/ikev1/keymat.go	2026-11-27 00:04:46.661657200 +1100
-+++ b/internal/ikev1/keymat.go	2026-11-27 00:04:46.549622600 +1100
+--- a/internal/ikev1/keymat.go	2026-12-07 23:49:41.521460400 +1100
++++ b/internal/ikev1/keymat.go	2026-12-07 23:49:42.789808900 +1100
 @@ -95,8 +95,11 @@
  //
  // It returns n octets, from which the caller slices the encryption then the
@@ -905,8 +905,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	out := append([]byte(nil), block...)
  	for len(out) < n {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/sa.go b/internal/ikev1/sa.go
---- a/internal/ikev1/sa.go	2026-11-27 00:04:47.446269400 +1100
-+++ b/internal/ikev1/sa.go	2026-11-27 00:04:47.348300600 +1100
+--- a/internal/ikev1/sa.go	2026-12-07 23:49:41.542486900 +1100
++++ b/internal/ikev1/sa.go	2026-12-07 23:49:42.798618200 +1100
 @@ -15,6 +15,10 @@
  	group       uint16 // groupMODP2048 / groupMODP1024
  	auth        uint16 // authPSK
@@ -1049,8 +1049,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		basicAttr(ipsecAttrEncapMode, p.encap),
  		basicAttr(ipsecAttrAuthAlg, p.authAlg),
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/session.go b/internal/ikev1/session.go
---- a/internal/ikev1/session.go	2026-11-27 00:04:47.640845400 +1100
-+++ b/internal/ikev1/session.go	2026-11-27 00:04:47.536558100 +1100
+--- a/internal/ikev1/session.go	2026-12-07 23:49:41.559174500 +1100
++++ b/internal/ikev1/session.go	2026-12-07 23:49:42.815635200 +1100
 @@ -130,6 +130,14 @@
  	Failed(error)
  }
@@ -1170,7 +1170,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	return s.cfg.Send(msg, s.floated)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/suites.go b/internal/ikev1/suites.go
 --- a/internal/ikev1/suites.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ikev1/suites.go	2026-11-27 00:04:47.732065900 +1100
++++ b/internal/ikev1/suites.go	2026-12-07 23:49:42.833041500 +1100
 @@ -0,0 +1,133 @@
 +package ikev1
 +
@@ -1306,8 +1306,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
 +	return b.String()
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/eap/packet.go b/internal/ikev2/eap/packet.go
---- a/internal/ikev2/eap/packet.go	2026-11-27 00:04:48.965721900 +1100
-+++ b/internal/ikev2/eap/packet.go	2026-11-27 00:04:48.860156500 +1100
+--- a/internal/ikev2/eap/packet.go	2026-12-07 23:49:41.614960000 +1100
++++ b/internal/ikev2/eap/packet.go	2026-12-07 23:49:42.874213800 +1100
 @@ -1,6 +1,7 @@
  package eap
  
@@ -1331,8 +1331,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
 +	return "E=691 R=0 C=" + upperHex(c[:]) + " V=3 M=Authentication failed"
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/eap/server.go b/internal/ikev2/eap/server.go
---- a/internal/ikev2/eap/server.go	2026-11-27 00:04:49.168263900 +1100
-+++ b/internal/ikev2/eap/server.go	2026-11-27 00:04:49.064911200 +1100
+--- a/internal/ikev2/eap/server.go	2026-12-07 23:49:41.628258800 +1100
++++ b/internal/ikev2/eap/server.go	2026-12-07 23:49:42.876710800 +1100
 @@ -4,18 +4,20 @@
  	"crypto/rand"
  	"crypto/subtle"
@@ -1409,8 +1409,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	}
  	s.state = stateSuccessSent
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/child_info.go b/internal/ikev2/ike/child_info.go
---- a/internal/ikev2/ike/child_info.go	2026-11-27 00:04:50.347193800 +1100
-+++ b/internal/ikev2/ike/child_info.go	2026-11-27 00:04:50.248266000 +1100
+--- a/internal/ikev2/ike/child_info.go	2026-12-07 23:49:41.699056500 +1100
++++ b/internal/ikev2/ike/child_info.go	2026-12-07 23:49:42.936630200 +1100
 @@ -87,6 +87,7 @@
  	newSA.ClientIP6 = sa.ClientIP6
  	newSA.assigned = sa.assigned
@@ -1428,8 +1428,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  	// Response under the OLD SA: SA (accepted proposal carrying our new
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/datapath.go b/internal/ikev2/ike/datapath.go
---- a/internal/ikev2/ike/datapath.go	2026-11-27 00:04:50.951979000 +1100
-+++ b/internal/ikev2/ike/datapath.go	2026-11-27 00:04:50.858405500 +1100
+--- a/internal/ikev2/ike/datapath.go	2026-12-07 23:49:41.743063200 +1100
++++ b/internal/ikev2/ike/datapath.go	2026-12-07 23:49:42.979740700 +1100
 @@ -256,8 +256,15 @@
  	// not the espTunnel inside it: Pump.RemoveTunnel matches by identity, so
  	// removing the inner one would leave the wrapper routing packets forever.
@@ -1467,8 +1467,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  }
  
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/ike_auth.go b/internal/ikev2/ike/ike_auth.go
---- a/internal/ikev2/ike/ike_auth.go	2026-11-27 00:04:51.544161800 +1100
-+++ b/internal/ikev2/ike/ike_auth.go	2026-11-27 00:04:51.435850500 +1100
+--- a/internal/ikev2/ike/ike_auth.go	2026-12-07 23:49:41.779304300 +1100
++++ b/internal/ikev2/ike/ike_auth.go	2026-12-07 23:49:43.016868700 +1100
 @@ -61,7 +61,7 @@
  			s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
  			return
@@ -1532,8 +1532,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  // narrowTSiToAssignment rewrites the initiator's proposed TSi to name exactly
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/peers.go b/internal/ikev2/ike/peers.go
---- a/internal/ikev2/ike/peers.go	2026-11-27 00:04:52.720392500 +1100
-+++ b/internal/ikev2/ike/peers.go	2026-11-27 00:04:52.624449300 +1100
+--- a/internal/ikev2/ike/peers.go	2026-12-07 23:49:41.848659400 +1100
++++ b/internal/ikev2/ike/peers.go	2026-12-07 23:49:43.059714100 +1100
 @@ -66,7 +66,7 @@
  		sa.mu.Lock()
  		for _, child := range sa.Children {
@@ -1544,8 +1544,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  				LastActive: sa.lastSeen,
  			}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/server.go b/internal/ikev2/ike/server.go
---- a/internal/ikev2/ike/server.go	2026-11-27 00:04:53.488136500 +1100
-+++ b/internal/ikev2/ike/server.go	2026-11-27 00:04:53.386583000 +1100
+--- a/internal/ikev2/ike/server.go	2026-12-07 23:49:41.904446200 +1100
++++ b/internal/ikev2/ike/server.go	2026-12-07 23:49:43.102273300 +1100
 @@ -5,6 +5,7 @@
  	"crypto/x509"
  	"fmt"
@@ -1661,8 +1661,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  // exchange. on4500 indicates the message arrived on the NAT-T port.
  func (s *Server) handlePacket(pkt []byte, remote *net.UDPAddr, on4500 bool) {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/client.go b/internal/l2tp/client.go
---- a/internal/l2tp/client.go	2026-11-27 00:04:55.900311600 +1100
-+++ b/internal/l2tp/client.go	2026-11-27 00:04:55.799290300 +1100
+--- a/internal/l2tp/client.go	2026-12-07 23:49:42.004710600 +1100
++++ b/internal/l2tp/client.go	2026-12-07 23:49:43.209513600 +1100
 @@ -249,7 +249,7 @@
  	if err != nil || nh != ipProtoUDP {
  		return
@@ -1682,8 +1682,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  		return err
  	}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/ipsec.go b/internal/l2tp/ipsec.go
---- a/internal/l2tp/ipsec.go	2026-11-27 00:04:56.092830400 +1100
-+++ b/internal/l2tp/ipsec.go	2026-11-27 00:04:55.996262700 +1100
+--- a/internal/l2tp/ipsec.go	2026-12-07 23:49:42.021710400 +1100
++++ b/internal/l2tp/ipsec.go	2026-12-07 23:49:43.225962400 +1100
 @@ -59,10 +59,18 @@
  // wrapUDP prepends the inner UDP header to an L2TP datagram, producing the
  // transport-mode ESP payload. The checksum is left zero: IPv4 UDP permits it,
@@ -1724,8 +1724,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  
  // isIKE reports whether a datagram on the shared NAT-T port is an IKE message
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/server.go b/internal/l2tp/server.go
---- a/internal/l2tp/server.go	2026-11-27 00:04:56.486411500 +1100
-+++ b/internal/l2tp/server.go	2026-11-27 00:04:56.400601200 +1100
+--- a/internal/l2tp/server.go	2026-12-07 23:49:42.052794100 +1100
++++ b/internal/l2tp/server.go	2026-12-07 23:49:43.243562600 +1100
 @@ -1,12 +1,15 @@
  package l2tp
  
@@ -2288,8 +2288,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  func (h serverPPP) Closed(err error) { h.p.srv.removePeer(h.p, err) }
  
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/mschap/mppe.go b/internal/mschap/mppe.go
---- a/internal/mschap/mppe.go	2026-11-27 00:04:56.889505300 +1100
-+++ b/internal/mschap/mppe.go	2026-11-27 00:04:56.798994900 +1100
+--- a/internal/mschap/mppe.go	2026-12-07 23:49:42.091177000 +1100
++++ b/internal/mschap/mppe.go	2026-12-07 23:49:43.281285600 +1100
 @@ -72,3 +72,14 @@
  	copy(hlak[16:], recv)
  	return hlak
@@ -2306,9 +2306,88 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/mscha
 +	return send, recv
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openvpn/control/control.go b/internal/openvpn/control/control.go
---- a/internal/openvpn/control/control.go	2026-11-27 00:04:57.515416300 +1100
-+++ b/internal/openvpn/control/control.go	2026-11-27 00:04:57.412327200 +1100
-@@ -318,6 +318,14 @@
+--- a/internal/openvpn/control/control.go	2026-12-07 23:49:42.129330400 +1100
++++ b/internal/openvpn/control/control.go	2026-12-07 23:49:43.305829400 +1100
+@@ -81,6 +81,11 @@
+ 	closed    chan struct{}
+ 	errOnce   sync.Once
+ 	err       error
++
++	// settle carries WaitAcked's requests to the pump; waiters (pump-owned)
++	// are closed once nothing sent is left unacknowledged. (hy2scale P19)
++	settle  chan chan struct{}
++	waiters []chan struct{}
+ }
+ 
+ // New creates a client-role control channel that transmits through send, tagging
+@@ -91,7 +96,7 @@
+ // returned Channel is a net.Conn ready for crypto/tls; the caller must route
+ // inbound control datagrams to Deliver.
+ func New(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper) (*Channel, error) {
+-	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetClientV2)
++	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetClientV2, nil)
+ }
+ 
+ // NewServer is the server-role counterpart of New: it behaves identically but
+@@ -99,12 +104,24 @@
+ // PControlHardResetClientV2. The caller creates one per accepted client, after
+ // the client's hard reset, and runs crypto/tls in server mode over it.
+ func NewServer(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper) (*Channel, error) {
+-	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetServerV2)
++	return newChannel(send, keyID, timeout, wrap, wire.PControlHardResetServerV2, nil)
++}
++
++// NewServerRenegotiation is the server's channel for a new key state of an
++// established session (hy2scale P19): the client opened it with
++// P_CONTROL_SOFT_RESET_V1 under a new key_id. It keeps the session's ID
++// (local) and shares its control-channel wrapper, whose packet IDs and
++// replay window belong to the session; its own reliable messages are
++// numbered from 0 again, message 0 being the server's soft reset.
++func NewServerRenegotiation(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper, local wire.SessionID) (*Channel, error) {
++	return newChannel(send, keyID, timeout, wrap, wire.PControlSoftResetV1, &local)
+ }
+ 
+-func newChannel(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper, hardReset uint8) (*Channel, error) {
++func newChannel(send func([]byte) error, keyID uint8, timeout time.Duration, wrap Wrapper, hardReset uint8, local *wire.SessionID) (*Channel, error) {
+ 	var sid wire.SessionID
+-	if _, err := rand.Read(sid[:]); err != nil {
++	if local != nil {
++		sid = *local
++	} else if _, err := rand.Read(sid[:]); err != nil {
+ 		return nil, err
+ 	}
+ 	c := &Channel{
+@@ -119,6 +136,7 @@
+ 		inbound:         make(chan []byte, inboundQueue),
+ 		outbound:        make(chan []byte),
+ 		closed:          make(chan struct{}),
++		settle:          make(chan chan struct{}),
+ 	}
+ 	// The hard reset is reliable message 0 with no TLS payload.
+ 	c.sender.Queue(nil)
+@@ -162,6 +180,12 @@
+ 	defer timer.Stop()
+ 	for {
+ 		c.transmit(time.Now())
++		if len(c.waiters) > 0 && c.sender.InFlight() == 0 {
++			for _, w := range c.waiters {
++				close(w)
++			}
++			c.waiters = nil
++		}
+ 
+ 		wait := time.Hour
+ 		if d, ok := c.sender.NextDue(time.Now()); ok {
+@@ -189,6 +213,8 @@
+ 			c.handleDatagram(dg)
+ 		case chunk := <-writes:
+ 			c.sender.Queue(chunk)
++		case w := <-c.settle:
++			c.waiters = append(c.waiters, w)
+ 		case <-timer.C:
+ 		}
+ 	}
+@@ -318,6 +344,14 @@
  	if p.Opcode == wire.PACKV1 {
  		return // pure ack: nothing to deliver
  	}
@@ -2323,9 +2402,39 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	for _, payload := range c.receiver.Receive(p.PacketID, p.Payload) {
  		if len(payload) == 0 {
  			continue // the hard reset carries no TLS bytes
+@@ -383,6 +417,29 @@
+ 	return written, nil
+ }
+ 
++// WaitAcked waits until the peer has acknowledged everything written so far
++// (it is ordered after every Write that returned), or timeout. (hy2scale P19)
++func (c *Channel) WaitAcked(timeout time.Duration) bool {
++	w := make(chan struct{})
++	t := time.NewTimer(timeout)
++	defer t.Stop()
++	select {
++	case c.settle <- w:
++	case <-c.closed:
++		return false
++	case <-t.C:
++		return false
++	}
++	select {
++	case <-w:
++		return true
++	case <-c.closed:
++		return false
++	case <-t.C:
++		return false
++	}
++}
++
+ // Close stops the pump. It does not close the shared UDP socket, which the data
+ // channel keeps using.
+ func (c *Channel) Close() error {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openvpn/server.go b/internal/openvpn/server.go
---- a/internal/openvpn/server.go	2026-11-27 00:04:59.149271200 +1100
-+++ b/internal/openvpn/server.go	2026-11-27 00:04:59.055568200 +1100
+--- a/internal/openvpn/server.go	2026-12-07 23:49:42.187309000 +1100
++++ b/internal/openvpn/server.go	2026-12-07 23:49:43.361048400 +1100
 @@ -1,11 +1,14 @@
  package openvpn
  
@@ -2702,7 +2811,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
 +		case wire.IsControl(op):
 +			cp := append([]byte(nil), pkt...)
 +			if cl != nil {
-+				cl.ch.Deliver(cp)
++				s.deliver(cl, op, keyID, cp) // hy2scale P19: by key state
 +				continue
 +			}
 +			if op != wire.PControlHardResetClientV2 || !s.authenticateOpener(cp) {
@@ -2768,7 +2877,120 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		s.clients[key] = cl
  		s.mu.Unlock()
  		cl.ch.Deliver(pkt)
-@@ -545,14 +856,9 @@
+@@ -521,7 +832,111 @@
+ 		return
+ 	}
+ 	s.mu.Unlock()
+-	cl.ch.Deliver(pkt)
++	s.deliver(cl, op, keyID, pkt)
++}
++
++// deliver hands an established session's control packet to the channel of
++// its key state: the first one, or one the client opened later with a soft
++// reset (key renegotiation), which is created here. (hy2scale P19)
++func (s *Server) deliver(cl *serverClient, op, keyID uint8, pkt []byte) {
++	if keyID == cl.keyID {
++		cl.ch.Deliver(pkt)
++		return
++	}
++	cl.renegoMu.Lock()
++	ch := cl.renego[keyID]
++	if ch == nil {
++		if op != wire.PControlSoftResetV1 || !cl.up.Load() {
++			cl.renegoMu.Unlock()
++			return
++		}
++		var err error
++		ch, err = control.NewServerRenegotiation(cl.send, keyID, controlTimeout, cl.wrap, cl.ch.LocalSessionID())
++		if err != nil {
++			cl.renegoMu.Unlock()
++			s.logger.Warnf("openvpn: client %s: key %d: %v", cl.addr, keyID, err)
++			return
++		}
++		if cl.renego == nil {
++			cl.renego = map[uint8]*control.Channel{}
++		}
++		// the key state before the latest stays (its packets may still be in
++		// flight); older ones go
++		for id, old := range cl.renego {
++			if id != cl.renegoLast {
++				old.Close()
++				delete(cl.renego, id)
++			}
++		}
++		cl.renego[keyID] = ch
++		cl.renegoLast = keyID
++		go s.renegotiate(cl, keyID, ch)
++	}
++	cl.renegoMu.Unlock()
++	ch.Deliver(pkt)
++}
++
++// renegotiate runs a new key state the client opened with a soft reset: TLS
++// again over its own channel and the key_method_2 exchange (no push), then
++// the tunnel accepts the new key at once and sends with it once the client
++// has acknowledged the server's keys — so it holds them before the first
++// packet under them arrives. The previous key keeps decrypting meanwhile.
++// (hy2scale P19)
++func (s *Server) renegotiate(cl *serverClient, keyID uint8, ch *control.Channel) {
++	deadline := time.Now().Add(handshakeTimeout)
++	_ = ch.SetDeadline(deadline)
++	fail := func(reason string) {
++		s.logger.Warnf("openvpn: client %s key %d renegotiation failed: %s", cl.addr, keyID, reason)
++	}
++	tlsConn := tls.Server(ch, s.tlsCfg)
++	if err := tlsConn.Handshake(); err != nil {
++		fail(fmt.Sprintf("TLS handshake: %v", err))
++		return
++	}
++	hello, err := readClientKeys(tlsConn)
++	if err != nil {
++		fail(fmt.Sprintf("read client keys: %v", err))
++		return
++	}
++	// A client that sends credentials again has them checked again; one that
++	// does not (a cached-away password) keeps the identity it was admitted
++	// with — the session ID, its source and the control-channel key already
++	// tie this key state to that session.
++	if s.verifyUser != nil && hello.Username != "" {
++		id, ok := s.verifyUser(hello.Username, hello.Password)
++		if !ok || id != cl.user {
++			_, _ = tlsConn.Write([]byte("AUTH_FAILED\x00"))
++			s.reapClient(cl, fmt.Sprintf("renegotiation: credentials for %q refused", hello.Username))
++			return
++		}
++	}
++	serverKS, err := keys.NewServerKeySource()
++	if err != nil {
++		fail(err.Error())
++		return
++	}
++	remoteSID, _ := ch.RemoteSessionID()
++	ks2 := &keys.KeySource2{Client: hello.KeySource, Server: *serverKS}
++	dk := ks2.Derive(keys.SessionID(remoteSID), keys.SessionID(ch.LocalSessionID()), true)
++	cipher, err := data.New(dk, cl.peerID, keyID)
++	if err != nil {
++		fail(fmt.Sprintf("data cipher: %v", err))
++		return
++	}
++	// accepted before the client can have it, so its first packet under it
++	// is never dropped
++	cl.tunnel.addKey(keyID, cipher)
++	if _, err := tlsConn.Write(serverKS.MarshalServer(s.occOptions(cl.stream != nil, cl.tunnel.comp))); err != nil {
++		fail(fmt.Sprintf("send server keys: %v", err))
++		return
++	}
++	if !ch.WaitAcked(time.Until(deadline)) {
++		fail("the client did not acknowledge the server's keys")
++		return
++	}
++	_ = ch.SetDeadline(time.Time{})
++	cl.tunnel.useKey(keyID)
++	s.logger.Printf("openvpn: client %s renegotiated, key %d", cl.addr, keyID)
+ }
+ 
+ // authenticateOpener reports whether a would-be new client's first datagram
+@@ -545,14 +960,9 @@
  	return err == nil
  }
  
@@ -2786,7 +3008,16 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	var wrap control.Wrapper
  	if s.newWrapper != nil {
  		var err error
-@@ -586,13 +892,34 @@
+@@ -564,7 +974,7 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("control channel: %w", err)
+ 	}
+-	return &serverClient{ch: ch, addr: from, keyID: keyID}, nil
++	return &serverClient{ch: ch, addr: from, keyID: keyID, send: send, wrap: wrap}, nil
+ }
+ 
+ // handshake runs the server side of the post-reset negotiation for one client:
+@@ -586,13 +996,34 @@
  		s.dropClient(cl, fmt.Sprintf("read client keys: %v", err))
  		return
  	}
@@ -2822,7 +3053,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		s.dropClient(cl, fmt.Sprintf("send server keys: %v", err))
  		return
  	}
-@@ -601,6 +928,10 @@
+@@ -601,6 +1032,10 @@
  		s.dropClient(cl, fmt.Sprintf("await push request: %v", err))
  		return
  	}
@@ -2833,7 +3064,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  
  	ip, err := s.pool.Allocate()
  	if err != nil {
-@@ -623,7 +954,7 @@
+@@ -623,7 +1058,7 @@
  		return
  	}
  
@@ -2842,17 +3073,24 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		s.pool.Release(ip)
  		s.dropClient(cl, fmt.Sprintf("send push reply: %v", err))
  		return
-@@ -641,6 +972,7 @@
- 		cipher: cipher,
+@@ -638,21 +1073,48 @@
+ 		routes = append(routes, netip.PrefixFrom(addr6, 128))
+ 	}
+ 	tun := &serverTunnel{
+-		cipher: cipher,
  		peerID: peerID,
  		routes: routes,
 +		comp:   comp,
  	}
++	tun.keys.Store(newTunnelKeys(cl.keyID, cipher))
  	tun.peer.Store(cl.addr)
  
-@@ -649,10 +981,34 @@
+ 	cl.tunnel = tun
+ 	cl.assignedIP = ip
  	cl.upAt = time.Now()
++	cl.helloOptions, cl.peerID = hello.Options, peerID
  	s.pump.AddTunnel(tun)
++	cl.up.Store(true)
  
 +	s.reportSession(cl, true)
  	s.logger.Printf("openvpn: client %s up, assigned %s (peer-id %d)", cl.addr, ip, peerID)
@@ -2885,13 +3123,13 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  // serveClient owns one established client for as long as it is alive. It sends
  // the data-channel ping the pushed keepalive promises, and it is the only thing
  // that ever notices the client is gone. Both are on one ticker because they are
-@@ -680,13 +1036,12 @@
+@@ -680,13 +1142,12 @@
  				s.reapClient(cl, fmt.Sprintf("silent for %s", silent.Round(time.Second)))
  				return
  			}
 -			pkt, err := cl.tunnel.cipher.Seal(data.Ping)
 +			// hy2scale P13: a ping is framed like every data packet
-+			pkt, err := cl.tunnel.cipher.Seal(cl.tunnel.frame(nil, data.Ping))
++			pkt, err := cl.tunnel.sealer().Seal(cl.tunnel.frame(nil, data.Ping))
  			if err != nil {
  				return
  			}
@@ -2902,10 +3140,15 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		}
  	}
  }
-@@ -716,7 +1071,11 @@
+@@ -716,7 +1177,16 @@
  		return
  	}
  	cl.ch.Close()
++	cl.renegoMu.Lock()
++	for _, ch := range cl.renego {
++		ch.Close()
++	}
++	cl.renegoMu.Unlock()
 +	if cl.stream != nil {
 +		cl.stream.close() // hy2scale P15
 +	}
@@ -2914,7 +3157,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	s.pool.Release(cl.assignedIP)
  
  	s.mu.Lock()
-@@ -724,33 +1083,89 @@
+@@ -724,33 +1194,89 @@
  	// from the same address before its old session was reaped owns the key now,
  	// and deleting it would strand the new session's control channel while
  	// leaving its tunnel in the pump -- a worse leak than the one being fixed.
@@ -2987,16 +3230,16 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
 +		}
 +	}
 +	return false
-+}
-+
+ }
+ 
 +// peerTakesPushedMTU reports whether a client applies a pushed tun-mtu: OpenVPN
 +// 2.6 does (it announces IV_MTU), while 2.4 and 2.5 refuse the option with an
 +// error in their log. Such clients take the MTU from their own config, which
 +// the exported profile sets. (hy2scale P11)
 +func peerTakesPushedMTU(peerInfo string) bool {
 +	return strings.Contains(peerInfo, "IV_MTU=") || peerVersionAtLeast(peerInfo, 2, 6)
- }
- 
++}
++
 +// occMagic opens an OCC message on the data channel (OpenVPN occ.h): option
 +// queries, MTU probes, and the explicit-exit-notify a UDP client sends on the
 +// way out. None carries IP, and none is an error. (hy2scale P11)
@@ -3010,7 +3253,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	var b strings.Builder
  	b.WriteString("PUSH_REPLY")
  	fmt.Fprintf(&b, ",route-gateway %s", s.gateway)
-@@ -765,12 +1180,36 @@
+@@ -765,12 +1291,36 @@
  		// client that configures the server's address on its own interface,
  		// which looks like a routing problem and is not one.
  		fmt.Fprintf(&b, ",ifconfig-ipv6 %s/%d %s", addr6, s.pool6.Bits(), s.gateway6)
@@ -3049,7 +3292,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	b.WriteString(",cipher AES-256-GCM")
  	fmt.Fprintf(&b, ",peer-id %d", peerID)
  	return append([]byte(b.String()), 0)
-@@ -786,6 +1225,10 @@
+@@ -786,6 +1336,10 @@
  		if s.conn != nil {
  			s.conn.Close()
  		}
@@ -3060,10 +3303,23 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		if s.tun != nil {
  			s.tun.Close()
  		}
-@@ -820,9 +1263,14 @@
+@@ -820,9 +1374,27 @@
  	ch    *control.Channel
  	addr  *net.UDPAddr
  	keyID uint8
++	// send carries the client's control packets and wrap protects them, for
++	// every key state of the session (hy2scale P19)
++	send func([]byte) error
++	wrap control.Wrapper
++	// renego: the control channels of key states the client opened later
++	// with a soft reset, by key_id (the latest two kept); up: established
++	// (the tunnel and the fields below are set) (hy2scale P19)
++	renegoMu     sync.Mutex
++	renego       map[uint8]*control.Channel
++	renegoLast   uint8
++	up           atomic.Bool
++	helloOptions string
++	peerID       uint32
 +	// key names the client in Server.clients; stream is its TCP connection,
 +	// nil over UDP. (hy2scale P15)
 +	key    string
@@ -3075,16 +3331,18 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	// upAt is when the client was established, and it is the liveness clock
  	// until the first inbound data packet moves the pump's own LastSeen. A
  	// client that completes the handshake and never speaks again is still on a
-@@ -842,12 +1290,25 @@
+@@ -838,16 +1410,75 @@
+ // TUN packets destined to its /32 are sealed to it, and its inbound data packets
+ // are opened (dropping keepalive pings).
+ type serverTunnel struct {
+-	cipher *data.Cipher
++	// keys: the data-channel ciphers by key_id; a renegotiation adds one and
++	// later moves sending to it (hy2scale P19)
++	keys   atomic.Pointer[tunnelKeys]
  	peerID uint32
  	routes []netip.Prefix
  	peer   atomic.Pointer[net.UDPAddr]
--}
- 
--func (t *serverTunnel) InboundKey() uint32                   { return t.peerID }
--func (t *serverTunnel) Routes() []netip.Prefix               { return t.routes }
--func (t *serverTunnel) PeerAddr() *net.UDPAddr               { return t.peer.Load() }
--func (t *serverTunnel) Encapsulate(p []byte) ([]byte, error) { return t.cipher.Seal(p) }
++
 +	// comp: the client runs a compression context, so every data packet
 +	// carries its framing; compMode is the framing it was seen to use, and
 +	// scratch the pump's buffer for framing an outbound packet. (hy2scale P13)
@@ -3093,34 +3351,92 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
 +	scratch  []byte
 +}
 +
++// errNoKey: a data packet under a key_id the tunnel holds no key for.
++var errNoKey = errors.New("openvpn: data packet under an unknown key")
++
++// tunnelKeys: the ciphers a tunnel decrypts with, by key_id, and the one it
++// sends with. Replaced as a whole (copy on write). (hy2scale P19)
++type tunnelKeys struct {
++	send   *data.Cipher
++	sendID uint8
++	recv   [8]*data.Cipher
++}
++
++func newTunnelKeys(keyID uint8, c *data.Cipher) *tunnelKeys {
++	k := &tunnelKeys{send: c, sendID: keyID & 7}
++	k.recv[keyID&7] = c
++	return k
++}
++
++// sealer is the cipher packets are sent with.
++func (t *serverTunnel) sealer() *data.Cipher { return t.keys.Load().send }
++
++// addKey accepts packets under a new key_id; the key sent with, and the one
++// being added, are the only ones kept.
++func (t *serverTunnel) addKey(keyID uint8, c *data.Cipher) {
++	old := t.keys.Load()
++	k := &tunnelKeys{send: old.send, sendID: old.sendID}
++	k.recv[old.sendID] = old.send
++	k.recv[keyID&7] = c
++	t.keys.Store(k)
++}
++
++// useKey sends with key_id from now on; the previous key still decrypts
++// (packets in flight, a peer slower to switch) until the next renegotiation.
++func (t *serverTunnel) useKey(keyID uint8) {
++	old := t.keys.Load()
++	c := old.recv[keyID&7]
++	if c == nil {
++		return
++	}
++	k := &tunnelKeys{send: c, sendID: keyID & 7}
++	k.recv[old.sendID] = old.send
++	k.recv[keyID&7] = c
++	t.keys.Store(k)
+ }
+ 
+-func (t *serverTunnel) InboundKey() uint32                   { return t.peerID }
+-func (t *serverTunnel) Routes() []netip.Prefix               { return t.routes }
+-func (t *serverTunnel) PeerAddr() *net.UDPAddr               { return t.peer.Load() }
+-func (t *serverTunnel) Encapsulate(p []byte) ([]byte, error) { return t.cipher.Seal(p) }
 +func (t *serverTunnel) InboundKey() uint32     { return t.peerID }
 +func (t *serverTunnel) Routes() []netip.Prefix { return t.routes }
 +func (t *serverTunnel) PeerAddr() *net.UDPAddr { return t.peer.Load() }
 +func (t *serverTunnel) Encapsulate(p []byte) ([]byte, error) {
 +	if t.comp { // hy2scale P13 (the pump's goroutine owns scratch)
 +		t.scratch = t.frame(t.scratch[:0], p)
-+		return t.cipher.Seal(t.scratch)
++		return t.sealer().Seal(t.scratch)
 +	}
-+	return t.cipher.Seal(p)
++	return t.sealer().Seal(p)
 +}
  
  // VerifyInboundSource implements dataplane.SourceCheckedTunnel: a client may
  // send only as the address(es) it was assigned, which are this tunnel's
-@@ -858,6 +1319,13 @@
+@@ -858,17 +1489,39 @@
  // length-delimits its payload, so filler past the inner IP packet is delimited
  // by that packet's own header and is inert to any conforming receiver.
  func (t *serverTunnel) EncapsulatePadded(p []byte, minInner int) ([]byte, error) {
+-	return t.cipher.SealPadded(p, minInner)
 +	if t.comp { // hy2scale P13
 +		t.scratch = t.frame(t.scratch[:0], p)
 +		if t.compMode.Load()&^compSeen == compSwap {
-+			return t.cipher.Seal(t.scratch) // filler would land in the swapped octet's place
++			return t.sealer().Seal(t.scratch) // filler would land in the swapped octet's place
 +		}
-+		return t.cipher.SealPadded(t.scratch, minInner+1)
++		return t.sealer().SealPadded(t.scratch, minInner+1)
 +	}
- 	return t.cipher.SealPadded(p, minInner)
++	return t.sealer().SealPadded(p, minInner)
  }
  
-@@ -866,9 +1334,17 @@
+ func (t *serverTunnel) Decapsulate(pkt []byte) ([]byte, error) {
+-	pt, err := t.cipher.Open(pkt)
++	if len(pkt) == 0 {
++		return nil, errNoKey
++	}
++	c := t.keys.Load().recv[pkt[0]&7] // the packet's key_id (hy2scale P19)
++	if c == nil {
++		return nil, errNoKey
++	}
++	pt, err := c.Open(pkt)
  	if err != nil {
  		return nil, err
  	}
@@ -3138,7 +3454,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  	// Trim any shaping filler past the inner packet; the data channel delimits
  	// its payload by length, so only the IP header says where the packet ends.
  	inner := dataplane.TrimToIP(pt)
-@@ -919,7 +1395,7 @@
+@@ -919,7 +1572,7 @@
  		// ever found that still stalls, cap that path and name the client;
  		// do not restore a blanket cap whose reason had a narrower cause.
  		SessionTicketsDisabled: true,
@@ -3147,7 +3463,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  		ClientCAs:              pool,
  	}
  	if cfg.PostQuantumOnly {
-@@ -1018,3 +1494,116 @@
+@@ -1018,3 +1671,116 @@
  	}
  	return uint32(pkt[1])<<16 | uint32(pkt[2])<<8 | uint32(pkt[3]), true
  }
@@ -3266,7 +3582,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/ccp_server.go b/internal/ppp/ccp_server.go
 --- a/internal/ppp/ccp_server.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ppp/ccp_server.go	2026-11-27 00:05:00.250471200 +1100
++++ b/internal/ppp/ccp_server.go	2026-12-07 23:49:43.405832700 +1100
 @@ -0,0 +1,284 @@
 +package ppp
 +
@@ -3554,7 +3870,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/c
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/mppe.go b/internal/ppp/mppe.go
 --- a/internal/ppp/mppe.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ppp/mppe.go	2026-11-27 00:05:00.980500600 +1100
++++ b/internal/ppp/mppe.go	2026-12-07 23:49:43.428619100 +1100
 @@ -0,0 +1,157 @@
 +package ppp
 +
@@ -3714,8 +4030,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/m
 +	return plain, false, true
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/server.go b/internal/ppp/server.go
---- a/internal/ppp/server.go	2026-11-27 00:05:01.414408700 +1100
-+++ b/internal/ppp/server.go	2026-11-27 00:05:01.295135000 +1100
+--- a/internal/ppp/server.go	2026-12-07 23:49:42.243849200 +1100
++++ b/internal/ppp/server.go	2026-12-07 23:49:43.432653300 +1100
 @@ -6,17 +6,21 @@
  	"fmt"
  	"net"
@@ -3812,8 +4128,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/s
  	s.sendIPCPConfigReq()
  }
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/l2tp/server.go b/l2tp/server.go
---- a/l2tp/server.go	2026-11-27 00:05:03.057567300 +1100
-+++ b/l2tp/server.go	2026-11-27 00:05:02.940330900 +1100
+--- a/l2tp/server.go	2026-12-07 23:49:42.309155600 +1100
++++ b/l2tp/server.go	2026-12-07 23:49:43.501639800 +1100
 @@ -4,6 +4,7 @@
  	"fmt"
  	"log/slog"

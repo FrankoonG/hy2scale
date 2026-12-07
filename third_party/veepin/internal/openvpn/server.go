@@ -696,7 +696,7 @@ func (s *Server) serveStream(c net.Conn) {
 		case wire.IsControl(op):
 			cp := append([]byte(nil), pkt...)
 			if cl != nil {
-				cl.ch.Deliver(cp)
+				s.deliver(cl, op, keyID, cp) // hy2scale P19: by key state
 				continue
 			}
 			if op != wire.PControlHardResetClientV2 || !s.authenticateOpener(cp) {
@@ -832,7 +832,111 @@ func (s *Server) handleControl(op, keyID uint8, pkt []byte, from *net.UDPAddr) {
 		return
 	}
 	s.mu.Unlock()
-	cl.ch.Deliver(pkt)
+	s.deliver(cl, op, keyID, pkt)
+}
+
+// deliver hands an established session's control packet to the channel of
+// its key state: the first one, or one the client opened later with a soft
+// reset (key renegotiation), which is created here. (hy2scale P19)
+func (s *Server) deliver(cl *serverClient, op, keyID uint8, pkt []byte) {
+	if keyID == cl.keyID {
+		cl.ch.Deliver(pkt)
+		return
+	}
+	cl.renegoMu.Lock()
+	ch := cl.renego[keyID]
+	if ch == nil {
+		if op != wire.PControlSoftResetV1 || !cl.up.Load() {
+			cl.renegoMu.Unlock()
+			return
+		}
+		var err error
+		ch, err = control.NewServerRenegotiation(cl.send, keyID, controlTimeout, cl.wrap, cl.ch.LocalSessionID())
+		if err != nil {
+			cl.renegoMu.Unlock()
+			s.logger.Warnf("openvpn: client %s: key %d: %v", cl.addr, keyID, err)
+			return
+		}
+		if cl.renego == nil {
+			cl.renego = map[uint8]*control.Channel{}
+		}
+		// the key state before the latest stays (its packets may still be in
+		// flight); older ones go
+		for id, old := range cl.renego {
+			if id != cl.renegoLast {
+				old.Close()
+				delete(cl.renego, id)
+			}
+		}
+		cl.renego[keyID] = ch
+		cl.renegoLast = keyID
+		go s.renegotiate(cl, keyID, ch)
+	}
+	cl.renegoMu.Unlock()
+	ch.Deliver(pkt)
+}
+
+// renegotiate runs a new key state the client opened with a soft reset: TLS
+// again over its own channel and the key_method_2 exchange (no push), then
+// the tunnel accepts the new key at once and sends with it once the client
+// has acknowledged the server's keys — so it holds them before the first
+// packet under them arrives. The previous key keeps decrypting meanwhile.
+// (hy2scale P19)
+func (s *Server) renegotiate(cl *serverClient, keyID uint8, ch *control.Channel) {
+	deadline := time.Now().Add(handshakeTimeout)
+	_ = ch.SetDeadline(deadline)
+	fail := func(reason string) {
+		s.logger.Warnf("openvpn: client %s key %d renegotiation failed: %s", cl.addr, keyID, reason)
+	}
+	tlsConn := tls.Server(ch, s.tlsCfg)
+	if err := tlsConn.Handshake(); err != nil {
+		fail(fmt.Sprintf("TLS handshake: %v", err))
+		return
+	}
+	hello, err := readClientKeys(tlsConn)
+	if err != nil {
+		fail(fmt.Sprintf("read client keys: %v", err))
+		return
+	}
+	// A client that sends credentials again has them checked again; one that
+	// does not (a cached-away password) keeps the identity it was admitted
+	// with — the session ID, its source and the control-channel key already
+	// tie this key state to that session.
+	if s.verifyUser != nil && hello.Username != "" {
+		id, ok := s.verifyUser(hello.Username, hello.Password)
+		if !ok || id != cl.user {
+			_, _ = tlsConn.Write([]byte("AUTH_FAILED\x00"))
+			s.reapClient(cl, fmt.Sprintf("renegotiation: credentials for %q refused", hello.Username))
+			return
+		}
+	}
+	serverKS, err := keys.NewServerKeySource()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	remoteSID, _ := ch.RemoteSessionID()
+	ks2 := &keys.KeySource2{Client: hello.KeySource, Server: *serverKS}
+	dk := ks2.Derive(keys.SessionID(remoteSID), keys.SessionID(ch.LocalSessionID()), true)
+	cipher, err := data.New(dk, cl.peerID, keyID)
+	if err != nil {
+		fail(fmt.Sprintf("data cipher: %v", err))
+		return
+	}
+	// accepted before the client can have it, so its first packet under it
+	// is never dropped
+	cl.tunnel.addKey(keyID, cipher)
+	if _, err := tlsConn.Write(serverKS.MarshalServer(s.occOptions(cl.stream != nil, cl.tunnel.comp))); err != nil {
+		fail(fmt.Sprintf("send server keys: %v", err))
+		return
+	}
+	if !ch.WaitAcked(time.Until(deadline)) {
+		fail("the client did not acknowledge the server's keys")
+		return
+	}
+	_ = ch.SetDeadline(time.Time{})
+	cl.tunnel.useKey(keyID)
+	s.logger.Printf("openvpn: client %s renegotiated, key %d", cl.addr, keyID)
 }
 
 // authenticateOpener reports whether a would-be new client's first datagram
@@ -870,7 +974,7 @@ func (s *Server) newClient(from *net.UDPAddr, keyID uint8, send func([]byte) err
 	if err != nil {
 		return nil, fmt.Errorf("control channel: %w", err)
 	}
-	return &serverClient{ch: ch, addr: from, keyID: keyID}, nil
+	return &serverClient{ch: ch, addr: from, keyID: keyID, send: send, wrap: wrap}, nil
 }
 
 // handshake runs the server side of the post-reset negotiation for one client:
@@ -969,17 +1073,19 @@ func (s *Server) handshake(cl *serverClient) {
 		routes = append(routes, netip.PrefixFrom(addr6, 128))
 	}
 	tun := &serverTunnel{
-		cipher: cipher,
 		peerID: peerID,
 		routes: routes,
 		comp:   comp,
 	}
+	tun.keys.Store(newTunnelKeys(cl.keyID, cipher))
 	tun.peer.Store(cl.addr)
 
 	cl.tunnel = tun
 	cl.assignedIP = ip
 	cl.upAt = time.Now()
+	cl.helloOptions, cl.peerID = hello.Options, peerID
 	s.pump.AddTunnel(tun)
+	cl.up.Store(true)
 
 	s.reportSession(cl, true)
 	s.logger.Printf("openvpn: client %s up, assigned %s (peer-id %d)", cl.addr, ip, peerID)
@@ -1037,7 +1143,7 @@ func (s *Server) serveClient(cl *serverClient) {
 				return
 			}
 			// hy2scale P13: a ping is framed like every data packet
-			pkt, err := cl.tunnel.cipher.Seal(cl.tunnel.frame(nil, data.Ping))
+			pkt, err := cl.tunnel.sealer().Seal(cl.tunnel.frame(nil, data.Ping))
 			if err != nil {
 				return
 			}
@@ -1071,6 +1177,11 @@ func (s *Server) reapClient(cl *serverClient, reason string) {
 		return
 	}
 	cl.ch.Close()
+	cl.renegoMu.Lock()
+	for _, ch := range cl.renego {
+		ch.Close()
+	}
+	cl.renegoMu.Unlock()
 	if cl.stream != nil {
 		cl.stream.close() // hy2scale P15
 	}
@@ -1263,6 +1374,19 @@ type serverClient struct {
 	ch    *control.Channel
 	addr  *net.UDPAddr
 	keyID uint8
+	// send carries the client's control packets and wrap protects them, for
+	// every key state of the session (hy2scale P19)
+	send func([]byte) error
+	wrap control.Wrapper
+	// renego: the control channels of key states the client opened later
+	// with a soft reset, by key_id (the latest two kept); up: established
+	// (the tunnel and the fields below are set) (hy2scale P19)
+	renegoMu     sync.Mutex
+	renego       map[uint8]*control.Channel
+	renegoLast   uint8
+	up           atomic.Bool
+	helloOptions string
+	peerID       uint32
 	// key names the client in Server.clients; stream is its TCP connection,
 	// nil over UDP. (hy2scale P15)
 	key    string
@@ -1286,7 +1410,9 @@ type serverClient struct {
 // TUN packets destined to its /32 are sealed to it, and its inbound data packets
 // are opened (dropping keepalive pings).
 type serverTunnel struct {
-	cipher *data.Cipher
+	// keys: the data-channel ciphers by key_id; a renegotiation adds one and
+	// later moves sending to it (hy2scale P19)
+	keys   atomic.Pointer[tunnelKeys]
 	peerID uint32
 	routes []netip.Prefix
 	peer   atomic.Pointer[net.UDPAddr]
@@ -1299,15 +1425,59 @@ type serverTunnel struct {
 	scratch  []byte
 }
 
+// errNoKey: a data packet under a key_id the tunnel holds no key for.
+var errNoKey = errors.New("openvpn: data packet under an unknown key")
+
+// tunnelKeys: the ciphers a tunnel decrypts with, by key_id, and the one it
+// sends with. Replaced as a whole (copy on write). (hy2scale P19)
+type tunnelKeys struct {
+	send   *data.Cipher
+	sendID uint8
+	recv   [8]*data.Cipher
+}
+
+func newTunnelKeys(keyID uint8, c *data.Cipher) *tunnelKeys {
+	k := &tunnelKeys{send: c, sendID: keyID & 7}
+	k.recv[keyID&7] = c
+	return k
+}
+
+// sealer is the cipher packets are sent with.
+func (t *serverTunnel) sealer() *data.Cipher { return t.keys.Load().send }
+
+// addKey accepts packets under a new key_id; the key sent with, and the one
+// being added, are the only ones kept.
+func (t *serverTunnel) addKey(keyID uint8, c *data.Cipher) {
+	old := t.keys.Load()
+	k := &tunnelKeys{send: old.send, sendID: old.sendID}
+	k.recv[old.sendID] = old.send
+	k.recv[keyID&7] = c
+	t.keys.Store(k)
+}
+
+// useKey sends with key_id from now on; the previous key still decrypts
+// (packets in flight, a peer slower to switch) until the next renegotiation.
+func (t *serverTunnel) useKey(keyID uint8) {
+	old := t.keys.Load()
+	c := old.recv[keyID&7]
+	if c == nil {
+		return
+	}
+	k := &tunnelKeys{send: c, sendID: keyID & 7}
+	k.recv[old.sendID] = old.send
+	k.recv[keyID&7] = c
+	t.keys.Store(k)
+}
+
 func (t *serverTunnel) InboundKey() uint32     { return t.peerID }
 func (t *serverTunnel) Routes() []netip.Prefix { return t.routes }
 func (t *serverTunnel) PeerAddr() *net.UDPAddr { return t.peer.Load() }
 func (t *serverTunnel) Encapsulate(p []byte) ([]byte, error) {
 	if t.comp { // hy2scale P13 (the pump's goroutine owns scratch)
 		t.scratch = t.frame(t.scratch[:0], p)
-		return t.cipher.Seal(t.scratch)
+		return t.sealer().Seal(t.scratch)
 	}
-	return t.cipher.Seal(p)
+	return t.sealer().Seal(p)
 }
 
 // VerifyInboundSource implements dataplane.SourceCheckedTunnel: a client may
@@ -1322,15 +1492,22 @@ func (t *serverTunnel) EncapsulatePadded(p []byte, minInner int) ([]byte, error)
 	if t.comp { // hy2scale P13
 		t.scratch = t.frame(t.scratch[:0], p)
 		if t.compMode.Load()&^compSeen == compSwap {
-			return t.cipher.Seal(t.scratch) // filler would land in the swapped octet's place
+			return t.sealer().Seal(t.scratch) // filler would land in the swapped octet's place
 		}
-		return t.cipher.SealPadded(t.scratch, minInner+1)
+		return t.sealer().SealPadded(t.scratch, minInner+1)
 	}
-	return t.cipher.SealPadded(p, minInner)
+	return t.sealer().SealPadded(p, minInner)
 }
 
 func (t *serverTunnel) Decapsulate(pkt []byte) ([]byte, error) {
-	pt, err := t.cipher.Open(pkt)
+	if len(pkt) == 0 {
+		return nil, errNoKey
+	}
+	c := t.keys.Load().recv[pkt[0]&7] // the packet's key_id (hy2scale P19)
+	if c == nil {
+		return nil, errNoKey
+	}
+	pt, err := c.Open(pkt)
 	if err != nil {
 		return nil, err
 	}

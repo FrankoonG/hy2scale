@@ -111,6 +111,18 @@ Every change is marked `hy2scale P<n>` in the source.
     - Quiet peers are probed with an L2TP HELLO and removed when it goes
       unanswered.
   - EAP-MSCHAPv2 failure carries a valid `C=` challenge.
+- **P19 — OpenVPN key renegotiation.** The server answers a client's
+  `P_CONTROL_SOFT_RESET_V1`:
+  - Control packets go to the channel of their key_id. A soft reset under a
+    new key_id opens a key state with its own reliable numbering, the
+    session's ID and the session's control-channel wrapper
+    (`control.NewServerRenegotiation`); the latest two are kept.
+  - Over it: TLS again and the key_method_2 exchange, without a push.
+    Credentials sent again are checked again and must name the same user.
+  - The tunnel decrypts by the packet's key_id. The new key is accepted
+    before the server's keys are sent, and used for sending once the client
+    has acknowledged them (`Channel.WaitAcked`); the previous key still
+    decrypts until the next renegotiation.
 
 ## Updating
 
