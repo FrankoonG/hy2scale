@@ -2501,13 +2501,15 @@ type nodeOutbound struct {
 func (o *nodeOutbound) TCP(_ context.Context, authID, peerAddr, actualAddr string, isBridged bool) (net.Conn, error) {
 	// hy2 users follow their exit route like every other protocol, and get
 	// a device row with live accounting.
+	t := o.app.accessTarget(authID, actualAddr)
+	actualAddr = t.addr
 	af := beginUserFlowStr(audit.InHy2, "tcp", strings.TrimPrefix(authID, "user:"), peerAddr, actualAddr)
 	if err := o.app.hy2UserUsable(authID); err != nil {
 		af.Fail(audit.ResultRefused, err)
 		af.End(err)
 		return nil, err
 	}
-	c, err := o.hy2UserTCP(audit.NewContext(o.ctx, af), authID, peerAddr, actualAddr, isBridged)
+	c, err := o.hy2UserTCP(audit.NewContext(o.ctx, af), authID, peerAddr, actualAddr, isBridged, t)
 	if err != nil {
 		af.End(err)
 		return nil, err
@@ -2516,9 +2518,12 @@ func (o *nodeOutbound) TCP(_ context.Context, authID, peerAddr, actualAddr strin
 }
 
 // hy2UserTCP dials an hy2 user's stream along its selection (route.go).
-func (o *nodeOutbound) hy2UserTCP(ctx context.Context, authID, peerAddr, actualAddr string, isBridged bool) (net.Conn, error) {
+func (o *nodeOutbound) hy2UserTCP(ctx context.Context, authID, peerAddr, actualAddr string, isBridged bool, t accessTags) (net.Conn, error) {
 	name, _ := hy2Ident(authID)
-	ctx = withRestrict(ctx, o.app.userRestrict(name))
+	ctx = withRestrict(ctx, o.app.userRestrict(name)|t.restrict)
+	if t.iface != "" {
+		return o.app.dialPeerEgress(ctx, "tcp", actualAddr, t.iface)
+	}
 	rt := o.app.hy2Route(authID, peerAddr, "tcp", actualAddr)
 	if !isBridged && wantSniff(actualAddr) {
 		// dialled once the client's first bytes are in, with the host name
@@ -2531,7 +2536,12 @@ func (o *nodeOutbound) hy2UserTCP(ctx context.Context, authID, peerAddr, actualA
 }
 
 func (o *nodeOutbound) UDP(_ context.Context, authID, peerAddr, reqAddr string) (hyserver.UDPConn, error) {
-	af := beginUserFlowStr(audit.InHy2, "udp", strings.TrimPrefix(authID, "user:"), peerAddr, reqAddr)
+	t := o.app.accessTarget(authID, reqAddr)
+	nw := "udp"
+	if t.echo {
+		nw = "icmp"
+	}
+	af := beginUserFlowStr(audit.InHy2, nw, strings.TrimPrefix(authID, "user:"), peerAddr, t.addr)
 	if err := o.app.hy2UserUsable(authID); err != nil {
 		af.Fail(audit.ResultRefused, err)
 		af.End(err)
@@ -2540,13 +2550,45 @@ func (o *nodeOutbound) UDP(_ context.Context, authID, peerAddr, reqAddr string) 
 	var c net.Conn
 	var err error
 	name, _ := hy2Ident(authID)
-	ctx := audit.NewContext(withRestrict(o.ctx, o.app.userRestrict(name)), af)
-	c, err = o.app.hy2Route(authID, peerAddr, "udp", reqAddr).dial(ctx)
+	ctx := proto.ContextEcho(audit.NewContext(withRestrict(o.ctx, o.app.userRestrict(name)|t.restrict), af), t.echo)
+	if t.iface != "" {
+		c, err = o.app.dialPeerEgress(ctx, "udp", t.addr, t.iface)
+	} else {
+		rt := o.app.hy2Route(authID, peerAddr, nw, t.addr)
+		rt.network = "udp" // an echo flow is matched as icmp, carried as datagrams
+		c, err = rt.dial(ctx)
+	}
 	if err != nil {
 		af.End(err)
 		return nil, err
 	}
 	return &server.UDPAdapter{Conn: o.app.meterHy2(authID, peerAddr, c, af), Addr: reqAddr}, nil
+}
+
+// accessTags: what a node reaching this one with a user's credentials (node
+// access) adds to a target it sends here as its exit: its restrictions, its
+// choice of this node's interface, the ICMP echo mark. Other users' targets
+// are taken as they are.
+type accessTags struct {
+	addr     string
+	restrict proto.Restrict
+	iface    string
+	echo     bool
+}
+
+func (a *App) accessTarget(authID, addr string) accessTags {
+	t := accessTags{addr: addr}
+	name, _ := hy2Ident(authID)
+	a.usersMu.RLock()
+	u := a.userIndex[name]
+	a.usersMu.RUnlock()
+	if u == nil || !u.NodeAccess {
+		return t
+	}
+	t.addr, t.restrict = proto.ParseRestrict(addr)
+	t.addr, t.iface = proto.ParseEgress(t.addr)
+	t.addr, t.echo = proto.ParseEcho(t.addr)
+	return t
 }
 
 // hy2UserUsable refuses a new stream of an hy2 user that expired or used up
