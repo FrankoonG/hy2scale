@@ -37,6 +37,7 @@ type msessState struct {
 	mu         sync.Mutex
 	legacy     map[string]time.Time // exit → don't try msess before
 	noted      map[string]time.Time // exit → last "needs update" log
+	live       liveRegistry         // client sessions (live view)
 }
 
 // initMsess wires the exit side (subflows arriving on relay.StreamMsess)
@@ -138,9 +139,9 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	var mode msess.Mode
 	switch exitMode {
 	case "quality", "stability":
-		mode = msess.ModeSelector
+		mode, exitMode = msess.ModeSelector, "quality"
 	case "aggregate", "speed":
-		mode = msess.ModeBond
+		mode, exitMode = msess.ModeBond, "aggregate"
 	default:
 		return nil, false, nil
 	}
@@ -187,6 +188,8 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	e.activePaths[exitVia] = active
 	e.activePathMu.Unlock()
 	audit.FromContext(ctx).SetExitPath(e.stripSelf(active))
+	e.track(ctx, c, exitMode, exitVia, exitPaths)
+	auditSummary(audit.FromContext(ctx), c)
 	return c, true, nil
 }
 

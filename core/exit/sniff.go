@@ -186,7 +186,7 @@ func (e *Engine) dialSniffed(ctx context.Context, route RouteFunc, here func(con
 		if target != dst {
 			debugLog("[sniff] %s → %s via %s", dst, target, via)
 		}
-		return e.dialExitWithPaths(WithQuality(ctx, rt.Quality), via, rt.Paths, rt.Mode, target)
+		return e.dialExitWithPaths(withRoute(ctx, rt), via, rt.Paths, rt.Mode, target)
 	case localClient:
 		return here(ctx, dst)
 	case target == dst:

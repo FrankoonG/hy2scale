@@ -24,6 +24,7 @@ func (s *Server) userRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/users", s.getUsers)
 	m.HandleFunc("POST /api/users", s.addUserAPI)
 	m.HandleFunc("PUT /api/users/{id}", s.updateUserAPI)
+	m.HandleFunc("GET /api/msess/live", s.getMsessLive)
 	m.HandleFunc("DELETE /api/users/{id}", s.removeUserAPI)
 	m.HandleFunc("PUT /api/users/{id}/toggle", s.toggleUserAPI)
 	m.HandleFunc("GET /api/users/conflicts", s.getUserConflicts)
@@ -444,4 +445,11 @@ func exitQuality(w http.ResponseWriter, q **policy.Quality, mode string) bool {
 	}
 	*q = (*q).ForMode(mode)
 	return true
+}
+
+// getMsessLive: the live quality / aggregate sessions of ?user=<id>
+// (&set=<policy set id>) or ?wg=<peer name>, grouped by exit group.
+func (s *Server) getMsessLive(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	writeJSON(w, map[string]any{"groups": s.app.MsessLive(q.Get("user"), q.Get("set"), q.Get("wg"))})
 }

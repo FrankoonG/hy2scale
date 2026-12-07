@@ -1,8 +1,11 @@
 import { useCallback, useRef, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { Card, ExpandButton, Table, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
+import { useNavigate } from 'react-router-dom';
+import { Card, ExpandButton, Table, Tooltip, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
 import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
+import { LiveExitPopover } from '@/components/LiveExitPopover';
+import { usePolicySets } from '@/components/users/userKind';
 import ResponsiveActions from '@/components/ResponsiveActions';
 import { useImportExport } from '@/components/ImportExport';
 import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
@@ -61,13 +64,30 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
 
   const suggestIPs = () => [nextPeerIP(serverAddr.current.v4, peers), nextPeerIP(serverAddr.current.v6, peers)].filter(Boolean).join(', ');
 
+  const sets = usePolicySets();
+  const navigate = useNavigate();
+  const setName = (id: string) => sets.find((s) => s.id === id)?.name || id;
+
   const peerColumns: Column<WireGuardPeer>[] = [
     {
       key: 'name', title: t('wg.peerName'), width: '120px', sortValue: (p) => p.name, render: (p) => (
         <a href="#" className="peer-link peer-name-cell" onClick={(e) => { e.preventDefault(); showConfig(p.name, e); }}>{p.name}</a>
       ),
     },
-    { key: 'exit', title: t('wg.peerExitVia'), sortValue: (p) => exitViaSortValue(p.exit_via, p.exit_paths), render: (p) => <ExitViaCell exitVia={p.exit_via || ''} exitPaths={p.exit_paths} exitMode={p.exit_mode} /> },
+    {
+      key: 'exit', title: t('wg.peerExitVia'),
+      sortValue: (p) => (p.exit_policy ? setName(p.exit_policy) : exitViaSortValue(p.exit_via, p.exit_paths)),
+      render: (p) => p.exit_policy ? (
+        // a policy set: its name opens it on the Rules page; the hover shows
+        // where the peer's live connections go
+        <span className="cell-small user-exit-policy" data-testid="wg-exit-policy">
+          <Tooltip content={<LiveExitPopover query={{ wg: p.name }} />}>
+            <a className="user-exit-set" data-set={p.exit_policy}
+              onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openSet: p.exit_policy } }); }}>{setName(p.exit_policy)}</a>
+          </Tooltip>
+        </span>
+      ) : <ExitViaCell exitVia={p.exit_via || ''} exitPaths={p.exit_paths} exitMode={p.exit_mode} live={{ wg: p.name }} />,
+    },
     { key: 'ips', title: t('wg.peerAllowedIPs'), width: '130px', sortValue: (p) => (p.allowed_ips || '').split(',')[0].trim() || null, render: (p) => <span className="mono">{p.allowed_ips}</span> },
     { key: 'ka', title: t('wg.ka'), width: '50px', sortValue: (p) => p.keepalive || null, render: (p) => <>{p.keepalive || '—'}</> },
   ];

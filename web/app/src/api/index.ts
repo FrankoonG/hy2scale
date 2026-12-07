@@ -5,7 +5,7 @@ import type {
   IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer,
   CertInfo, UISettings, PortConflict, PasswordConflicts,
   UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily,
-  PublicIPSettings,
+  PublicIPSettings, LiveGroup,
 } from './types';
 
 export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily };
@@ -93,6 +93,12 @@ export const setPeerDisabled = (name: string, disabled: boolean) =>
 
 // Users
 export const getUsers = () => api<UserConfig[]>('/users');
+/** Live quality / aggregate sessions of a user (optionally one policy set) or a WireGuard peer. */
+export const getMsessLive = (q: { user?: string; set?: string; wg?: string }) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
+  return api<{ groups: LiveGroup[] }>(`/msess/live?${p}`);
+};
 export const getUserConflicts = () => api<PasswordConflicts>('/users/conflicts');
 export const createUser = (data: Partial<UserConfig>) =>
   api('/users', { method: 'POST', body: JSON.stringify(data) });

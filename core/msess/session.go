@@ -178,9 +178,10 @@ type session struct {
 	ackDue    time.Time
 	reAck     bool // the carrier of our last ACK may have died with it
 
-	subs    []*subflow
-	nextSub uint32
-	active  *subflow // selector data carrier
+	subs      []*subflow
+	nextSub   uint32
+	active    *subflow          // selector data carrier
+	pathBytes map[string]uint64 // payload bytes per path, both directions (live view)
 
 	// packet (datagram) sessions: UDP flows. Unreliable by design — only the
 	// carrier survives path changes and the exit keeps one target socket.
@@ -205,7 +206,7 @@ type session struct {
 }
 
 func newSession(id [16]byte, mode Mode, isServer bool, logf func(string, ...any)) *session {
-	s := &session{id: id, mode: mode, isServer: isServer, logf: logf, done: make(chan struct{}),
+	s := &session{id: id, mode: mode, isServer: isServer, logf: logf, done: make(chan struct{}), pathBytes: map[string]uint64{},
 		noSubFrom: time.Now(), lastAdv: time.Now(), lastData: time.Now(), rescueAt: ^uint64(0)}
 	s.cond = sync.NewCond(&s.mu)
 	if s.logf == nil {
@@ -655,6 +656,7 @@ func (sf *subflow) writeLoop() {
 					s.dgOutBytes -= len(d)
 					sf.txSeq++
 					buf = appendHdr(buf[:0], fDgram, sf.txSeq, 4+len(d))
+					s.pathBytes[sf.path] += uint64(len(d))
 					buf = binary.BigEndian.AppendUint32(buf, dataCRC(0, d))
 					out = append(buf, d...)
 					break
@@ -672,6 +674,7 @@ func (sf *subflow) writeLoop() {
 				out = buf
 				sf.infl = append(sf.infl, sp)
 				sf.written += uint64(sp.n)
+				s.pathBytes[sf.path] += uint64(sp.n)
 				break
 			}
 			if sf.capPingLocked() {
@@ -742,6 +745,7 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		if binary.BigEndian.Uint32(p[8:12]) != dataCRC(off, data) {
 			return errors.New("DATA checksum mismatch")
 		}
+		s.pathBytes[sf.path] += uint64(len(data))
 		s.onDataLocked(off, data)
 		if s.oooBytes > Window+SegmentSize || s.rq.Len() > Window+SegmentSize {
 			return errors.New("receive window exceeded")
@@ -786,6 +790,7 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		if !s.packet {
 			return errors.New("DGRAM on a stream session")
 		}
+		s.pathBytes[sf.path] += uint64(len(d))
 		s.dgIn = append(s.dgIn, append([]byte(nil), d...))
 		s.dgInBytes += len(d)
 		for s.dgInBytes > PacketQueue && len(s.dgIn) > 1 {

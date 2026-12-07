@@ -9,6 +9,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/msess"
 	relay "github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/core/tlsstore"
 )
@@ -144,4 +145,37 @@ func PurgeDNSCache() { exit.PurgeResolverCache() }
 // ResolveViaExit resolves name through exitVia (exit.Engine.Resolve).
 func (a *App) ResolveViaExit(ctx context.Context, name, exitVia string) ([]string, error) {
 	return a.exit.Resolve(ctx, name, exitVia)
+}
+
+// MsessLive: the live quality / aggregate sessions of a user (optionally
+// only those that entered policy set set) or of a WireGuard peer, grouped
+// by exit group. An owner's own exit group with no live session is still
+// listed with its paths' health.
+func (a *App) MsessLive(user, set, wgPeer string) []exit.LiveGroup {
+	cfg := a.store.Get()
+	var idle *exit.LiveIdle
+	var match func(exit.Owner) bool
+	switch {
+	case wgPeer != "":
+		match = func(o exit.Owner) bool { return o.Kind == policy.KindWireGuard && o.ID == wgPeer }
+		if cfg.WireGuard != nil {
+			for _, p := range cfg.WireGuard.Peers {
+				if p.Name == wgPeer && p.ExitPolicy == "" {
+					idle = &exit.LiveIdle{ExitVia: p.ExitVia, Paths: p.ExitPaths, Mode: p.ExitMode, Quality: p.ExitQuality}
+				}
+			}
+		}
+	case user != "":
+		match = func(o exit.Owner) bool {
+			return o.Kind != policy.KindWireGuard && o.ID == user && (set == "" || o.Set == set)
+		}
+		for _, u := range cfg.Users {
+			if u.ID == user && set == "" && u.ExitPolicy == "" && u.Kind() != KindPolicy {
+				idle = &exit.LiveIdle{ExitVia: u.ExitVia, Paths: u.ExitPaths, Mode: u.ExitMode, Quality: u.ExitQuality}
+			}
+		}
+	default:
+		return []exit.LiveGroup{}
+	}
+	return a.exit.Live(match, idle)
 }

@@ -660,7 +660,7 @@ func top(m map[string]*Stat, n int) []Stat {
 
 // CSVColumns: the export columns, in order.
 var CSVColumns = []string{"id", "start", "end", "partial", "proto", "app", "inbound", "user", "src", "src_peer", "src_node", "in_iface", "src_mac",
-	"dst", "dst_host", "dst_ip", "rule", "policy", "terminal", "reason", "exit", "exit_path", "exit_mode", "egress_iface", "egress_src",
+	"dst", "dst_host", "dst_ip", "rule", "policy", "terminal", "reason", "exit", "exit_path", "exit_mode", "exit_moves", "exit_split", "egress_iface", "egress_src",
 	"up", "down", "result", "error"}
 
 func csvRow(r *audit.Record) []string {
@@ -670,7 +670,7 @@ func csvRow(r *audit.Record) []string {
 		p = "true"
 	}
 	return []string{r.ID, i(r.Start), i(r.End), p, r.Proto, r.App, r.Inbound, r.User, r.Src, r.SrcPeer, r.SrcNode, r.InIface, r.SrcMAC,
-		r.Dst, r.DstHost, r.DstIP, r.Rule, r.Policy, r.Terminal, r.Reason, r.Exit, r.ExitPath, r.ExitMode, r.EgressIface, r.EgressSrc,
+		r.Dst, r.DstHost, r.DstIP, r.Rule, r.Policy, r.Terminal, r.Reason, r.Exit, r.ExitPath, r.ExitMode, i(int64(r.ExitMoves)), r.ExitSplit, r.EgressIface, r.EgressSrc,
 		i(r.Up), i(r.Down), r.Result, r.Error}
 }
 

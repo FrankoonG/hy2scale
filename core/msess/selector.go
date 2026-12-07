@@ -191,12 +191,19 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 	if act != nil {
 		if why != "" {
 			// the first usable path, preferring one not just left for a stall
-			// (a bandwidth collapse the idle probes do not see)
+			// (a bandwidth collapse the idle probes do not see). Stalled
+			// again where it stalled before: the bottleneck is likely shared
+			// (this node's own link) — stay rather than move back and forth,
+			// resending what is in flight each time.
 			fresh := func(p Path) bool {
 				t, ok := pm.leftAt[p.Name]
 				return usable(p) && !(ok && pm.leftStuck[p.Name] && now.Sub(t) < tn.stuckWindow())
 			}
-			for _, ok := range []func(Path) bool{fresh, usable} {
+			picks := []func(Path) bool{fresh, usable}
+			if why == "stalled" {
+				picks = picks[:1]
+			}
+			for _, ok := range picks {
 				for i, p := range order {
 					if i != ci && ok(p) {
 						target = i
@@ -238,6 +245,7 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 			pm.upAt[tp.Name] = now
 		}
 		if sf := live[tp.Name]; sf != nil {
+			pm.noteLocked(LiveEvent{At: now, Kind: "switch", From: cur, To: tp.Name, Why: why})
 			pm.cfg.Logf("[msess] %s: quality %s → %s (%s)", s.sidShort(), orDash(cur), tp.Name, why)
 			pm.lastSwitch = now
 			s.switchKeepLocked(sf, requeue)
@@ -245,6 +253,7 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		} else if pm.dialing[tp.Name] == 0 || (why != "recovered" && pm.dialing[tp.Name] < MaxPathJoins && now.Sub(pm.lastJoin) >= JoinStagger) {
 			// an urgent move races another join after JoinStagger (the first
 			// may be stuck on a dead connection); moving up never races
+			pm.noteLocked(LiveEvent{At: now, Kind: "switch", From: cur, To: tp.Name, Why: why})
 			pm.cfg.Logf("[msess] %s: quality %s → %s (%s, joining)", s.sidShort(), orDash(cur), tp.Name, why)
 			pm.lastSwitch = now
 			pm.lastJoin = now

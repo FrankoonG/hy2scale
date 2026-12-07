@@ -50,6 +50,8 @@ type Route struct {
 	Mode  string
 	// Quality: a quality route's own settings (nil = automatic)
 	Quality *policy.Quality
+	// Owner: whose flow it is and how the exit group was decided (live view)
+	Owner *Owner
 }
 
 // Engine dials flows to their exits and serves the exit side.
@@ -77,7 +79,7 @@ func (e *Engine) Start(ctx context.Context) { e.ctx = ctx }
 // Dial opens a flow to addr ("host:port") on network "tcp" or "udp" through
 // the route. Restrictions carried by ctx apply at the exit.
 func (e *Engine) Dial(ctx context.Context, r Route, network, addr string) (net.Conn, error) {
-	ctx = WithQuality(ctx, r.Quality)
+	ctx = withRoute(ctx, r)
 	if network == "udp" {
 		return e.dialExitUDPPaths(ctx, r.Exit, r.Paths, r.Mode, addr)
 	}

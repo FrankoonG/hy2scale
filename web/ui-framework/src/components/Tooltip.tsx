@@ -22,9 +22,10 @@ export function Tooltip({ content, children }: TooltipProps) {
   const wrapRef = useRef<HTMLSpanElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
 
-  // Recompute position after the tooltip renders (so we know its size)
-  useLayoutEffect(() => {
-    if (!show || !wrapRef.current || !tipRef.current) return;
+  // Position from the trigger and the tooltip's size: below-right of the
+  // trigger, flipped / clamped to stay inside the viewport.
+  const place = useCallback(() => {
+    if (!wrapRef.current || !tipRef.current) return;
     const triggerRect = wrapRef.current.getBoundingClientRect();
     // Use offsetWidth/Height — unaffected by CSS transforms (scale animation)
     const tipW = tipRef.current.offsetWidth;
@@ -55,8 +56,19 @@ export function Tooltip({ content, children }: TooltipProps) {
     if (x < GAP) { x = GAP; originX = '0%'; }
     if (y < GAP) { y = GAP; originY = '0%'; }
 
-    setPos({ x, y, originX, originY });
-  }, [show]);
+    setPos((p) => (p && p.x === x && p.y === y && p.originX === originX && p.originY === originY ? p : { x, y, originX, originY }));
+  }, []);
+
+  // Recompute after the tooltip renders (so we know its size), and again
+  // whenever its content changes size (live content that updates while shown)
+  useLayoutEffect(() => {
+    if (!show || !tipRef.current) return;
+    place();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => place());
+    ro.observe(tipRef.current);
+    return () => ro.disconnect();
+  }, [show, place]);
 
   const handleEnter = useCallback(() => {
     // Set initial position near trigger for first render measurement

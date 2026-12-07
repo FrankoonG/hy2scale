@@ -1,27 +1,11 @@
 package exit
 
 import (
-	"context"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/msess"
 	"github.com/FrankoonG/hy2scale/core/policy"
 )
-
-type qualityKey struct{}
-
-// WithQuality carries a quality route's own settings to its session dials.
-func WithQuality(ctx context.Context, q *policy.Quality) context.Context {
-	if q.Empty() {
-		return ctx
-	}
-	return context.WithValue(ctx, qualityKey{}, q)
-}
-
-func qualityOf(ctx context.Context) *policy.Quality {
-	q, _ := ctx.Value(qualityKey{}).(*policy.Quality)
-	return q
-}
 
 // TuningOf maps a route's quality settings to the session's (nil or an
 // unset field = the automatic default).

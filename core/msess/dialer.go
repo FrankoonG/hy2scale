@@ -191,6 +191,11 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 			s.mu.Unlock()
 			pm := &pathMgr{s: s, cfg: cfg, exit: exit, paths: group, backoff: map[string]time.Time{},
 				fails: map[string]int{}, dialing: map[string]int{}, lastSwitch: time.Now(), opened: time.Now(), rateAt: time.Now()}
+			for _, q := range cfg.Paths {
+				if q.Exit == exit {
+					pm.display = append(pm.display, q)
+				}
+			}
 			s.nextSub = 1
 			s.onEvent = pm.onEvent
 			sf := s.attach(conn, br, 1, p.Name)
@@ -285,6 +290,14 @@ type pathMgr struct {
 	rateAt    time.Time
 	loaded    []rttSample // the active path's RTT while busy (loadedRefLocked)
 	loadPath  string
+
+	// live view (live.go)
+	display  []Path // the exit's paths in configuration order
+	switches int
+	events   []LiveEvent
+	liveAt   time.Time
+	liveSnap map[string]uint64
+	liveRate map[string]float64
 }
 
 // onEvent runs under s.mu: only bookkeeping and goroutine spawns here.
@@ -302,6 +315,9 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 		s := pm.s
 		if sf.retiring || s.dead || s.closed || s.finAcked && s.peerFin {
 			return
+		}
+		if !sf.standby.Load() || s.mode == ModeBond {
+			pm.noteLocked(LiveEvent{At: now, Kind: "down", To: sf.path})
 		}
 		pm.fails[sf.path]++
 		d := time.Second << min(pm.fails[sf.path], 5)
@@ -332,6 +348,7 @@ func (pm *pathMgr) evalLocked(now time.Time) {
 	if s.dead || s.closed && s.finAcked {
 		return
 	}
+	pm.liveRateLocked(now)
 	live := pm.livePathsLocked()
 	ranked := pm.cfg.Prober.Rank(pm.paths)
 	usable := func(p Path) bool {
@@ -427,6 +444,11 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 		}
 		if kind == joinStandby {
 			sf.standby.Store(true)
+		}
+		if mode == ModeBond {
+			pm.mu.Lock()
+			pm.noteLocked(LiveEvent{At: time.Now(), Kind: "join", To: p.Name})
+			pm.mu.Unlock()
 		}
 		s.mu.Lock()
 		if s.mode == ModeSelector {

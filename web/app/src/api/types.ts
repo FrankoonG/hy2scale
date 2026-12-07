@@ -608,3 +608,37 @@ export interface PortConflict {
   proto: string;
   desc: string;
 }
+
+// ===== Live quality / aggregate sessions =====
+export interface LivePath {
+  carrier: string;
+  path: string;
+  /** address slot (-1: the path has one carrier) */
+  slot: number;
+  /** unknown good slow bad; '' = not probed */
+  health: string;
+  cur_ms?: number;
+  base_ms?: number;
+  /** bytes/s */
+  rate: number;
+  conns: number;
+  standby: number;
+  backoff: number;
+  /** bytes over the last 24 hours */
+  usage: number;
+}
+
+export interface LiveGroup {
+  set?: string;
+  policy?: string;
+  policy_name?: string;
+  rule?: string;
+  rule_name?: string;
+  mode: 'quality' | 'aggregate';
+  exit: string;
+  conns: number;
+  rate: number;
+  /** bytes over the last 24 hours */
+  usage: number;
+  paths: LivePath[];
+}

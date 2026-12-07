@@ -355,6 +355,13 @@ func (pr *Prober) MarkStalled(name string) {
 	}
 }
 
+// Tracked: the path is being probed.
+func (pr *Prober) Tracked(name string) bool {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	return pr.paths[name] != nil
+}
+
 // Health returns a path's current state (default settings).
 func (pr *Prober) Health(name string) PathHealth { return pr.HealthFor(name, nil) }
 

@@ -45,6 +45,8 @@ type Record struct {
 	Exit        string `json:"exit,omitempty"`     // direct | node | blocked
 	ExitPath    string `json:"exit_path,omitempty"`
 	ExitMode    string `json:"exit_mode,omitempty"`
+	ExitMoves   int    `json:"exit_moves,omitempty"` // quality: carrier changes
+	ExitSplit   string `json:"exit_split,omitempty"` // bytes per path ("x#1 80% · a/x 20%")
 	EgressIface string `json:"egress_iface,omitempty"`
 	EgressSrc   string `json:"egress_src,omitempty"`
 	Up          int64  `json:"up"`               // client → target
@@ -138,6 +140,18 @@ type Flow struct {
 	lastEmit atomic.Int64 // unix ms of the start or the last interim record
 	appSeen  atomic.Int32 // payload chunks looked at for the protocol
 	appDone  atomic.Bool  // protocol told, or given up
+	atEnd    []func(r *Record)
+}
+
+// AtEnd adds fn, run on the record when the flow ends, before it is
+// written (nil-safe): for state only known at the end.
+func (f *Flow) AtEnd(fn func(r *Record)) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.atEnd = append(f.atEnd, fn)
+	f.mu.Unlock()
 }
 
 // Begin starts recording a flow entering by inbound over proto ("tcp" or
@@ -372,6 +386,13 @@ func (f *Flow) End(err error) {
 	}
 	open.Delete(f)
 	openN.Add(-1)
+	f.mu.Lock()
+	hooks := f.atEnd
+	f.atEnd = nil
+	f.mu.Unlock()
+	for _, fn := range hooks {
+		f.Set(fn)
+	}
 	f.mu.Lock()
 	r := f.rec
 	f.mu.Unlock()

@@ -13,6 +13,7 @@ import { useUserActions, isLeaving } from '@/hooks/useUserActions';
 import { ListScope } from '@/hooks/useDeselectOnBlankClick';
 import { isPast } from '@/utils/date';
 import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
+import { LiveExitPopover } from '@/components/LiveExitPopover';
 import UserModal from '@/components/UserModal';
 import UserInfoModal, { type UserInfoTab } from '@/components/UserInfoModal';
 import ShareUserModal from '@/components/ShareUserModal';
@@ -125,8 +126,10 @@ export default function UsersPage() {
               {ps.map((p, i) => (
                 <span key={p.id}>
                   {i > 0 && ', '}
-                  <a className="user-exit-set" data-set={p.id}
-                    onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openSet: p.id } }); }}>{p.name}</a>
+                  <Tooltip content={<LiveExitPopover query={{ user: u.id, set: p.id }} />}>
+                    <a className="user-exit-set" data-set={p.id}
+                      onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openSet: p.id } }); }}>{p.name}</a>
+                  </Tooltip>
                 </span>
               ))}
             </span>
@@ -134,7 +137,7 @@ export default function UsersPage() {
         }
         return (
           <div className="cell-exit">
-            <ExitViaCell exitVia={u.exit_via} exitPaths={u.exit_paths} exitMode={u.exit_mode} />
+            <ExitViaCell exitVia={u.exit_via} exitPaths={u.exit_paths} exitMode={u.exit_mode} live={{ user: u.id }} />
           </div>
         );
       },

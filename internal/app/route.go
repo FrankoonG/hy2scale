@@ -174,10 +174,12 @@ type routed struct {
 	rewrite bool   // a local dial rewrites addr (exit.RewriteLocalAddr)
 	done    bool
 	d       policy.Decision
+	owner   exit.Owner // whose flow (live view)
 }
 
 func (a *App) route(sel exitSel, src flowSrc, network, addr string) *routed {
-	return &routed{a: a, start: sel.start(), c: a.newPolicyConn(src, network, addr), network: network, addr: addr}
+	return &routed{a: a, start: sel.start(), c: a.newPolicyConn(src, network, addr), network: network, addr: addr,
+		owner: exit.Owner{Kind: src.kind, ID: src.user, Set: sel.policy}}
 }
 
 // decide evaluates the flow once and records the decision on its audit
@@ -204,8 +206,16 @@ func denyErr(ctx context.Context, d policy.Decision) error {
 	return e
 }
 
-func exitRouteOf(t policy.Terminal) exit.Route {
-	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality}
+// exitRoute: the exit terminal of the decision as an exit route, with the
+// flow's owner and the rule that gave it.
+func (r *routed) exitRoute() exit.Route {
+	t := r.d.Terminal
+	o := r.owner
+	if n := len(r.d.Chain); n > 0 {
+		h := r.d.Chain[n-1]
+		o.Policy, o.PolicyName, o.Rule, o.RuleName = h.Policy, h.PolicyName, h.Rule, h.RuleName
+	}
+	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality, Owner: &o}
 }
 
 // dial executes the decision.
@@ -221,7 +231,7 @@ func (r *routed) dial(ctx context.Context) (net.Conn, error) {
 		if r.c.DstHost == "" && r.c.Sniffed != "" {
 			target = net.JoinHostPort(r.c.Sniffed, addrPort(r.addr))
 		}
-		return r.a.exit.Dial(ctx, exitRouteOf(d.Terminal), r.network, target)
+		return r.a.exit.Dial(ctx, r.exitRoute(), r.network, target)
 	}
 	addr := r.addr
 	if r.rewrite {
@@ -253,7 +263,7 @@ func (r *routed) routeFunc(ctx context.Context) exit.RouteFunc {
 		case policy.TermDeny:
 			return exit.Route{}, denyErr(ctx, d)
 		case policy.TermExit:
-			return exitRouteOf(d.Terminal), nil
+			return r.exitRoute(), nil
 		}
 		return exit.Route{}, nil
 	}
