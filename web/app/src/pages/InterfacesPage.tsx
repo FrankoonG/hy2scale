@@ -513,6 +513,7 @@ export default function InterfacesPage() {
           list={list}
           egress={egress}
           punchIface={punchIface}
+          peerEgress={peerEgress}
           loaded={!!data || isError}
           emptyText={emptyText}
           selection={selection}
