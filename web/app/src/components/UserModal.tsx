@@ -91,7 +91,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
     setKind(userKind(editing));
     setRows((editing.rows || []).map((r) => ({ id: r.id, password: r.password, policy: editing.row_policy?.[r.id] || '' })));
     setProxyDisabled(new Set(editing.proxy_disabled || []));
-    setExitPath(apiToExitPath(editing.exit_via, editing.exit_paths, editing.exit_mode, editing.exit_quality));
+    setExitPath(apiToExitPath(editing.exit_via, editing.exit_paths, editing.exit_mode, editing.exit_quality, editing.exit_iface));
     setTrafficLimit(sizeToForm(editing.traffic_limit));
     setRateUp(rateToForm(editing.rate_up)); setRateDown(rateToForm(editing.rate_down));
     setExpiryDate(editing.expiry_date || '');

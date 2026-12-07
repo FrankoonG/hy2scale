@@ -13,6 +13,7 @@ import { remoteFetch, sessionFor, useRemoteAccess } from '@/utils/remoteAuth';
 import { buildScaleLink } from '@/utils/nodeLink';
 import { canExportAsHy2Url } from '@/utils/buildHy2Url';
 import { copyToClipboard } from '@/utils/clipboard';
+import { ifaceTreeOptions, type IfaceNode } from '@/components/ifaceOptions';
 
 // Characters that would corrupt nested qualified paths (`/`), look weird in
 // topology display (whitespace), or upset YAML/CLI consumers (control chars).
@@ -761,32 +762,20 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
   );
 }
 
-// Interface / source choices for an address row: auto, each interface, and
-// each of its addresses (only those of family `fam` when it is set). A saved
+// Interface / source choices for an address row: auto, each interface with
+// its addresses (only those of family `fam` when it is set) and its child
+// interfaces (kind "child") under it, as a tree in the list. A saved
 // binding this host does not have stays selectable so editing the row does
 // not silently drop it.
-// Child interfaces (kind "child") are listed right under their parent NIC.
 function bindOptions(ifaces: api.IfaceInfo[], current: string, autoLabel: string, fam: 0 | 4 | 6 = 0) {
-  const opts = [{ value: '', label: autoLabel }];
-  const tops = ifaces.filter((f) => f.kind !== 'child');
-  const kids = ifaces.filter((f) => f.kind === 'child');
-  const ordered: { f: api.IfaceInfo; child: boolean }[] = [];
-  for (const f of tops) {
-    ordered.push({ f, child: false });
-    for (const c of kids) if (c.parent === f.name) ordered.push({ f: c, child: true });
-  }
-  for (const c of kids) if (!tops.some((p) => p.name === c.parent)) ordered.push({ f: c, child: true });
-  for (const { f, child } of ordered) {
-    if (!f.up || f.loopback) continue;
-    const label = child ? `\u00a0\u00a0\u2514 ${f.name}` : f.name;
-    opts.push({ value: f.name, label });
-    for (const a of f.addrs) {
-      if (fam && hostFamily(a) !== fam) continue;
-      opts.push({ value: `${f.name}/${a}`, label: `${label} · ${a}` });
-    }
-  }
-  if (current && !opts.some(o => o.value === current)) opts.push({ value: current, label: current.replace('/', ' · ') });
-  return opts;
+  const up = ifaces.filter((f) => f.up && !f.loopback);
+  const node = (f: api.IfaceInfo): IfaceNode => ({
+    name: f.name,
+    addrs: f.addrs.filter((a) => !fam || hostFamily(a) === fam),
+    children: f.kind === 'child' ? [] : up.filter((c) => c.kind === 'child' && c.parent === f.name).map(node),
+  });
+  const roots = up.filter((f) => f.kind !== 'child' || !up.some((p) => p.kind !== 'child' && p.name === f.parent));
+  return ifaceTreeOptions(roots.map(node), autoLabel, current);
 }
 
 // bindFits: a binding ("", "eth0", "eth0/<src>") usable in family `fam`.

@@ -18,6 +18,7 @@ export type { InputProps } from './components/Input';
 export { PasswordInput } from './components/PasswordInput';
 export type { PasswordInputProps } from './components/PasswordInput';
 export { Select } from './components/Select';
+export type { OptionTree } from './components/OptionTree';
 export type { SelectProps, SelectOption } from './components/Select';
 export { Textarea } from './components/Textarea';
 export type { TextareaProps } from './components/Textarea';

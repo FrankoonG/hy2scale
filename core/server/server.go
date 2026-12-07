@@ -148,13 +148,17 @@ func (o *outbound) TCP(reqAddr string) (net.Conn, error) {
 	}
 	// the flow's source, for the policy of a target dialled here
 	pctx := policy.WithSource(o.ctx, policy.Source{Kind: policy.KindRelay, Node: authID, Addr: peerAddr})
-	// A target that arrived with restrictions, tagged by the node that
-	// admitted the flow.
-	if base, r := proto.ParseRestrict(addr); r != 0 && !relay.IsRelayStream(addr) {
-		if exit.IsBondStream(base) {
-			return o.bond(addr, peerAddr, ""), nil
+	// A target that arrived with restrictions (tagged by the node that
+	// admitted the flow) or with the sender's choice of exit interface.
+	if !relay.IsRelayStream(addr) {
+		base, r := proto.ParseRestrict(addr)
+		base, sel := proto.ParseEgress(base)
+		if r != 0 || sel != "" {
+			if exit.IsBondStream(base) {
+				return o.bond(addr, peerAddr, ""), nil
+			}
+			return o.relayLocal(proto.ContextEgress(exit.WithRestrict(pctx, r), sel), base, bridged, peerAddr)
 		}
-		return o.relayLocal(exit.WithRestrict(pctx, r), base, bridged, peerAddr)
 	}
 	if relay.IsRelayStream(addr) {
 		c1, c2 := net.Pipe()
@@ -274,9 +278,10 @@ func (o *outbound) UDP(reqAddr string) (hyserver.UDPConn, error) {
 		return &UDPAdapter{Conn: audit.Track(af, c, false), Addr: target}, nil
 	}
 	base, r := proto.ParseRestrict(reqAddr)
+	base, sel := proto.ParseEgress(base) // the sender's choice of exit interface
 	af := o.n.BeginRelay(src, "udp", base)
 	pctx := policy.WithSource(o.ctx, policy.Source{Kind: policy.KindRelay, Node: authID, Addr: peerAddr})
-	conn, err := o.ex.DialLocalUDP(audit.NewContext(exit.WithRestrict(pctx, r), af), exit.RewriteLocalAddr(base))
+	conn, err := o.ex.DialLocalUDP(proto.ContextEgress(audit.NewContext(exit.WithRestrict(pctx, r), af), sel), exit.RewriteLocalAddr(base))
 	if err != nil {
 		af.End(err)
 		return nil, err

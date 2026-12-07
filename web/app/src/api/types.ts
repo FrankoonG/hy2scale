@@ -180,6 +180,8 @@ export interface UserConfig {
   exit_paths?: string[];
   exit_mode?: '' | 'quality' | 'aggregate';
   exit_quality?: QualityTuning;
+  /** the exit node's interface ('eth0', 'eth0/<addr>'; '' = its own choice) */
+  exit_iface?: string;
   traffic_limit: number;
   traffic_used: number;
   /** Rate limits in bytes per second (from / to the user); 0 = unlimited. */
@@ -273,6 +275,8 @@ export interface ProxyConfig {
   exit_paths?: string[];
   exit_mode?: '' | 'quality' | 'aggregate';
   exit_quality?: QualityTuning;
+  /** the exit node's interface ('eth0', 'eth0/<addr>'; '' = its own choice) */
+  exit_iface?: string;
   /** Policy set id; non-empty = the policy set is chosen instead of the exit group. */
   exit_policy?: string;
 }
@@ -336,6 +340,7 @@ export interface IKEv2Config {
   default_exit: string;
   default_exit_mode?: string;
   default_exit_quality?: QualityTuning;
+  default_exit_iface?: string;
   default_exit_policy?: string;
   default_exit_paths?: string[];
   dns: string;
@@ -401,6 +406,8 @@ export interface WireGuardPeer {
   exit_paths?: string[];
   exit_mode?: string;
   exit_quality?: QualityTuning;
+  /** the exit node's interface ('eth0', 'eth0/<addr>'; '' = its own choice) */
+  exit_iface?: string;
   /** Policy set id; non-empty = the policy set is chosen instead of the exit group. */
   exit_policy?: string;
 }
@@ -559,6 +566,8 @@ export interface InterfacesResponse {
   punch?: string;
   /** This node accepts punched connections. */
   punch_enabled?: boolean;
+  /** Interfaces offered to other nodes as their exit interface. */
+  peer_egress?: string[];
 }
 // Body of POST /interfaces and PUT /interfaces/{name}.
 export interface ChildIfaceBody {

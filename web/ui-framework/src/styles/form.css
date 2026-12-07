@@ -163,3 +163,14 @@
 .hy-check-item input{accent-color:var(--primary);margin:0;flex:none}
 .hy-dropdown-item.hy-check-reset{color:var(--primary);font-weight:500}
 .hy-check-select.partial .hy-select{border-color:var(--primary)}
+/* Option trees (OptionTree): connector lines in a dropdown list, the
+   option's text left plain */
+.hy-dropdown-item{--opt-pad:8px}
+.hy-multi-item{--opt-pad:7px}
+.hy-opt-tree{display:flex;align-self:stretch;flex:none;margin:calc(-1 * var(--opt-pad)) 0}
+.hy-opt-guide,.hy-opt-branch{position:relative;width:16px;flex:none}
+.hy-opt-guide.on::before,.hy-opt-branch::before{content:'';position:absolute;left:7px;top:0;bottom:0;border-left:1.5px solid var(--border)}
+.hy-opt-branch::after{content:'';position:absolute;left:7px;top:50%;width:8px;border-top:1.5px solid var(--border)}
+.hy-opt-branch.last::before{bottom:50%}
+.hy-opt-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hy-opt-detail{margin-left:auto;padding-left:12px;color:var(--text-muted);font-size:12px;white-space:nowrap}

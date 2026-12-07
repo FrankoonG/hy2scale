@@ -1,6 +1,10 @@
 package policy
 
-import "fmt"
+import (
+	"fmt"
+	"net/netip"
+	"strings"
+)
 
 // Quality: a quality exit's own settings. Every field is optional; an
 // absent one keeps the automatic behaviour.
@@ -95,4 +99,39 @@ func (q *Quality) ForMode(mode string) *Quality {
 		return nil
 	}
 	return q
+}
+
+// CheckExitIface: an exit interface ("eth0" or "eth0/<address>") needs
+// every path to end at the same node (sel "" = none: always fine).
+func CheckExitIface(paths []string, sel string) error {
+	if sel == "" {
+		return nil
+	}
+	name, src, _ := strings.Cut(sel, "/")
+	if name == "" || strings.ContainsAny(name, " #/") {
+		return fmt.Errorf("invalid interface %q", sel)
+	}
+	if src != "" {
+		if _, err := netip.ParseAddr(src); err != nil {
+			return fmt.Errorf("invalid source address %q", src)
+		}
+	}
+	end := ""
+	n := 0
+	for _, p := range paths {
+		p = strings.Trim(strings.TrimSpace(p), "/")
+		if p == "" {
+			continue
+		}
+		n++
+		last := p[strings.LastIndex(p, "/")+1:]
+		if end != "" && last != end {
+			return fmt.Errorf("an exit interface needs every path to end at the same node")
+		}
+		end = last
+	}
+	if n == 0 {
+		return fmt.Errorf("an exit interface needs an exit path")
+	}
+	return nil
 }

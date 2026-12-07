@@ -78,7 +78,18 @@ func (e *Engine) initMsess() {
 // is its exit); the flow is recorded as the relay flow of the peer whose
 // subflow opened it.
 func (e *Engine) dialSessionTarget(ctx context.Context, r proto.Restrict, network, addr string) (net.Conn, error) {
+	addr, sel := proto.ParseEgress(addr) // the sender's choice of exit interface
 	af := e.node.BeginRelayCtx(ctx, network, addr)
+	ctx = proto.ContextEgress(ctx, sel)
+	if sel != "" {
+		// the chosen interface is the exit: no rewrite to this node's loopback
+		c, err := e.dialLocal(audit.NewContext(WithRestrict(ctx, r), af), network, addr)
+		if err != nil {
+			af.End(err)
+			return nil, err
+		}
+		return audit.Track(af, c, false), nil
+	}
 	c, err := e.dialLocal(audit.NewContext(WithRestrict(ctx, r), af), network, RewriteLocalAddr(addr))
 	if err != nil {
 		af.End(err)
@@ -148,6 +159,22 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	paths := e.msessPaths(exitVia, exitPaths, RestrictOf(ctx))
 	if len(paths) == 0 {
 		return nil, false, nil
+	}
+	if egressOf(ctx) != "" {
+		spec := exitVia
+		for _, s := range exitPaths {
+			if s != "" {
+				spec = s
+				break
+			}
+		}
+		parts, err := e.exitChain(spec)
+		if err == nil {
+			addr, err = e.egressTarget(ctx, parts, addr)
+		}
+		if err != nil {
+			return nil, true, err
+		}
 	}
 	cfg := msess.DialConfig{Mode: mode, Target: addr, Paths: paths, Prober: e.ms.prober,
 		Grace: e.PathLossGrace(), Logf: log.Printf}
@@ -400,6 +427,10 @@ func (e *Engine) dialMsessDirect(ctx context.Context, parts []string, addr strin
 		return nil, false, nil
 	}
 	exit := parts[len(parts)-1]
+	addr, err := e.egressTarget(ctx, parts, addr)
+	if err != nil {
+		return nil, true, err
+	}
 	c, err := msess.Dial(ctx, msess.DialConfig{Mode: msess.ModeSelector, Target: addr,
 		Paths: e.msessCarriers(parts, RestrictOf(ctx)), Prober: e.ms.prober, Grace: e.PathLossGrace(),
 		NoProbeWait: true, Logf: log.Printf})

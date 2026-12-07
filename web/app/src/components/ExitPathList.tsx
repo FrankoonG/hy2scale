@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Autocomplete, FormGroup, SortableList } from '@hy2scale/ui';
+import { Autocomplete, FormGroup, Select, SortableList } from '@hy2scale/ui';
 import { useExitPaths } from '@/hooks/useExitPaths';
 import { useNodeStore } from '@/store/node';
 import type { TopologyNode } from '@/api';
 import { findPaths } from '@/components/topo/graphModel';
 import type { QualityTuning } from '@/api/types';
 import { QualityTuningFields } from '@/components/QualityTuningFields';
+import { ifaceTreeOptions, type IfaceNode } from '@/components/ifaceOptions';
 
 export interface ExitPathValue {
   paths: string[];
   mode: '' | 'quality' | 'aggregate';
   /** quality mode's own settings (absent = automatic) */
   quality?: QualityTuning;
+  /** the exit node's interface ("eth0", "eth0/<addr>"; absent = its own choice) */
+  iface?: string;
 }
 
 interface ExitPathListProps {
@@ -23,7 +26,7 @@ interface ExitPathListProps {
   placeholder?: string;
   /** Paths offered first (e.g. recently tested ones). */
   recent?: string[];
-  /** Offer quality mode's own settings (default true). */
+  /** Offer quality mode's own settings and the exit interface (default true). */
   tuning?: boolean;
 }
 
@@ -54,6 +57,29 @@ export function pathHasMultiConn(topology: TopologyNode[], path: string, selfId?
     level = node.children || [];
   }
   return false;
+}
+
+/** The node a path ends at, from the topology (as pathHasMultiConn walks it). */
+function pathEnd(topology: TopologyNode[], path: string, selfId?: string): TopologyNode | undefined {
+  const self = topology.find((n) => n.is_self);
+  let segs = path.split('/').filter(Boolean);
+  if (segs.length > 1 && (segs[0] === selfId || (self && segs[0] === self.name))) segs = segs.slice(1);
+  let level: TopologyNode[] = [...(self?.children || []), ...topology.filter((n) => !n.is_self)];
+  let node: TopologyNode | undefined;
+  for (const s of segs) {
+    node = level.find((n) => n.name === s);
+    if (!node) return undefined;
+    level = node.children || [];
+  }
+  return node;
+}
+
+interface ExitIface { name: string; parent?: string; up: boolean; addrs?: string[] }
+
+/** Every filled path ends at the same node: its name ('' = not so). */
+export function commonExit(paths: string[]): string {
+  const ends = new Set(paths.filter(Boolean).map((p) => p.split('/').filter(Boolean).pop() || ''));
+  return ends.size === 1 ? [...ends][0] : '';
 }
 
 export function ExitPathList({ value, onChange, label, placeholder, recent, tuning = true }: ExitPathListProps) {
@@ -127,9 +153,9 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
     const sig = JSON.stringify({ paths, mode: m });
     if (sig !== lastEmittedRef.current) {
       lastEmittedRef.current = sig;
-      onChange({ paths, mode: m, quality: value.quality });
+      onChange({ paths, mode: m, quality: value.quality, iface: commonExit(paths) ? value.iface : undefined });
     }
-  }, [items, mode, onChange, value.quality]);
+  }, [items, mode, onChange, value.quality, value.iface]);
 
   const updateItem = useCallback((id: number, val: string) => {
     setItems((prev) => prev.map((it) => it.id === id ? { ...it, value: val } : it));
@@ -161,10 +187,26 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
   }, []);
 
   const setMode = useCallback((m: '' | 'quality' | 'aggregate') => {
-    onChange({ paths: items.map((it) => it.value), mode: m, quality: value.quality });
-  }, [items, onChange, value.quality]);
+    onChange({ paths: items.map((it) => it.value), mode: m, quality: value.quality, iface: value.iface });
+  }, [items, onChange, value.quality, value.iface]);
 
   const filledItems = items.filter((it) => it.value);
+  // every path ends at one node: the interface of that node it leaves
+  // through (what that node offers; an older node offers no choice)
+  const exitName = commonExit(items.map((it) => it.value));
+  const exitNode = exitName ? pathEnd(topology, filledItems[0].value, selfId) : undefined;
+  const exitIfaces = (exitNode?.attrs as Record<string, unknown> | undefined)?.exit_ifaces as ExitIface[] | undefined;
+  const ifaceOpts = useMemo(() => {
+    const list = exitIfaces || [];
+    const node = (f: ExitIface): IfaceNode => ({
+      name: f.name, addrs: f.addrs || [],
+      children: list.filter((c) => c.parent === f.name).map(node),
+    });
+    const roots = list.filter((f) => !f.parent || !list.some((p) => p.name === f.parent));
+    const opts = ifaceTreeOptions(roots.map(node), t('exit.ifaceAuto'), value.iface || '');
+    const down = new Set(list.filter((f) => !f.up).map((f) => f.name));
+    return opts.map((o) => (down.has(o.value) ? { ...o, detail: t('exit.ifaceDown') } : o));
+  }, [exitIfaces, value.iface, t]);
   const hasMultiple = filledItems.length > 1;
   // one path whose route has several connections somewhere still offers
   // quality / aggregate
@@ -237,9 +279,19 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
           />
         )}
       />
+      {tuning && exitName && exitName !== selfId && exitName !== selfName && (
+        <div className="exit-iface" data-testid="exit-iface">
+          <span className="exit-iface-label">{t('exit.iface')}</span>
+          <Select value={value.iface || ''} disabled={!exitIfaces?.length && !value.iface}
+            options={ifaceOpts}
+            onChange={(e) => onChange({ paths: items.map((it) => it.value), mode, quality: value.quality, iface: e.target.value || undefined })} />
+          {!exitIfaces && <span className="exit-iface-note">{t('exit.ifaceOld')}</span>}
+          {exitIfaces && !exitIfaces.length && <span className="exit-iface-note">{t('exit.ifaceNone')}</span>}
+        </div>
+      )}
       {tuning && mode === 'quality' && (
         <QualityTuningFields value={value.quality}
-          onChange={(q) => onChange({ paths: items.map((it) => it.value), mode, quality: q })} />
+          onChange={(q) => onChange({ paths: items.map((it) => it.value), mode, quality: q, iface: value.iface })} />
       )}
     </FormGroup>
   );
@@ -253,11 +305,12 @@ export function exitPathToApi(val: ExitPathValue) {
     exit_paths: filtered.length > 1 ? filtered : undefined,
     exit_mode: val.mode || undefined,
     exit_quality: val.mode === 'quality' ? val.quality : undefined,
+    exit_iface: commonExit(val.paths) ? val.iface || '' : '',
   };
 }
 
 /** Parse API response into ExitPathValue */
-export function apiToExitPath(exitVia?: string, exitPaths?: string[], exitMode?: string, quality?: QualityTuning): ExitPathValue {
+export function apiToExitPath(exitVia?: string, exitPaths?: string[], exitMode?: string, quality?: QualityTuning, iface?: string): ExitPathValue {
   const paths = exitPaths && exitPaths.length > 0 ? exitPaths : (exitVia ? [exitVia] : ['']);
-  return { paths, mode: (exitMode as ExitPathValue['mode']) || '', quality };
+  return { paths, mode: (exitMode as ExitPathValue['mode']) || '', quality, iface: iface || undefined };
 }

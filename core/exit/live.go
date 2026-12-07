@@ -28,14 +28,21 @@ type routeKey struct{}
 type routeMeta struct {
 	quality *policy.Quality
 	owner   *Owner
+	iface   string // the exit interface ("" = the exit's own choice)
 }
 
 // withRoute carries a route's own settings and owner to its session dials.
 func withRoute(ctx context.Context, r Route) context.Context {
-	if r.Quality.Empty() && r.Owner == nil {
+	if r.Quality.Empty() && r.Owner == nil && r.Iface == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, routeKey{}, routeMeta{quality: r.Quality, owner: r.Owner})
+	return context.WithValue(ctx, routeKey{}, routeMeta{quality: r.Quality, owner: r.Owner, iface: r.Iface})
+}
+
+// egressOf: the exit interface the flow's route names ("" = none).
+func egressOf(ctx context.Context) string {
+	m, _ := ctx.Value(routeKey{}).(routeMeta)
+	return m.iface
 }
 
 func qualityOf(ctx context.Context) *policy.Quality {

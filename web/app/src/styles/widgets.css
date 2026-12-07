@@ -29,6 +29,10 @@
 .exit-mode-opt:has(input:disabled):has(input:checked){opacity:1}
 .exit-mode-fill{margin-left:auto;padding:4px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--primary);font:inherit;font-size:12px;cursor:pointer;transition:all .15s}
 .exit-mode-fill:hover{border-color:var(--primary);background:var(--primary-light)}
+.exit-iface{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.exit-iface-label{font-size:13px;color:var(--text-secondary);white-space:nowrap}
+.exit-iface .hy-select-wrap{flex:1;min-width:180px}
+.exit-iface-note{flex-basis:100%;font-size:12px;color:var(--text-muted)}
 
 /* Login language picker: icon, current value, caret */
 .hy-pref-btn{border:none;background:none;cursor:pointer;display:flex;align-items:center;gap:4px;color:var(--text-secondary);font-size:13px;font-weight:500;font-family:var(--font);padding:4px 0}

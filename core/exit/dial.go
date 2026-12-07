@@ -7,6 +7,7 @@ import (
 	"log"
 	mrand "math/rand/v2"
 	"net"
+	"slices"
 	"os"
 	"strings"
 	"sync"
@@ -338,8 +339,11 @@ func (e *Engine) dialExitChain(ctx context.Context, parts []string, addr string)
 	if conn, ok, err := e.dialMsessDirect(ctx, parts, addr); ok {
 		return conn, err
 	}
+	addr, err := e.egressTarget(ctx, parts, addr)
+	if err != nil {
+		return nil, err
+	}
 	var conn net.Conn
-	var err error
 	addr = e.tagTarget(ctx, parts, addr)
 	if len(parts) == 1 {
 		conn, err = e.node.DialTCP(ctx, parts[0], addr)
@@ -378,6 +382,10 @@ func (e *Engine) dialExitUDP(ctx context.Context, exitVia, addr string) (net.Con
 	// "peer X control not ready" during the convergence window
 	// (typically <5s in production, longer after a fresh compose
 	// recreate). 30s/2s retry.
+	addr, err := e.egressTarget(ctx, parts, addr)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	var lastErr error
 	for {
@@ -535,6 +543,31 @@ func (e *Engine) chainTags(parts []string) bool {
 		}
 	}
 	return true
+}
+
+// egressTarget tags addr with the exit interface the flow's route names,
+// for an exit that offers it; an exit that cannot take it (too old, the
+// interface not offered there) fails the flow — it never leaves through
+// another interface instead.
+func (e *Engine) egressTarget(ctx context.Context, parts []string, addr string) (string, error) {
+	sel := egressOf(ctx)
+	if sel == "" || len(parts) == 0 {
+		return addr, nil
+	}
+	exit := parts[len(parts)-1]
+	info, ok := e.nodeInfoAt(parts)
+	if !ok {
+		return "", fmt.Errorf("exit interface %s: %s is not reachable", sel, exit)
+	}
+	offered, ok := proto.ExitIfacesOf(info.Attrs)
+	if !ok {
+		return "", fmt.Errorf("exit interface %s: %s does not support choosing its interface (needs an update)", sel, exit)
+	}
+	name, _ := proto.SplitEgress(sel)
+	if !slices.ContainsFunc(offered, func(f proto.ExitIface) bool { return f.Name == name }) {
+		return "", fmt.Errorf("exit interface %s: not offered by %s", sel, exit)
+	}
+	return proto.WithEgress(addr, sel), nil
 }
 
 // tagTarget adds the restrictions carried by ctx to a target dialled

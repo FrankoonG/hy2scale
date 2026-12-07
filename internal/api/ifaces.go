@@ -40,6 +40,21 @@ func (s *Server) registerInterfaceRoutes(authed *http.ServeMux) {
 		}
 		writeJSON(w, c)
 	})
+	// offer an interface to other nodes as their exit interface, or stop
+	authed.HandleFunc("PUT /api/interfaces/{name}/peer-egress", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := s.app.SetPeerEgress(r.PathValue("name"), body.Enabled); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	})
 	authed.HandleFunc("GET /api/interfaces/{name}/references", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, s.app.InterfaceRefs(r.PathValue("name")))
 	})

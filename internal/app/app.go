@@ -146,6 +146,9 @@ type Config struct {
 	Interfaces []InterfaceConfig     `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
 	Egress     *EgressConfig         `yaml:"egress,omitempty" json:"egress,omitempty"`
 	PublicIP   *PublicIPConfig       `yaml:"public_ip,omitempty" json:"public_ip,omitempty"`
+	// PeerEgress: the interfaces other nodes may choose to leave through
+	// when this node is their exit (exit_ifaces.go); none by default.
+	PeerEgress []string `yaml:"peer_egress,omitempty" json:"peer_egress,omitempty"`
 	// PublicHost: the host links of this node carry ("" = the detected
 	// public address); Subscription: the node's subscription; MDNS: the
 	// LAN name (subscription.go, mdns.go).
@@ -470,6 +473,7 @@ func (a *App) Run(ctx context.Context) error {
 	go a.ifaces.pub.Run(ctx, a.node)
 	a.ApplyIIDAttr()
 	go a.node.RunAttrs(ctx)
+	go a.runExitIfacesAttr(ctx)
 	a.ApplyMDNS()
 	go func() { <-ctx.Done(); stopMDNS() }()
 	go a.tree.Run(ctx)

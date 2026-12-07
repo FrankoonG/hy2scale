@@ -5,10 +5,18 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useDropdownPosition } from '../hooks/useDropdownPosition';
 import { useDismiss } from '../hooks/useDismiss';
 import { IconChevronDown } from '../icons';
+import { OptionTreeLines, type OptionTree } from './OptionTree';
 
 export interface SelectOption {
   value: string;
+  /** the text in the list */
   label: string;
+  /** the text shown once chosen (default: label) */
+  selectedLabel?: string;
+  /** muted secondary text in the list */
+  detail?: string;
+  /** place in a tree: connector lines in the list */
+  tree?: OptionTree;
   disabled?: boolean;
 }
 
@@ -35,7 +43,7 @@ export function Select({ options, value, onChange, placeholder, disabled, classN
   useDismiss([ref, dropRef], () => setOpen(false), { enabled: open });
 
   const selected = options.find((o) => o.value === value);
-  const label = selected?.label || placeholder || '';
+  const label = selected?.selectedLabel || selected?.label || placeholder || '';
 
   const handleSelect = useCallback((val: string) => {
     setOpen(false);
@@ -79,11 +87,13 @@ export function Select({ options, value, onChange, placeholder, disabled, classN
                 <button
                   key={opt.value}
                   type="button"
-                  className={clsx('hy-dropdown-item', opt.value === value && 'active')}
+                  className={clsx('hy-dropdown-item', opt.tree && 'hy-opt-treed', opt.value === value && 'active')}
                   disabled={opt.disabled}
                   onClick={() => handleSelect(opt.value)}
                 >
-                  {opt.label}
+                  <OptionTreeLines tree={opt.tree} />
+                  <span className="hy-opt-label">{opt.label}</span>
+                  {opt.detail && <span className="hy-opt-detail">{opt.detail}</span>}
                 </button>
               ))}
             </motion.div>

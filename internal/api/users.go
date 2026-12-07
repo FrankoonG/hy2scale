@@ -149,6 +149,9 @@ func (s *Server) addUserAPI(w http.ResponseWriter, r *http.Request) {
 	} else {
 		u.ExitMode = sanitized
 	}
+	if !exitIface(w, u.ExitVia, u.ExitPaths, u.ExitIface) {
+		return
+	}
 	if !exitQuality(w, &u.ExitQuality, u.ExitMode) {
 		return
 	}
@@ -231,6 +234,9 @@ func (s *Server) updateUserAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	} else {
 		u.ExitMode = sanitized
+	}
+	if !exitIface(w, u.ExitVia, u.ExitPaths, u.ExitIface) {
+		return
 	}
 	if !exitQuality(w, &u.ExitQuality, u.ExitMode) {
 		return
@@ -452,4 +458,17 @@ func exitQuality(w http.ResponseWriter, q **policy.Quality, mode string) bool {
 func (s *Server) getMsessLive(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	writeJSON(w, map[string]any{"groups": s.app.MsessLive(q.Get("user"), q.Get("set"), q.Get("wg"))})
+}
+
+// exitIface validates the exit interface of an exit group (400 on a bad
+// one): every path must end at the same node.
+func exitIface(w http.ResponseWriter, via string, paths []string, sel string) bool {
+	if len(paths) == 0 && via != "" {
+		paths = []string{via}
+	}
+	if err := policy.CheckExitIface(paths, sel); err != nil {
+		http.Error(w, "exit_iface: "+err.Error(), 400)
+		return false
+	}
+	return true
 }

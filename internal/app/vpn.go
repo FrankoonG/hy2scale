@@ -48,6 +48,8 @@ type IKEv2Config struct {
 	DefaultExitPolicy string   `yaml:"default_exit_policy,omitempty" json:"default_exit_policy"`         // a policy set id (overrides default_exit*)
 	// DefaultExitQuality: quality mode's own settings (nil = automatic)
 	DefaultExitQuality *policy.Quality `yaml:"default_exit_quality,omitempty" json:"default_exit_quality,omitempty"`
+	// DefaultExitIface: the exit node's interface ("" = its own choice)
+	DefaultExitIface string `yaml:"default_exit_iface,omitempty" json:"default_exit_iface,omitempty"`
 	DNS                string          `yaml:"dns" json:"dns"`               // unused: the node DNS setting is pushed
 	ProxyPort          int             `yaml:"proxy_port" json:"proxy_port"` // unused since 1.4.0
 	MTU                int             `yaml:"mtu" json:"mtu"`               // tunnel MTU, default 1400
@@ -329,7 +331,7 @@ func (a *App) userRoute(id, proto string) vpnRoute {
 	if u := a.vpnUser(name, proto); u != nil {
 		s := userSelRow(u, row)
 		r.userID, r.policy = u.ID, s.policy
-		r.exitVia, r.exitPaths, r.exitMode, r.quality = s.via, s.paths, s.mode, s.quality
+		r.exitVia, r.exitPaths, r.exitMode, r.quality, r.iface = s.via, s.paths, s.mode, s.quality, s.iface
 	}
 	return r
 }
@@ -509,7 +511,7 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 		}
 		c := a.store.Get().IKEv2
 		if c != nil && c.Mode == "psk" && !c.PSKUserMode {
-			return vpnRoute{user: "__psk__", policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode, quality: c.DefaultExitQuality}, true
+			return vpnRoute{user: "__psk__", policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode, quality: c.DefaultExitQuality, iface: c.DefaultExitIface}, true
 		}
 		return a.userRoute(id, "ikev2"), true
 	}

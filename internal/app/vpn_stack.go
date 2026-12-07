@@ -43,10 +43,11 @@ type vpnRoute struct {
 	exitPaths []string
 	exitMode  string
 	quality   *policy.Quality
+	iface     string
 }
 
 func (r vpnRoute) sel() exitSel {
-	return selOf(r.policy, r.exitVia, r.exitPaths, r.exitMode, r.quality)
+	return selOf(r.policy, r.exitVia, r.exitPaths, r.exitMode, r.quality, r.iface)
 }
 
 func (r vpnRoute) src(kind, addr string) flowSrc {

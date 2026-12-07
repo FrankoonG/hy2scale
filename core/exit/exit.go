@@ -52,6 +52,9 @@ type Route struct {
 	Quality *policy.Quality
 	// Owner: whose flow it is and how the exit group was decided (live view)
 	Owner *Owner
+	// Iface: the exit node's interface (and source address, "eth0/1.2.3.4")
+	// the flow leaves through; "" = the exit's own choice
+	Iface string
 }
 
 // Engine dials flows to their exits and serves the exit side.

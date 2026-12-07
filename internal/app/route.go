@@ -11,6 +11,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/audit"
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/policy"
+	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
@@ -36,10 +37,11 @@ type exitSel struct {
 	paths   []string
 	mode    string
 	quality *policy.Quality // quality mode's own settings (nil = automatic)
+	iface   string          // the exit node's interface ("" = its own choice)
 }
 
-func selOf(pol, via string, paths []string, mode string, q *policy.Quality) exitSel {
-	return exitSel{policy: pol, via: via, paths: paths, mode: mode, quality: q}
+func selOf(pol, via string, paths []string, mode string, q *policy.Quality, iface string) exitSel {
+	return exitSel{policy: pol, via: via, paths: paths, mode: mode, quality: q, iface: iface}
 }
 
 // set reports whether the selection is not "nothing".
@@ -54,7 +56,7 @@ func (s exitSel) start() policy.Start {
 		paths = []string{s.via}
 	}
 	if len(paths) > 0 {
-		return policy.ViaExit(paths, s.mode, s.quality)
+		return policy.ViaExit(paths, s.mode, s.quality, s.iface)
 	}
 	return policy.Direct
 }
@@ -74,18 +76,18 @@ func userSelRow(u *UserConfig, row string) exitSel {
 				row = cs[0].Row
 			}
 		}
-		return selOf(u.RowPolicy[row], "", nil, "", nil)
+		return selOf(u.RowPolicy[row], "", nil, "", nil, "")
 	case KindAccess:
 		return exitSel{}
 	}
-	return selOf("", u.ExitVia, u.ExitPaths, u.ExitMode, u.ExitQuality)
+	return selOf("", u.ExitVia, u.ExitPaths, u.ExitMode, u.ExitQuality, u.ExitIface)
 }
 
 func proxySel(pc *ProxyConfig) exitSel {
 	if pc == nil {
 		return exitSel{}
 	}
-	return selOf(pc.ExitPolicy, pc.ExitVia, pc.ExitPaths, pc.ExitMode, pc.ExitQuality)
+	return selOf(pc.ExitPolicy, pc.ExitVia, pc.ExitPaths, pc.ExitMode, pc.ExitQuality, pc.ExitIface)
 }
 
 // flowSrc is the source side of a flow's policy fields.
@@ -215,7 +217,7 @@ func (r *routed) exitRoute() exit.Route {
 		h := r.d.Chain[n-1]
 		o.Policy, o.PolicyName, o.Rule, o.RuleName = h.Policy, h.PolicyName, h.Rule, h.RuleName
 	}
-	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality, Owner: &o}
+	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality, Owner: &o, Iface: t.ExitIface}
 }
 
 // dial executes the decision.
@@ -314,6 +316,9 @@ func (a *App) dialSniffedTCP(ctx context.Context, r *routed, dst string, peeked 
 // or the relay layer carries here: a decided flow's own dial, else a relay
 // transit flow, which enters the direct entry.
 func (a *App) dialRelayLocal(ctx context.Context, network, addr string) (net.Conn, error) {
+	if sel := proto.EgressFrom(ctx); sel != "" {
+		return a.dialPeerEgress(ctx, network, addr, sel)
+	}
 	if policy.Decided(ctx) {
 		return a.dialDirect(ctx, network, addr)
 	}
@@ -332,6 +337,9 @@ func (a *App) dialRelayLocal(ctx context.Context, network, addr string) (net.Con
 // through the direct entry when one is set, else as before (a marked system
 // dial, outside the egress).
 func (a *App) relayPlainDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if sel := proto.EgressFrom(ctx); sel != "" {
+		return a.dialPeerEgress(ctx, network, addr, sel)
+	}
 	if a.pol.Program().Direct() == "" {
 		if af := audit.FromContext(ctx); af != nil {
 			af.SetPolicy("", "", policy.TermDefault)
@@ -537,7 +545,7 @@ func (a *App) PolicyTest(ctx context.Context, start string, src PolicyTestSource
 			if wg := cfg.WireGuard; wg != nil {
 				for _, p := range wg.Peers {
 					if p.Name == src.User {
-						sel = selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality)
+						sel = selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface)
 					}
 				}
 			}

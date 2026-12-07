@@ -84,6 +84,9 @@ type InterfacesView struct {
 	// the app (hole punching is not part of the interface manager).
 	Punch        string `json:"punch"`
 	PunchEnabled bool   `json:"punch_enabled"`
+	// PeerEgress: the interfaces offered to other nodes as their exit
+	// interface (filled by the app).
+	PeerEgress []string `json:"peer_egress"`
 }
 
 // isContainerIface: interfaces Docker / CNI create for containers.

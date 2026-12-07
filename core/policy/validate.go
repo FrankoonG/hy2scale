@@ -240,6 +240,9 @@ func checkEnd(cfg *Config, t *Terminal, path string, k SetKind) *Error {
 		if f, err := t.Quality.Check(); err != nil {
 			return errAt(path+".quality."+f, "%v", err)
 		}
+		if err := CheckExitIface(t.Paths, t.ExitIface); err != nil {
+			return errAt(path+".exit_iface", "%v", err)
+		}
 	case TermIface:
 		if strings.TrimSpace(t.Iface) == "" {
 			return errAt(path+".iface", "interface required")

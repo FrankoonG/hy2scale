@@ -171,6 +171,7 @@ func (n *Node) BeginRelayCtx(ctx context.Context, network, target string) *audit
 // streams, control): those are recorded where their content is known.
 func AuditTarget(addr string) string {
 	base, _ := proto.ParseRestrict(addr)
+	base, _ = proto.ParseEgress(base)
 	if IsRelayStream(base) || strings.HasPrefix(base, "_") {
 		return ""
 	}
@@ -197,6 +198,7 @@ func (n *Node) BeginTransit(stream net.Conn, chain, target string) *audit.Flow {
 
 func (n *Node) transitTarget(addr string) (dst, network string, ok bool) {
 	base, _ := proto.ParseRestrict(addr)
+	base, _ = proto.ParseEgress(base)
 	if proto.IsMsessAddr(base) {
 		hi, ok := msess.DescribeHello(proto.MsessHello(base))
 		if !ok {

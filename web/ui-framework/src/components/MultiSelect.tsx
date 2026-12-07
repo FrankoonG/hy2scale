@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { OptionTreeLines, type OptionTree } from './OptionTree';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useDropdownPosition } from '../hooks/useDropdownPosition';
 import { useDismiss } from '../hooks/useDismiss';
@@ -9,7 +10,12 @@ import { IconChevronDown, IconSearch, IconX } from '../icons';
 
 export interface MultiSelectOption {
   value: string;
+  /** the text in the list */
   label: string;
+  /** the text of its tag once chosen (default: label) */
+  selectedLabel?: string;
+  /** place in a tree: connector lines in the list */
+  tree?: OptionTree;
   /** Secondary text after the label (an address, a name). */
   detail?: string;
   disabled?: boolean;
@@ -52,7 +58,10 @@ export function MultiSelect({
 
   useDismiss([rootRef, dropRef], () => setOpen(false), { enabled: open });
 
-  const labelOf = (v: string) => options.find((o) => o.value === v)?.label ?? v;
+  const labelOf = (v: string) => {
+    const o = options.find((x) => x.value === v);
+    return o?.selectedLabel || o?.label || v;
+  };
   const selected = new Set(value);
 
   const toggle = useCallback((v: string) => {
@@ -156,6 +165,7 @@ export function MultiSelect({
                 {shown.map((o) => (
                   <label key={o.value} className={clsx('hy-multi-item', selected.has(o.value) && 'on', o.disabled && 'disabled')}>
                     <input type="checkbox" checked={selected.has(o.value)} disabled={o.disabled} onChange={() => toggle(o.value)} />
+                    {!q && <OptionTreeLines tree={o.tree} />}
                     <span className="hy-multi-item-label">{o.label}</span>
                     {o.detail && <span className="hy-multi-item-detail">{o.detail}</span>}
                   </label>

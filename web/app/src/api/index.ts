@@ -240,6 +240,9 @@ export const refreshPublicIP = (name: string) =>
   api(`/interfaces/${encodeURIComponent(name)}/public-ip`, { method: 'POST' });
 export const setPunchInterface = (name: string) =>
   api('/punch-interface', { method: 'PUT', body: JSON.stringify({ name }) });
+/** Offer an interface to other nodes as their exit interface, or stop. */
+export const setPeerEgress = (name: string, enabled: boolean) =>
+  api(`/interfaces/${encodeURIComponent(name)}/peer-egress`, { method: 'PUT', body: JSON.stringify({ enabled }) });
 export const setEgress = (data: import('./types').Egress) =>
   api('/egress', { method: 'PUT', body: JSON.stringify(data) });
 

@@ -36,6 +36,8 @@ type UserConfig struct {
 	ExitMode      string   `yaml:"exit_mode,omitempty" json:"exit_mode,omitempty"` // ""|"quality"|"aggregate"
 	// ExitQuality: quality mode's own settings (nil = automatic)
 	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
+	// ExitIface: the exit node's interface ("" = its own choice)
+	ExitIface string `yaml:"exit_iface,omitempty" json:"exit_iface,omitempty"`
 	// ExitPolicy: a policy set id; when set, the exit fields above are
 	// ignored and the user's flows enter that set (core/policy).
 	ExitPolicy   string `yaml:"exit_policy,omitempty" json:"exit_policy"`
@@ -140,6 +142,8 @@ type ProxyConfig struct {
 	ExitMode  string   `yaml:"exit_mode,omitempty" json:"exit_mode,omitempty"`
 	// ExitQuality: quality mode's own settings (nil = automatic)
 	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
+	// ExitIface: the exit node's interface ("" = its own choice)
+	ExitIface string `yaml:"exit_iface,omitempty" json:"exit_iface,omitempty"`
 	// ExitPolicy: a policy set id (overrides the exit fields).
 	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"`
 }

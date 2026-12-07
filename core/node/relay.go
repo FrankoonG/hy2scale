@@ -2059,14 +2059,19 @@ func (n *Node) dialAndStream(ctx context.Context, peerName string, client hyclie
 	if viaPeer, targetAddr, ok := parseVia(addr); ok {
 		af = n.BeginTransit(src, viaPeer, targetAddr)
 		target, err = n.dialChain(ctx, viaPeer, targetAddr)
-	} else if base, r := proto.ParseRestrict(addr); r != 0 {
-		af = n.BeginRelay(src, "tcp", base)
-		target, err = n.dialRestricted(relaySource(audit.NewContext(ctx, af), peerName), "tcp", base, r)
 	} else {
-		af = n.BeginRelay(src, "tcp", addr)
-		target, err = n.dialPlain(relaySource(audit.NewContext(ctx, af), peerName), "tcp", addr, 10*time.Second)
-		if err == nil {
-			audit.MarkDirect(af, target)
+		// the sender's restrictions and its choice of exit interface, if any
+		base, r := proto.ParseRestrict(addr)
+		base, sel := proto.ParseEgress(base)
+		af = n.BeginRelay(src, "tcp", base)
+		dctx := proto.ContextEgress(relaySource(audit.NewContext(ctx, af), peerName), sel)
+		if r != 0 {
+			target, err = n.dialRestricted(dctx, "tcp", base, r)
+		} else {
+			target, err = n.dialPlain(dctx, "tcp", base, 10*time.Second)
+			if err == nil && sel == "" {
+				audit.MarkDirect(af, target)
+			}
 		}
 	}
 	if err != nil {
@@ -2128,14 +2133,18 @@ func (n *Node) dialUDPAndStream(ctx context.Context, peerName string, client hyc
 			af.SetExitNode(ChainPath(chain), "")
 		}
 		udpConn, err = n.DialUDPVia(ctx, strings.Split(chain, "/"), target)
-	} else if base, r := proto.ParseRestrict(addr); r != 0 {
-		af = n.BeginRelay(src, "udp", base)
-		udpConn, err = n.dialRestricted(relaySource(audit.NewContext(ctx, af), peerName), "udp", base, r)
 	} else {
-		af = n.BeginRelay(src, "udp", addr)
-		udpConn, err = n.dialPlain(relaySource(audit.NewContext(ctx, af), peerName), "udp", addr, 5*time.Second)
-		if err == nil {
-			audit.MarkDirect(af, udpConn)
+		base, r := proto.ParseRestrict(addr)
+		base, sel := proto.ParseEgress(base)
+		af = n.BeginRelay(src, "udp", base)
+		dctx := proto.ContextEgress(relaySource(audit.NewContext(ctx, af), peerName), sel)
+		if r != 0 {
+			udpConn, err = n.dialRestricted(dctx, "udp", base, r)
+		} else {
+			udpConn, err = n.dialPlain(dctx, "udp", base, 5*time.Second)
+			if err == nil && sel == "" {
+				audit.MarkDirect(af, udpConn)
+			}
 		}
 	}
 	if err != nil {

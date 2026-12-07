@@ -111,6 +111,19 @@ export default function InterfacesPage() {
     }
   };
   const switchEgress = (fam: IfaceFamilyKey, name: string) => putEgress({ ...egress, [fam]: name });
+  // interfaces other nodes may choose as their exit interface
+  const peerEgress = new Set(data?.peer_egress || []);
+  const putPeerEgress = async (name: string, enabled: boolean) => {
+    setEgressBusy(true);
+    try {
+      await api.setPeerEgress(name, enabled);
+      invalidate();
+    } catch (e: any) {
+      toast.error(String(e.message || e));
+    } finally {
+      setEgressBusy(false);
+    }
+  };
   const putPunch = async (name: string) => {
     setEgressBusy(true);
     try {
@@ -269,6 +282,7 @@ export default function InterfacesPage() {
           <IfaceTypeBadge iface={x} />
           {x.role && <span className="iface-tag" data-testid="tag-role">{t(`iface.role.${x.role}`)}</span>}
           {punchIface === x.name && <span className="iface-tag punch" data-testid="tag-punch">{t('iface.punchTag')}</span>}
+          {peerEgress.has(x.name) && <span className="iface-tag" data-testid="tag-peer-egress">{t('iface.peerEgressTag')}</span>}
           {child && <span className="iface-tag" data-testid="tag-mode">{t(x.mode === 'system' ? 'iface.modeSystem' : 'iface.modeBuiltin')}</span>}
           {child && x.vlan?.enabled && <span className="iface-tag" data-testid="tag-vlan">{t('iface.vlanTag', { id: x.vlan.id })}</span>}
           {child && x.enabled === false && <span className="iface-tag off">{t('iface.disabledTag')}</span>}
@@ -378,7 +392,12 @@ export default function InterfacesPage() {
           ? <Button size="sm" disabled={egressBusy} data-testid="punch-set" onClick={() => putPunch(one.name)}>{t('iface.punchSet')}</Button>
           : null
     );
-    if (selKind !== 'child') return <>{egressBtns}{punchBtn}{refreshBtn}</>;
+    const peerBtn = one && one.name !== 'lo' && (
+      peerEgress.has(one.name)
+        ? <Button size="sm" disabled={egressBusy} data-testid="peer-egress-off" onClick={() => putPeerEgress(one.name, false)}>{t('iface.peerEgressOff')}</Button>
+        : <Button size="sm" disabled={egressBusy} data-testid="peer-egress-on" onClick={() => putPeerEgress(one.name, true)}>{t('iface.peerEgressOn')}</Button>
+    );
+    if (selKind !== 'child') return <>{egressBtns}{punchBtn}{peerBtn}{refreshBtn}</>;
     const hasDisabled = selectedItems.some((x) => x.enabled === false);
     const hasEnabled = selectedItems.some((x) => x.enabled !== false);
     const dhcp = selectedItems.filter((x) => x.enabled !== false && x.ipv4?.mode === 'dhcp');
@@ -388,6 +407,7 @@ export default function InterfacesPage() {
       {dhcp.length > 0 && <Button size="sm" onClick={() => dhcp.forEach((x) => renew(x))} data-testid="bulk-renew">{t('iface.renew')}</Button>}
       {egressBtns}
       {punchBtn}
+      {peerBtn}
       {refreshBtn}
       <Button size="sm" variant="danger" data-testid="bulk-delete"
         onClick={(e) => { setClickPos(anchorOf(e)); setDeleting(selectedItems); }}>{t('app.bulkDelete')}</Button>

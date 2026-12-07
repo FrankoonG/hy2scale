@@ -338,6 +338,24 @@ func PlainDialCtl(ctx context.Context, network, addr string, ctl func(string, st
 	return d.DialContext(ctx, network, addr)
 }
 
+// LookupVia resolves host through interface name: a child interface with
+// its own resolver; a system interface with the system's name servers,
+// queried through it. nw: "ip", "ip4" or "ip6".
+func (m *Manager) LookupVia(ctx context.Context, name, nw, host string) ([]netip.Addr, error) {
+	if m.IsChild(name) {
+		i := m.Child(name)
+		if i == nil {
+			return nil, fmt.Errorf("interface %s is not running", name)
+		}
+		return i.LookupIP(ctx, nw, host)
+	}
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		d := net.Dialer{Timeout: 5 * time.Second, Control: sockmark.Chain(bindControl(name))}
+		return d.DialContext(ctx, network, address)
+	}}
+	return r.LookupNetIP(ctx, nw, host)
+}
+
 // Lookup resolves a name the way Dial does: each family through its own
 // egress (the system resolver before any selection).
 func (m *Manager) Lookup(ctx context.Context, name string) ([]net.IP, error) {

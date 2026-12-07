@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/FrankoonG/hy2scale/core/iface"
@@ -156,6 +157,7 @@ func (a *App) Interfaces() InterfacesView {
 	v := a.ifaces.View()
 	cfg := a.store.Get()
 	v.Punch, v.PunchEnabled = cfg.PunchBind, cfg.AcceptPunch
+	v.PeerEgress = append([]string{}, cfg.PeerEgress...)
 	return v
 }
 
@@ -221,6 +223,11 @@ func (a *App) UpdateInterface(name string, c InterfaceConfig) (InterfaceConfig, 
 				}
 				refs = refsTo(cfg, name)
 				moveIfaceRefs(cfg, name, c.Name)
+				for k := range cfg.PeerEgress {
+					if cfg.PeerEgress[k] == name {
+						cfg.PeerEgress[k] = c.Name // still offered under its new name
+					}
+				}
 			}
 			cfg.Interfaces[i] = c
 			return
@@ -309,6 +316,8 @@ func (a *App) DeleteInterface(name, replacement string) ([]IfaceRef, error) {
 		refs = refsTo(cfg, name)
 		cfg.Interfaces = append(cfg.Interfaces[:idx], cfg.Interfaces[idx+1:]...)
 		moveIfaceRefs(cfg, name, replacement)
+		// no longer offered to other nodes (the replacement is not offered for it)
+		cfg.PeerEgress = slices.DeleteFunc(cfg.PeerEgress, func(s string) bool { return s == name })
 	})
 	if err != nil {
 		return nil, err
