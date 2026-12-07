@@ -189,8 +189,10 @@ func versionOf(p string) string {
 	if err != nil {
 		return ""
 	}
+	// "hy2scale X.Y.Z", or "hy2scale X.Y.Z (image A.B.C)" when run from a
+	// handed-over process, whose environment names its image
 	f := strings.Fields(string(out))
-	if len(f) != 2 || f[0] != binName {
+	if len(f) < 2 || f[0] != binName {
 		return ""
 	}
 	return f[1]
