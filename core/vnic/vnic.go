@@ -73,6 +73,7 @@ type Status struct {
 	IPv4             FamilyStatus
 	IPv6             FamilyStatus
 	RxBytes, TxBytes uint64
+	GSO              bool // TCP leaves as 64 KiB frames the kernel segments (host GSO)
 }
 
 // Family states.

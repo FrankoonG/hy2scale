@@ -132,7 +132,10 @@ func Start(ctx context.Context, cfg Config) (*Iface, error) {
 	if i.ctl, err = unix.Socket(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0); err != nil {
 		return nil, fmt.Errorf("vnic: control socket: %w", err)
 	}
-	i.link = newLinkEP(i.mac, cfg.VLAN, vnetSupported())
+	// host GSO only on a parent that takes GSO frames itself (see
+	// parentGSO); decided for the interface's lifetime: the stack's TCP
+	// endpoints take it at connect
+	i.link = newLinkEP(i.mac, cfg.VLAN, vnetSupported() && parentGSO(cfg.Parent))
 	if i.mode6 != "off" {
 		i.ndp = &ndpState{kick: i.kick, clock: nil}
 	}
@@ -676,6 +679,7 @@ func (i *Iface) statusLocked(counters bool) Status {
 		MAC:   net.HardwareAddr(i.mac[:]).String(),
 		IPv4:  i.v4,
 		IPv6:  i.v6StatusLocked(),
+		GSO:   i.link.gso,
 	}
 	st.IPv4.Addrs = slices.Clone(i.v4.Addrs)
 	st.IPv4.DNS = slices.Clone(i.v4.DNS)

@@ -69,6 +69,9 @@ type IfaceView struct {
 	EgressUsable    map[string]Usable      `json:"egress_usable"`
 	RxBytes         uint64                 `json:"rx_bytes"`
 	TxBytes         uint64                 `json:"tx_bytes"`
+	// GSO: a built-in child sends TCP as large frames the kernel segments
+	// (only on a parent that takes them)
+	GSO bool `json:"gso,omitempty"`
 }
 
 // InterfacesView is GET /api/interfaces.
@@ -217,6 +220,7 @@ func (m *Manager) childView(c InterfaceConfig, i *vnic.Iface, startErr error) If
 		st = i.Status()
 		v.Up, v.Error = st.Up, st.Error
 		v.RxBytes, v.TxBytes = st.RxBytes, st.TxBytes
+		v.GSO = st.GSO
 	} else if startErr != nil {
 		v.Error = startErr.Error()
 	}

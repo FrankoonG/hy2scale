@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -1062,6 +1063,47 @@ func vnetSupported() bool {
 	}
 	defer unix.Close(fd)
 	return unix.SetsockoptInt(fd, unix.SOL_PACKET, unix.PACKET_VNET_HDR, 1) == nil
+}
+
+// parentGSO reports whether the parent takes GSO frames: scatter-gather and
+// GSO on, which is when the kernel's own TCP hands it GSO frames too. Without
+// them (a VLAN device whose lower device passes no features up, as on UniFi's
+// eth0.131) the kernel segments each of our 64 KiB frames in software on the
+// way out, and older kernels (5.4) drop many of them there without telling
+// the socket: uploads collapse. A parent not there yet is taken as capable.
+func parentGSO(name string) bool {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return true
+	}
+	defer unix.Close(fd)
+	sg, ok1 := ethtoolValue(fd, name, unix.ETHTOOL_GSG)
+	gso, ok2 := ethtoolValue(fd, name, unix.ETHTOOL_GGSO)
+	if !ok1 || !ok2 {
+		return true
+	}
+	return sg && gso
+}
+
+// ethtoolValue runs one legacy ethtool get command (struct ethtool_value).
+func ethtoolValue(fd int, name string, cmd uint32) (bool, bool) {
+	if len(name) >= unix.IFNAMSIZ {
+		return false, false
+	}
+	val := struct{ cmd, data uint32 }{cmd: cmd}
+	var ifr struct {
+		name [unix.IFNAMSIZ]byte
+		data uintptr
+		_    [16]byte
+	}
+	copy(ifr.name[:], name)
+	ifr.data = uintptr(unsafe.Pointer(&val))
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.SIOCETHTOOL, uintptr(unsafe.Pointer(&ifr)))
+	runtime.KeepAlive(&val)
+	if errno != 0 {
+		return false, false
+	}
+	return val.data != 0, true
 }
 
 // ifindexOf is a cheap lookup used while waiting for a parent to (re)appear.
