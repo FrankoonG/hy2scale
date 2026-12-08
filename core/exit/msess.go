@@ -157,7 +157,7 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	case "quality", "stability":
 		mode, exitMode = msess.ModeSelector, "quality"
 	case "aggregate", "speed":
-		mode, exitMode = msess.ModeBond, "aggregate"
+		mode, exitMode = msess.ModeAdaptive, "aggregate"
 	default:
 		return nil, false, nil
 	}
@@ -198,9 +198,7 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	}
 	cfg := msess.DialConfig{Mode: mode, Target: addr, Paths: paths, Prober: e.ms.prober,
 		Grace: e.PathLossGrace(), Logf: log.Printf}
-	if mode == msess.ModeSelector {
-		cfg.Tuning = TuningOf(qualityOf(ctx))
-	}
+	cfg.Tuning = TuningOf(qualityOf(ctx))
 	dial := msess.Dial
 	if packet {
 		dial = msess.DialPacket
@@ -226,7 +224,7 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	}
 	active := c.Exit()
 	for _, sf := range c.Subflows() {
-		if sf.Active || mode == msess.ModeBond {
+		if sf.Active || mode != msess.ModeSelector {
 			active, _, _ = strings.Cut(sf.Path, "@") // "x@1" is carrier 1 of path x
 			break
 		}

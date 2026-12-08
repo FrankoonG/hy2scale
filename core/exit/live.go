@@ -242,6 +242,8 @@ type LivePath struct {
 	Standby int     `json:"standby"` // quality: sessions keeping a standby on it
 	Backoff int     `json:"backoff"` // aggregate: sessions waiting to rejoin it
 	Usage   uint64  `json:"usage"`   // bytes over UsageWindow
+	// aggregate: the group's lowest-latency path (light connections' path)
+	Interactive bool `json:"interactive,omitempty"`
 }
 
 // LiveGroup: the sessions of one exit group (and decision): live ones, and
@@ -257,6 +259,7 @@ type LiveGroup struct {
 	Conns      int        `json:"conns"`
 	Rate       float64    `json:"rate"`
 	Usage      uint64     `json:"usage"` // bytes over UsageWindow
+	Bulk       int        `json:"bulk,omitempty"` // aggregate: connections moved to bulk paths
 	Paths      []LivePath `json:"paths"`
 }
 
@@ -302,12 +305,18 @@ func (e *Engine) Live(match func(Owner) bool, idle *LiveIdle) []LiveGroup {
 			order = append(order, ls.key)
 		}
 		a.g.Conns++
+		if st.Stage == msess.StageBulk || st.Stage == msess.StageSpread {
+			a.g.Bulk++
+		}
 		for _, p := range st.Paths {
 			lp := row(a, p.Name)
 			lp.Rate += p.Rate
 			a.g.Rate += p.Rate
 			if p.Active || st.Mode == msess.ModeBond && p.Live {
 				lp.Conns++
+			}
+			if p.Interactive {
+				lp.Interactive = true
 			}
 			if p.Standby && !p.Active {
 				lp.Standby++

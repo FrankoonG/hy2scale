@@ -9,7 +9,7 @@ import "time"
 // LiveEvent is one recent change of a session's carriers.
 type LiveEvent struct {
 	At   time.Time
-	Kind string // "switch" (quality), "down", "join" (aggregate)
+	Kind string // "switch" (quality, aggregate), "down", "join", "spread", "light" (aggregate)
 	From string // switch: the carrier left
 	To   string // switch: the carrier taken; down / join: the carrier
 	Why  string // switch: stalled, unusable, recovered, slower under load, no carrier
@@ -24,9 +24,11 @@ type LivePath struct {
 	Rate    float64 // bytes/s, both directions, over the last second
 	Bytes   uint64  // both directions since the session opened
 	Live    bool    // a subflow is up on it
-	Active  bool    // quality: the data carrier
-	Standby bool    // quality: a warm standby
-	Backoff bool    // no subflow, waiting before the next join
+	Active  bool    // quality: the data carrier; aggregate: a data carrier
+	Standby bool    // quality, aggregate: up, carrying nothing
+	// aggregate: the group's interactive path (light connections' path)
+	Interactive bool
+	Backoff     bool // no subflow, waiting before the next join
 }
 
 // LiveState is a session's live view.
@@ -37,6 +39,7 @@ type LiveState struct {
 	Paths    []LivePath
 	Events   []LiveEvent // oldest first
 	Switches int         // quality: carrier changes since the session opened
+	Stage    string      // aggregate: light, bulk or spread
 }
 
 // noteLocked records an event (pm.mu held).
@@ -83,6 +86,11 @@ func (c *Conn) Live() LiveState {
 	now := time.Now()
 	st := LiveState{Mode: s.mode, Exit: pm.exit, Tuning: pm.cfg.Tuning,
 		Events: append([]LiveEvent(nil), pm.events...), Switches: pm.switches}
+	if pm.ad != nil {
+		st.Stage = pm.ad.stageName()
+	} else if s.mode == ModeAdaptive {
+		st.Stage = StageLight
+	}
 	fresh := now.Sub(pm.liveAt) < 2*time.Second && !s.dead
 	for _, p := range pm.display {
 		lp := LivePath{Name: p.Name, Bytes: s.pathBytes[p.Name]}
@@ -94,14 +102,22 @@ func (c *Conn) Live() LiveState {
 				continue
 			}
 			lp.Live = true
-			if s.mode == ModeSelector {
+			switch s.mode {
+			case ModeSelector:
 				if sf == s.active {
+					lp.Active = true
+				} else if !sf.retiring {
+					lp.Standby = true
+				}
+			case ModeAdaptive:
+				if sf.carry {
 					lp.Active = true
 				} else if !sf.retiring {
 					lp.Standby = true
 				}
 			}
 		}
+		lp.Interactive = pm.ad != nil && pm.ad.protect && pm.ad.inter == p.Name
 		lp.Backoff = !lp.Live && now.Before(pm.backoff[p.Name])
 		st.Paths = append(st.Paths, lp)
 	}

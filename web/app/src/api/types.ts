@@ -159,6 +159,8 @@ export interface QualityTuning {
   stuck_up_s?: number;
   max_up_s?: number;
   standby?: number;
+  /** aggregate: bulk share of the lowest-latency path (% of its peak; absent = automatic) */
+  interactive_share?: number;
 }
 
 export interface UserConfig {
@@ -635,6 +637,8 @@ export interface LivePath {
   backoff: number;
   /** bytes over the last 24 hours */
   usage: number;
+  /** aggregate: the lowest-latency path (light connections' path) */
+  interactive?: boolean;
 }
 
 export interface LiveGroup {
@@ -649,5 +653,7 @@ export interface LiveGroup {
   rate: number;
   /** bytes over the last 24 hours */
   usage: number;
+  /** aggregate: connections moved to bulk paths */
+  bulk?: number;
   paths: LivePath[];
 }

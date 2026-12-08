@@ -16,6 +16,17 @@ type Tuning struct {
 	StuckWindow    time.Duration // ...when left because data stalled on it
 	MaxUpWindow    time.Duration // flap damping ceiling
 	Standby        int           // warm standbys per session; 0 = default, <0 = none
+	// InteractiveShare (aggregate): the most bulk traffic may take of the
+	// interactive path, in percent of its peak rate; 0 = automatic (its
+	// queueing budget alone), <0 = none.
+	InteractiveShare int
+}
+
+func (t *Tuning) interactiveShare() int {
+	if t == nil {
+		return 0
+	}
+	return t.InteractiveShare
 }
 
 // MaxBaselineWindow bounds Tuning.BaselineWindow (the per-minute lows kept).

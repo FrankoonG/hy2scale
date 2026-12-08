@@ -74,6 +74,13 @@ func stuckLocked(sf *subflow, now time.Time, floor time.Duration) bool {
 func (s *session) switchKeepLocked(sf *subflow, requeue bool) {
 	old := s.active
 	s.active = sf
+	if s.mode == ModeAdaptive {
+		s.schedLocked(sf, true, 0, false)
+		if old != nil && old != sf && !old.dead {
+			s.schedLocked(old, false, 0, requeue)
+		}
+		return
+	}
 	sf.queueCtrl(fRole, []byte{1})
 	if old != nil && old != sf && !old.dead {
 		old.idleSince = time.Now()
@@ -122,8 +129,8 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 	// queues, so its RTT inflation is not taken as degradation (a real
 	// stall still shows as stalled)
 	if moved := s.sBase + s.rRead; now.Sub(pm.rateAt) >= 250*time.Millisecond {
-		if s.active != nil && !s.active.dead && !pm.rateAt.IsZero() {
-			pr.Load(s.active.path, moved-pm.rateBytes)
+		if s.active != nil && !s.active.dead && !pm.rateAt.IsZero() && s.mode != ModeAdaptive {
+			pr.Load(s.active.path, moved-pm.rateBytes) // adaptive: per path (adaptive.go)
 		}
 		if !pm.rateAt.IsZero() && float64(moved-pm.rateBytes)/now.Sub(pm.rateAt).Seconds() >= BusyRate {
 			if !now.Before(pm.busyUntil) {

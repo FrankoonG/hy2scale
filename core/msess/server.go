@@ -42,6 +42,7 @@ type Server struct {
 	sessions map[[16]byte]*session
 	pending  map[[16]byte]bool
 	closed   bool
+	gates    gateTable
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -103,8 +104,8 @@ func (sv *Server) Handle(conn net.Conn) {
 }
 
 func (sv *Server) open(conn net.Conn, br *bufio.Reader, h hello) {
-	if h.mode != ModeSelector && h.mode != ModeBond {
-		writeHelloAck(conn, helloAck{status: stRefused, msg: "bad mode"})
+	if h.mode != ModeSelector && h.mode != ModeBond && h.mode != ModeAdaptive {
+		writeHelloAck(conn, helloAck{status: stRefused, msg: refusedBadMode})
 		conn.Close()
 		return
 	}
@@ -156,6 +157,7 @@ func (sv *Server) open(conn net.Conn, br *bufio.Reader, h hello) {
 	}
 	s := newSession(h.sid, h.mode, true, sv.cfg.Logf)
 	s.target = h.target
+	s.gates = &sv.gates
 	if sv.cfg.Label != nil {
 		s.src = sv.cfg.Label(conn)
 	}

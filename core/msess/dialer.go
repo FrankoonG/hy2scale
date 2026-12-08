@@ -108,6 +108,9 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 		cfg.Prober = NewProber(cfg.Logf)
 	}
 	pr := cfg.Prober
+	if cfg.Mode == ModeAdaptive && pr.noAdaptive(cfg.Paths[0].Exit) {
+		cfg.Mode = ModeBond // the exit predates adaptive sessions
+	}
 	pr.Track(cfg.Paths)
 	ranked := pr.Rank(cfg.Paths)
 	if _, ok := pr.Score(ranked[0].Name); !ok && !cfg.NoProbeWait {
@@ -133,13 +136,18 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 		// opens on the first settled one (usable for UpWindow), then the
 		// first usable one; bond takes the ranked order
 		var group, try []Path
-		if cfg.Mode == ModeSelector {
+		if cfg.Mode == ModeSelector || cfg.Mode == ModeAdaptive {
 			var usable, rest []Path
 			for _, p := range cfg.Paths {
-				if p.Exit != exit {
-					continue
+				if p.Exit == exit {
+					group = append(group, p)
 				}
-				group = append(group, p)
+			}
+			if cfg.Mode == ModeAdaptive {
+				// light first: the group's interactive path leads
+				group = adaptiveOrder(group, pr.Interactive(group, &cfg.Tuning))
+			}
+			for _, p := range group {
 				switch h := pr.HealthFor(p.Name, &cfg.Tuning); {
 				case h.Settled(cfg.Tuning.upWindow()):
 					try = append(try, p)
@@ -171,6 +179,11 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 				var de *DialError
 				if errors.As(err, &de) {
 					return nil, err // the exit can't reach the target; other paths won't help
+				}
+				if errors.Is(err, errNoAdaptive) {
+					pr.markNoAdaptive(exit)
+					cfg.Mode = ModeBond
+					return dial(ctx, cfg, packet)
 				}
 				if errors.Is(err, ErrUnsupported) {
 					unsupported++
@@ -250,6 +263,9 @@ func handshake(ctx context.Context, p Path, h hello) (net.Conn, *bufio.Reader, e
 		if a.msg == refusedCapacity {
 			return nil, nil, fmt.Errorf("%w (%s)", ErrBusy, p.Name)
 		}
+		if a.msg == refusedBadMode && h.mode == ModeAdaptive {
+			return nil, nil, fmt.Errorf("%w (%s)", errNoAdaptive, p.Name)
+		}
 		return nil, nil, fmt.Errorf("msess: %s refused: %s", p.Name, a.msg)
 	default:
 		c.Close()
@@ -298,6 +314,8 @@ type pathMgr struct {
 	liveAt   time.Time
 	liveSnap map[string]uint64
 	liveRate map[string]float64
+
+	ad *adaptState // adaptive aggregate (adaptive.go)
 }
 
 // onEvent runs under s.mu: only bookkeeping and goroutine spawns here.
@@ -316,7 +334,7 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 		if sf.retiring || s.dead || s.closed || s.finAcked && s.peerFin {
 			return
 		}
-		if !sf.standby.Load() || s.mode == ModeBond {
+		if !sf.standby.Load() || s.mode == ModeBond || s.mode == ModeAdaptive && sf.carry {
 			pm.noteLocked(LiveEvent{At: now, Kind: "down", To: sf.path})
 		}
 		pm.fails[sf.path]++
@@ -368,6 +386,10 @@ func (pm *pathMgr) evalLocked(now time.Time) {
 			}
 		}
 		return false
+	}
+	if s.mode == ModeAdaptive {
+		pm.evalAdaptiveLocked(now)
+		return
 	}
 	if s.mode == ModeBond {
 		n := len(live) + len(pm.dialing)
@@ -451,7 +473,31 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 			pm.mu.Unlock()
 		}
 		s.mu.Lock()
-		if s.mode == ModeSelector {
+		if s.mode == ModeAdaptive {
+			pm.mu.Lock()
+			a := pm.ad
+			light := a == nil || a.stage == 0
+			if !light {
+				switch {
+				case kind == joinSwitch && a.pending == p.Name && a.stage == 1:
+					a.pending = ""
+					s.switchKeepLocked(sf, a.pendingRequeue)
+				case kind == joinSpare:
+					pm.noteLocked(LiveEvent{At: time.Now(), Kind: "join", To: p.Name})
+				}
+				pm.lastEval = time.Time{} // place it on the next tick
+			}
+			pm.mu.Unlock()
+			if light {
+				// light: like quality
+				if kind == joinSwitch || s.active == nil || s.active.dead || s.active == sf {
+					s.switchKeepLocked(sf, true)
+				} else if kind != joinStandby {
+					sf.retiring = true
+					go s.kill(sf, errors.New("lost join race"))
+				}
+			}
+		} else if s.mode == ModeSelector {
 			// attach() already made sf active when nothing was: that is a win too
 			if kind == joinSwitch || s.active == nil || s.active.dead || s.active == sf {
 				s.switchKeepLocked(sf, true)

@@ -20,7 +20,11 @@ type Mode uint8
 
 const (
 	ModeSelector Mode = 1 // quality: one active subflow, lossless switch
-	ModeBond     Mode = 2 // aggregate: every subflow carries data
+	ModeBond     Mode = 2 // aggregate (before 1.4.7): every subflow carries data
+	// ModeAdaptive: aggregate — the ingress decides which subflows carry
+	// data and how fast (fSched); light flows take one path like quality,
+	// bulk flows move to and spread over the others (adaptive.go).
+	ModeAdaptive Mode = 3
 )
 
 // Tunables. Variables so tests can shrink the time scales.
@@ -97,6 +101,22 @@ type subflow struct {
 	// whether it holds one of the process's standby slots
 	idleSince time.Time
 	standby   atomic.Bool
+	// adaptive (adaptive.go): this end may send DATA on it (carry), at most
+	// capRate bytes/s (0 = no cap; a token bucket)
+	carry   bool
+	capRate float64
+	capTok  float64
+	capAt   time.Time
+	// what the peer was last told (client side)
+	toldCarry bool
+	toldCap   float64
+	told      bool
+	// the path's shared in-flight bound (gate.go)
+	gate      *gate
+	gateHeld  int64
+	gateToken uint64
+	toldGate  uint64
+	toldLimit int64
 }
 
 // releaseStandby frees the subflow's standby slot (once).
@@ -179,6 +199,7 @@ type session struct {
 	reAck     bool // the carrier of our last ACK may have died with it
 
 	subs      []*subflow
+	gates     *gateTable // exit side: the ingress's path gates (gate.go)
 	nextSub   uint32
 	active    *subflow          // selector data carrier
 	pathBytes map[string]uint64 // payload bytes per path, both directions (live view)
@@ -452,6 +473,23 @@ func (s *session) attach(conn net.Conn, br *bufio.Reader, id uint32, path string
 	if s.isServer && s.mode == ModeSelector && s.active == nil {
 		s.active = sf
 	}
+	if s.mode == ModeAdaptive {
+		// the opening subflow carries; a joined one waits for the ingress
+		// (client: its path manager; exit: an fSched from the ingress)
+		if s.isServer {
+			sf.carry = id == 1
+		} else {
+			if s.active == nil {
+				s.active = sf
+			}
+			// the exit's default: only the opening subflow carries
+			sf.told, sf.toldCarry = true, id == 1
+			sf.carry = sf.toldCarry
+			if s.active == sf {
+				s.schedLocked(sf, true, 0, false)
+			}
+		}
+	}
 	s.noSubFrom = time.Time{}
 	sf.queuePingLocked(time.Now())
 	s.cond.Broadcast()
@@ -493,6 +531,7 @@ func (s *session) killLocked(sf *subflow, why error) {
 		return
 	}
 	sf.dead = true
+	sf.setGateLocked(nil, 0)
 	for _, sp := range sf.infl {
 		s.requeueLocked(sp)
 	}
@@ -555,15 +594,44 @@ func (s *session) eligibleLocked(sf *subflow) bool {
 	if sf.dead || sf.retiring {
 		return false
 	}
-	if s.mode == ModeSelector {
+	switch s.mode {
+	case ModeSelector:
 		return s.active == sf
+	case ModeAdaptive:
+		if sf.carry {
+			return true
+		}
+		// nothing carries (the carrier died with its last fSched, or its
+		// successor's fSched is still on the way): any subflow does
+		for _, o := range s.subs {
+			if o.carry && !o.dead {
+				return false
+			}
+		}
+		return true
 	}
 	return true
 }
 
+// capOKLocked: sf's rate cap (if any) lets it send n more bytes now.
+func (sf *subflow) capOKLocked(now time.Time) bool {
+	if sf.capRate <= 0 {
+		return true
+	}
+	burst := max(2*float64(SegmentSize), sf.capRate/10)
+	if !sf.capAt.IsZero() {
+		sf.capTok = min(burst, sf.capTok+sf.capRate*now.Sub(sf.capAt).Seconds())
+	} else {
+		sf.capTok = burst
+	}
+	sf.capAt = now
+	return sf.capTok > 0
+}
+
 // nextDataLocked picks the next DATA span for sf, or ok=false.
 func (s *session) nextDataLocked(sf *subflow) (span, bool) {
-	if !s.eligibleLocked(sf) || sf.inflight() >= sf.capacity() {
+	if !s.eligibleLocked(sf) || sf.inflight() >= sf.capacity() || !sf.capOKLocked(time.Now()) ||
+		sf.gate != nil && !sf.gate.open(s.cond) {
 		return span{}, false
 	}
 	for len(s.retx) > 0 {
@@ -605,7 +673,8 @@ func (s *session) nextDataLocked(sf *subflow) (span, bool) {
 // this makes the release RTT-clocked instead of waiting for the PING timer.
 func (sf *subflow) capPingLocked() bool {
 	s := sf.s
-	if sf.capPinged == sf.written || sf.inflight() < sf.capacity() || !s.eligibleLocked(sf) {
+	full := sf.inflight() >= sf.capacity() || sf.gate != nil && sf.inflight() > 0 && sf.gate.inflight.Load() >= sf.gate.limit.Load()
+	if sf.capPinged == sf.written || !full || !s.eligibleLocked(sf) {
 		return false
 	}
 	if len(s.retx) == 0 && s.sNext >= s.sBase+uint64(s.sq.Len()) {
@@ -674,6 +743,10 @@ func (sf *subflow) writeLoop() {
 				out = buf
 				sf.infl = append(sf.infl, sp)
 				sf.written += uint64(sp.n)
+				if sf.capRate > 0 {
+					sf.capTok -= float64(sp.n)
+				}
+				sf.gateSentLocked(sp.n)
 				s.pathBytes[sf.path] += uint64(sp.n)
 				break
 			}
@@ -799,6 +872,27 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		}
 		s.lastDgram = time.Now()
 		s.cond.Broadcast()
+	case fSched:
+		if len(p) < 5 || s.mode != ModeAdaptive {
+			return errBadFrame
+		}
+		sf.carry = p[0]&schedCarry != 0
+		sf.capRate = float64(binary.BigEndian.Uint32(p[1:5]))
+		if token, limit, ok := schedGate(p); ok && token != 0 && s.gates != nil {
+			if sf.gateToken != token {
+				sf.setGateLocked(s.gates.acquire(token), token)
+			}
+			sf.gate.limit.Store(limit)
+		} else {
+			sf.setGateLocked(nil, 0)
+		}
+		if !sf.carry && p[0]&schedRequeue != 0 {
+			for _, sp := range sf.infl {
+				s.requeueLocked(sp)
+			}
+			sf.infl = nil
+		}
+		s.cond.Broadcast()
 	case fRole:
 		if len(p) < 1 {
 			return errBadFrame
@@ -919,6 +1013,7 @@ func (sf *subflow) onPongLocked(id uint32) {
 	}
 	if r.written != ^uint64(0) {
 		if r.written > sf.pongMark {
+			sf.gateDoneLocked(int64(r.written - sf.pongMark))
 			sf.pongMark = r.written
 		} else {
 			sf.rateMark, sf.rateAt = sf.pongMark, now // nothing new: idle is not slowness
@@ -968,7 +1063,7 @@ func (s *session) maybeAckLocked(force bool) {
 }
 
 func (s *session) ackCarrierLocked() *subflow {
-	if s.active != nil && !s.active.dead {
+	if s.active != nil && !s.active.dead && s.mode != ModeAdaptive {
 		return s.active
 	}
 	var best *subflow
@@ -1064,8 +1159,16 @@ func (s *session) tickLocked(now time.Time) {
 	if s.finOn != nil && s.finOn.dead {
 		s.finOn = nil
 	}
-	if s.mode == ModeBond {
+	if s.mode == ModeBond || s.mode == ModeAdaptive {
 		s.rescueLocked(now)
+	}
+	if s.mode == ModeAdaptive && busy {
+		for _, sf := range s.subs {
+			if sf.carry && (sf.capRate > 0 || sf.gate != nil) {
+				s.cond.Broadcast() // a capped or gated carrier may send again
+				break
+			}
+		}
 	}
 	// completion
 	if s.finAcked && s.peerFin && s.rRead >= s.peerFinAt && s.ackFlags&ackFinDelivered != 0 && s.ackSent >= s.peerFinAt {

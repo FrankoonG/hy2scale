@@ -16,6 +16,7 @@ function rate(b: number) {
 }
 
 function PathText({ p }: { p: LivePath }) {
+  const { t } = useTranslation();
   const hops = p.path.split('/');
   return (
     <span className="exit-path live-path">
@@ -26,6 +27,7 @@ function PathText({ p }: { p: LivePath }) {
         </span>
       ))}
       {p.slot >= 0 && <span className="live-slot">#{p.slot + 1}</span>}
+      {p.interactive && <span className="live-tag" data-testid="live-interactive">{t('live.interactive')}</span>}
     </span>
   );
 }
@@ -63,6 +65,7 @@ function Group({ g, first }: { g: LiveGroup; first: boolean }) {
             </Badge>
             <span>{t('live.connCount', { count: g.conns })}</span>
             {g.conns > 0 && <span className="live-muted">{rate(g.rate)}</span>}
+            {(g.bulk ?? 0) > 0 && <span className="live-muted" data-testid="live-bulk">· {t('live.bulkCount', { count: g.bulk })}</span>}
             {g.usage > 0 && <span className="live-muted">· {t('live.day')} {fmtBytes(g.usage)}</span>}
             {g.set && (
               <span className="live-rule" data-testid="live-rule">

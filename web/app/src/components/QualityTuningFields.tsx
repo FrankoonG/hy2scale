@@ -6,7 +6,14 @@ import type { QualityTuning } from '@/api/types';
 type Key = keyof QualityTuning;
 
 /** The automatic values (placeholders) and accepted ranges (core/policy/quality.go). */
-const FIELDS: { key: Key; label: string; auto: number; min: number; max: number; step?: number; prefix?: string; suffix: string }[] = [
+type Field = { key: Key; label: string; auto: number | string; min: number; max: number; step?: number; prefix?: string; suffix: string };
+
+/** aggregate only: the bulk share of the interactive (lowest-latency) path */
+const AGG_FIELDS: Field[] = [
+  { key: 'interactive_share', label: 'exit.q.interactiveShare', auto: 'exit.q.auto', min: 0, max: 100, suffix: '%' },
+];
+
+const FIELDS: Field[] = [
   { key: 'bad_ratio', label: 'exit.q.badRatio', auto: 2, min: 1.2, max: 10, step: 0.1, suffix: '×' },
   { key: 'bad_extra_ms', label: 'exit.q.badExtra', auto: 50, min: 0, max: 5000, prefix: '+', suffix: 'ms' },
   { key: 'loss_live', label: 'exit.q.lossLive', auto: 10, min: 1, max: 50, step: 0.5, suffix: '%' },
@@ -21,15 +28,17 @@ const FIELDS: { key: Key; label: string; auto: number; min: number; max: number;
 
 type Draft = Partial<Record<Key, string>>;
 
+const ALL = [...AGG_FIELDS, ...FIELDS];
+
 function toDraft(q?: QualityTuning): Draft {
   const d: Draft = {};
-  for (const f of FIELDS) if (q?.[f.key] !== undefined) d[f.key] = String(q[f.key]);
+  for (const f of ALL) if (q?.[f.key] !== undefined) d[f.key] = String(q[f.key]);
   return d;
 }
 
 function fromDraft(d: Draft): QualityTuning | undefined {
   const q: QualityTuning = {};
-  for (const f of FIELDS) {
+  for (const f of ALL) {
     const v = d[f.key]?.trim();
     if (!v) continue;
     const n = Number(v);
@@ -39,17 +48,21 @@ function fromDraft(d: Draft): QualityTuning | undefined {
 }
 
 /** Whether a field's draft value is outside its range (shown as an error). */
-function invalid(f: (typeof FIELDS)[number], v?: string) {
+function invalid(f: Field, v?: string) {
   if (!v?.trim()) return false;
   const n = Number(v);
   return !Number.isFinite(n) || n < f.min || n > f.max;
 }
 
 /**
- * A quality exit's own settings, folded by default. Empty fields keep the
- * automatic values, shown as placeholders.
+ * A quality or aggregate exit's own settings, folded by default. Empty
+ * fields keep the automatic values, shown as placeholders.
  */
-export function QualityTuningFields({ value, onChange }: { value?: QualityTuning; onChange: (q?: QualityTuning) => void }) {
+export function QualityTuningFields({ value, onChange, mode = 'quality' }: {
+  value?: QualityTuning;
+  onChange: (q?: QualityTuning) => void;
+  mode?: 'quality' | 'aggregate';
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => toDraft(value));
@@ -72,17 +85,18 @@ export function QualityTuningFields({ value, onChange }: { value?: QualityTuning
     onChange(q);
   };
 
-  const custom = value && Object.keys(value).length > 0;
+  const fields = mode === 'aggregate' ? ALL : FIELDS;
+  const custom = value && fields.some((f) => value[f.key] !== undefined);
   return (
     <Collapsible
       open={open}
       onToggle={setOpen}
       testId="quality-tuning-toggle"
-      title={<>{t('exit.q.title')}{custom && <span className="muted"> · {t('exit.q.custom')}</span>}</>}
+      title={<>{t(mode === 'aggregate' ? 'exit.q.titleAgg' : 'exit.q.title')}{custom && <span className="muted"> · {t('exit.q.custom')}</span>}</>}
     >
       <div data-testid="quality-tuning">
         <FormGrid>
-          {FIELDS.map((f) => (
+          {fields.map((f) => (
             <FormGroup key={f.key} label={t(f.label)}>
               <Input
                 type="number"
@@ -91,7 +105,7 @@ export function QualityTuningFields({ value, onChange }: { value?: QualityTuning
                 max={f.max}
                 step={f.step ?? 1}
                 value={draft[f.key] ?? ''}
-                placeholder={String(f.auto)}
+                placeholder={typeof f.auto === 'number' ? String(f.auto) : t(f.auto)}
                 prefix={f.prefix}
                 suffix={f.suffix || undefined}
                 error={invalid(f, draft[f.key])}

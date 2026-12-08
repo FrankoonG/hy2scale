@@ -6,8 +6,9 @@ import (
 	"strings"
 )
 
-// Quality: a quality exit's own settings. Every field is optional; an
-// absent one keeps the automatic behaviour.
+// Quality: a quality or aggregate exit's own settings (aggregate keeps
+// light connections on one path the quality way). Every field is optional;
+// an absent one keeps the automatic behaviour.
 type Quality struct {
 	// unusable above BadRatio × the path's usual RTT + BadExtraMS
 	BadRatio   float64 `yaml:"bad_ratio,omitempty" json:"bad_ratio,omitempty"`
@@ -27,21 +28,27 @@ type Quality struct {
 	MaxUpS   float64 `yaml:"max_up_s,omitempty" json:"max_up_s,omitempty"`
 	// warm standby connections per connection (0 = none)
 	Standby *int `yaml:"standby,omitempty" json:"standby,omitempty"`
+	// aggregate: the most bulk traffic may take of the interactive path, in
+	// percent of its peak rate (0 = none; absent = automatic, by its delay)
+	InteractiveShare *int `yaml:"interactive_share,omitempty" json:"interactive_share,omitempty"`
 }
 
 // Empty: nothing set.
 func (q *Quality) Empty() bool { return q == nil || *q == (Quality{}) }
 
+func isAggregate(mode string) bool { return mode == "aggregate" || mode == "speed" }
+
 // QualityLimits: the accepted range of each field.
 var QualityLimits = struct {
 	BadRatio, LossLive, LossNew, UpS, StuckUpS, MaxUpS [2]float64
 	BadExtraMS, StuckMS, BaselineMin, Standby          [2]int
+	InteractiveShare                                   [2]int
 }{
 	BadRatio: [2]float64{1.2, 10}, BadExtraMS: [2]int{0, 5000},
 	LossLive: [2]float64{1, 50}, LossNew: [2]float64{0.5, 50},
 	StuckMS: [2]int{100, 10000}, BaselineMin: [2]int{1, 60},
 	UpS: [2]float64{0.5, 600}, StuckUpS: [2]float64{0.5, 600}, MaxUpS: [2]float64{1, 3600},
-	Standby: [2]int{0, 6},
+	Standby: [2]int{0, 6}, InteractiveShare: [2]int{0, 100},
 }
 
 // Check validates q (nil = fine); the error names the field.
@@ -82,6 +89,7 @@ func (q *Quality) Check() (field string, err error) {
 		{"stuck_up_s", f("stuck_up_s", q.StuckUpS, L.StuckUpS)},
 		{"max_up_s", f("max_up_s", q.MaxUpS, L.MaxUpS)},
 		{"standby", i("standby", q.Standby, L.Standby)},
+		{"interactive_share", i("interactive_share", q.InteractiveShare, L.InteractiveShare)},
 	} {
 		if c.err != nil {
 			return c.name, c.err
@@ -93,10 +101,19 @@ func (q *Quality) Check() (field string, err error) {
 	return "", nil
 }
 
-// ForMode: q kept only for quality mode, and only when something is set.
+// ForMode: q kept only for quality and aggregate mode (interactive_share
+// only for aggregate), and only when something is set.
 func (q *Quality) ForMode(mode string) *Quality {
-	if mode != "quality" && mode != "stability" || q.Empty() {
+	if mode != "quality" && mode != "stability" && !isAggregate(mode) || q.Empty() {
 		return nil
+	}
+	if !isAggregate(mode) && q.InteractiveShare != nil {
+		c := *q
+		c.InteractiveShare = nil
+		if c.Empty() {
+			return nil
+		}
+		return &c
 	}
 	return q
 }

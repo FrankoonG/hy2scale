@@ -289,12 +289,20 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
           {exitIfaces && !exitIfaces.length && <span className="exit-iface-note">{t('exit.ifaceNone')}</span>}
         </div>
       )}
-      {tuning && mode === 'quality' && (
-        <QualityTuningFields value={value.quality}
+      {tuning && (mode === 'quality' || mode === 'aggregate') && (
+        <QualityTuningFields value={value.quality} mode={mode}
           onChange={(q) => onChange({ paths: items.map((it) => it.value), mode, quality: q, iface: value.iface })} />
       )}
     </FormGroup>
   );
+}
+
+/** The settings kept for a mode: quality and aggregate only; interactive_share only for aggregate. */
+function tuningFor(mode: ExitPathValue['mode'], q?: QualityTuning): QualityTuning | undefined {
+  if (!q || (mode !== 'quality' && mode !== 'aggregate')) return undefined;
+  if (mode === 'aggregate' || q.interactive_share === undefined) return q;
+  const { interactive_share: _drop, ...rest } = q;
+  return Object.keys(rest).length ? rest : undefined;
 }
 
 /** Extract exit_via (first path) and exit_paths/exit_mode for API */
@@ -304,7 +312,7 @@ export function exitPathToApi(val: ExitPathValue) {
     exit_via: filtered[0] || '',
     exit_paths: filtered.length > 1 ? filtered : undefined,
     exit_mode: val.mode || undefined,
-    exit_quality: val.mode === 'quality' ? val.quality : undefined,
+    exit_quality: tuningFor(val.mode, val.quality),
     exit_iface: commonExit(val.paths) ? val.iface || '' : '',
   };
 }

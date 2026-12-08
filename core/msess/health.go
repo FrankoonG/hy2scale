@@ -149,6 +149,11 @@ func (pr *Prober) Load(name string, n uint64) {
 	st.loadBytes += n
 	if d := now.Sub(st.loadAt); d >= 500*time.Millisecond {
 		rate := float64(st.loadBytes) / d.Seconds()
+		st.loadRate = rate
+		if st.ad != nil {
+			st.ad.bulkRate = float64(st.ad.bulkBytes) / d.Seconds()
+			st.ad.bulkBytes = 0
+		}
 		st.peakRate = max(rate, st.peakRate*math.Exp(-d.Seconds()/PeakDecay.Seconds()))
 		if rate >= PathLoadRate {
 			st.loadedUntil = now.Add(2 * time.Second)
@@ -158,6 +163,15 @@ func (pr *Prober) Load(name string, n uint64) {
 		}
 		st.loadBytes, st.loadAt = 0, now
 	}
+}
+
+// loadRateLocked: this node's bytes/s over the path lately (0 once nothing
+// was reported for a while).
+func (st *probeState) loadRateLocked(now time.Time) float64 {
+	if now.Sub(st.loadAt) > 1500*time.Millisecond {
+		return 0
+	}
+	return st.loadRate
 }
 
 // addSampleLocked records one RTT sample (prober lock held).
@@ -272,7 +286,10 @@ func (st *probeState) judgeLocked(now time.Time, t *Tuning, v *healthView) PathH
 		// no sample for long, and no PING still waiting within its timeout
 		return PathHealth{State: HealthBad, Failed: true}
 	}
-	h := PathHealth{Base: st.baselineLocked(now, t.baselineWindow()), Loaded: st.loaded(now)}
+	// a gated path (adaptive.go) queues only what this node's gate lets
+	// through: its RTT under this node's traffic is this node's doing
+	gated := now.Before(st.gatedUntil) && st.loadRateLocked(now) >= PathCarryRate
+	h := PathHealth{Base: st.baselineLocked(now, t.baselineWindow()), Loaded: st.loaded(now) || gated}
 	var last []time.Duration
 	for _, s := range st.short[max(0, n-3):] {
 		last = append(last, s.rtt)

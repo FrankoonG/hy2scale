@@ -160,6 +160,13 @@ const (
 	fRst   = 6 // msg
 	fRole  = 7 // active(1)
 	fDgram = 8 // crc32c(4) datagram (packet sessions; unreliable, no ACK)
+	fSched = 9 // flags(1) cap(4): adaptive sessions — may the receiving end send DATA on this subflow, and how fast
+)
+
+// fSched flags.
+const (
+	schedCarry   = 0x01 // the subflow carries data
+	schedRequeue = 0x02 // not carrying any more: resend what it has in flight elsewhere
 )
 
 const ackFinDelivered = 0x01 // ACK flag: your FIN was delivered to my consumer
@@ -184,7 +191,7 @@ func readFrame(r *bufio.Reader, buf []byte) (frame, error) {
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return frame{}, err
 	}
-	if h[0] != frameMagic || h[1] < fData || h[1] > fDgram {
+	if h[0] != frameMagic || h[1] < fData || h[1] > fSched {
 		return frame{}, errBadFrame
 	}
 	n := int(binary.BigEndian.Uint16(h[6:8]))

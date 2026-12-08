@@ -443,7 +443,7 @@ func (s *Server) normalizeKind(w http.ResponseWriter, u *app.UserConfig, old *ap
 }
 
 // exitQuality validates a quality exit's own settings (400 on a bad value)
-// and keeps them only in quality mode.
+// and keeps them only in quality and aggregate mode.
 func exitQuality(w http.ResponseWriter, q **policy.Quality, mode string) bool {
 	if _, err := (*q).Check(); err != nil {
 		http.Error(w, "exit_quality: "+err.Error(), 400)

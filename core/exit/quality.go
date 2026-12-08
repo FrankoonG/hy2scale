@@ -33,5 +33,11 @@ func TuningOf(q *policy.Quality) msess.Tuning {
 			t.Standby = -1
 		}
 	}
+	if q.InteractiveShare != nil {
+		t.InteractiveShare = *q.InteractiveShare
+		if *q.InteractiveShare == 0 {
+			t.InteractiveShare = -1
+		}
+	}
 	return t
 }

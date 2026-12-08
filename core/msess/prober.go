@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"net"
 	"sort"
 	"sync"
@@ -50,10 +51,15 @@ func (p Path) open(ctx context.Context, h hello) (net.Conn, error) {
 // Prober keeps a live RTT estimate per path using one long-lived probe
 // stream each. Shared by every session of an ingress node.
 type Prober struct {
-	mu     sync.Mutex
-	paths  map[string]*probeState
-	logf   func(string, ...any)
-	closed bool
+	mu    sync.Mutex
+	paths map[string]*probeState
+	// adaptive aggregate (adaptive.go): interactive path per group, exits
+	// that refused ModeAdaptive
+	inter          map[string]string
+	legacyAdaptive map[string]time.Time
+	gates          map[string]*gate
+	logf           func(string, ...any)
+	closed         bool
 }
 
 type probeState struct {
@@ -78,7 +84,10 @@ type probeState struct {
 	loadAt      time.Time
 	loadedUntil time.Time
 	carryUntil  time.Time
-	peakRate    float64   // bytes/s, decaying (PeakDecay)
+	peakRate    float64 // bytes/s, decaying (PeakDecay)
+	loadRate    float64 // bytes/s over the last load window
+	gatedUntil  time.Time // behind an adaptive gate (adaptive.go) until then
+	ad          *adaptivePath
 	firstAt     time.Time // first sample
 	pingDue     time.Time // the PING in flight times out then
 }
@@ -134,6 +143,12 @@ type PathScore struct {
 	Hot     bool    `json:"hot"`
 	Lossy   bool    `json:"lossy"`
 	Loaded  bool    `json:"loaded"`
+	// adaptive aggregate: this node's rate over the path, of it bulk, its
+	// peak, and the bulk cap while it is an interactive path (KiB/s)
+	LoadKiBs float64 `json:"load_kibs"`
+	BulkKiBs float64 `json:"bulk_kibs,omitempty"`
+	PeakKiBs float64 `json:"peak_kibs,omitempty"`
+	ICapKiBs float64 `json:"icap_kibs,omitempty"`
 }
 
 // Snapshot lists every tracked path (diagnostics).
@@ -149,6 +164,16 @@ func (pr *Prober) Snapshot() []PathScore {
 			Spike: h.Spike, UsableS: h.Usable.Round(100 * time.Millisecond).Seconds(), Hot: st.hot(now), Lossy: h.Lossy, Loaded: h.Loaded}
 		if !st.sampled.IsZero() {
 			ps.AgeS = time.Since(st.sampled).Round(100 * time.Millisecond).Seconds()
+		}
+		ps.LoadKiBs = math.Round(st.loadRateLocked(now) / 1024)
+		ps.PeakKiBs = math.Round(st.peakRate / 1024)
+		if ad := st.ad; ad != nil {
+			if now.Sub(st.loadAt) < 1500*time.Millisecond {
+				ps.BulkKiBs = math.Round(ad.bulkRate / 1024)
+			}
+			if len(ad.spread) > 0 {
+				ps.ICapKiBs = math.Round(ad.icap / 1024)
+			}
 		}
 		out = append(out, ps)
 	}
