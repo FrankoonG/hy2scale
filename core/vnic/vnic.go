@@ -11,6 +11,8 @@
 package vnic
 
 import (
+	"github.com/FrankoonG/hy2scale/core/pnat"
+
 	"crypto/rand"
 	"net"
 	"net/netip"
@@ -73,7 +75,8 @@ type Status struct {
 	IPv4             FamilyStatus
 	IPv6             FamilyStatus
 	RxBytes, TxBytes uint64
-	GSO              bool // TCP leaves as 64 KiB frames the kernel segments (host GSO)
+	GSO              bool        // TCP leaves as 64 KiB frames the kernel segments (host GSO)
+	Packet           *pnat.Stats // packet sessions (nil: none started)
 }
 
 // Family states.

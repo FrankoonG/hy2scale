@@ -501,7 +501,8 @@ type linkEP struct {
 	sa      [4]unix.RawSockaddrLinklayer // per ethertype: ipv4, ipv6, arp, vlan
 	txErrCh chan struct{}
 
-	g       gro.GRO // rx goroutine only
+	hook    atomic.Pointer[func(ip []byte, gso int) bool] // packet NAT (packet_linux.go)
+	g       gro.GRO                                       // rx goroutine only
 	rxBytes atomic.Uint64
 	txBytes atomic.Uint64
 	rxDrops atomic.Uint64
@@ -816,9 +817,10 @@ func (l *linkEP) deliver(frame []byte, status uint32, vh []byte) {
 		return
 	}
 	et := binary.BigEndian.Uint16(frame[12:14])
+	end, gso := len(frame), 0
 	switch et {
 	case uint16(header.IPv4ProtocolNumber), uint16(header.IPv6ProtocolNumber):
-		end := ipEnd(frame, et)
+		end = ipEnd(frame, et)
 		if end < 0 {
 			l.rxDrops.Add(1)
 			return
@@ -841,7 +843,9 @@ func (l *linkEP) deliver(frame []byte, status uint32, vh []byte) {
 				valid = true
 			}
 			switch gsoType {
-			case vnetGSONone, vnetGSOTCPv4, vnetGSOTCPv6:
+			case vnetGSONone:
+			case vnetGSOTCPv4, vnetGSOTCPv6:
+				gso = int(ne.Uint16(vh[4:]))
 			case vnetGSOUDPL4:
 				l.segmentUDP(frame[:end], et, int(ne.Uint16(vh[4:])))
 				return
@@ -862,6 +866,9 @@ func (l *linkEP) deliver(frame []byte, status uint32, vh []byte) {
 	case uint16(header.ARPProtocolNumber):
 		l.rxBytes.Add(uint64(len(frame)))
 	default:
+		return
+	}
+	if et != uint16(header.ARPProtocolNumber) && l.natHook(frame[ethHdrLen:end], gso) {
 		return
 	}
 	l.enqueue(frame, et)
@@ -987,6 +994,9 @@ func (l *linkEP) segmentUDP(frame []byte, et uint16, gso int) {
 			c = 0xffff
 		}
 		be.PutUint16(u[6:], c)
+		if l.natHook(seg[ethHdrLen:], 0) {
+			continue
+		}
 		l.enqueue(seg, et)
 	}
 }

@@ -2500,6 +2500,9 @@ func (o *nodeOutbound) TCP(_ context.Context, authID, peerAddr, actualAddr strin
 	// hy2 users follow their exit route like every other protocol, and get
 	// a device row with live accounting.
 	t := o.app.accessTarget(authID, actualAddr)
+	if t.packet {
+		return nil, errors.New("packet sessions are datagram flows")
+	}
 	actualAddr = t.addr
 	af := beginUserFlowStr(audit.InHy2, "tcp", strings.TrimPrefix(authID, "user:"), peerAddr, actualAddr)
 	if err := o.app.hy2UserUsable(authID); err != nil {
@@ -2535,6 +2538,9 @@ func (o *nodeOutbound) hy2UserTCP(ctx context.Context, authID, peerAddr, actualA
 
 func (o *nodeOutbound) UDP(_ context.Context, authID, peerAddr, reqAddr string) (hyserver.UDPConn, error) {
 	t := o.app.accessTarget(authID, reqAddr)
+	if t.packet {
+		return o.packetSession(authID, peerAddr, reqAddr, t)
+	}
 	nw := "udp"
 	if t.echo {
 		nw = "icmp"
@@ -2565,13 +2571,14 @@ func (o *nodeOutbound) UDP(_ context.Context, authID, peerAddr, reqAddr string) 
 
 // accessTags: what a node reaching this one with a user's credentials (node
 // access) adds to a target it sends here as its exit: its restrictions, its
-// choice of this node's interface, the ICMP echo mark. Other users' targets
-// are taken as they are.
+// choice of this node's interface, the ICMP echo mark, the packet session
+// mark. Other users' targets are taken as they are.
 type accessTags struct {
 	addr     string
 	restrict proto.Restrict
 	iface    string
 	echo     bool
+	packet   bool
 }
 
 func (a *App) accessTarget(authID, addr string) accessTags {
@@ -2586,6 +2593,7 @@ func (a *App) accessTarget(authID, addr string) accessTags {
 	t.addr, t.restrict = proto.ParseRestrict(addr)
 	t.addr, t.iface = proto.ParseEgress(t.addr)
 	t.addr, t.echo = proto.ParseEcho(t.addr)
+	t.addr, t.packet = proto.ParsePacket(t.addr)
 	return t
 }
 

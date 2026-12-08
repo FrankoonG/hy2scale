@@ -11,6 +11,8 @@
 package iface
 
 import (
+	"github.com/FrankoonG/hy2scale/core/pnat"
+
 	"context"
 	"fmt"
 	"log"
@@ -187,6 +189,20 @@ func (m *Manager) Close() {
 	for _, i := range all {
 		i.Close()
 	}
+}
+
+// PacketNAT: the NAT of child name for packet sessions (core/pnat), started
+// on first use; it ends with the interface (a restarted child has a new
+// one).
+func (m *Manager) PacketNAT(name string) (*pnat.NAT, error) {
+	if !m.IsChild(name) {
+		return nil, fmt.Errorf("%s is not a built-in child interface", name)
+	}
+	i := m.Child(name)
+	if i == nil {
+		return nil, fmt.Errorf("interface %s is not running", name)
+	}
+	return i.PacketNAT()
 }
 
 // Renew renews a child's DHCP lease.

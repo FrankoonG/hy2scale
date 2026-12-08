@@ -52,6 +52,7 @@ func (a *App) exitIfaces() []proto.ExitIface {
 func (a *App) applyExitIfacesAttr() {
 	b, _ := json.Marshal(a.exitIfaces())
 	a.node.SetAttr(proto.AttrExitIfaces, b)
+	a.applyPacketExitAttr()
 }
 
 // runExitIfacesAttr keeps the published interfaces current (their state and

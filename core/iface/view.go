@@ -1,6 +1,8 @@
 package iface
 
 import (
+	"github.com/FrankoonG/hy2scale/core/pnat"
+
 	"errors"
 	"fmt"
 	"net"
@@ -49,7 +51,7 @@ type Usable struct {
 // IfaceView is one interface in GET /api/interfaces.
 type IfaceView struct {
 	Name            string                 `json:"name"`
-	Kind            string                 `json:"kind"` // physical | system | child
+	Kind            string                 `json:"kind"`           // physical | system | child
 	Role            string                 `json:"role,omitempty"` // UniFi OS: wan | lan
 	Parent          string                 `json:"parent"`
 	Container       bool                   `json:"container"`
@@ -72,6 +74,9 @@ type IfaceView struct {
 	// GSO: a built-in child sends TCP as large frames the kernel segments
 	// (only on a parent that takes them)
 	GSO bool `json:"gso,omitempty"`
+	// Packet: a built-in child's packet sessions (other nodes' devices
+	// leaving through it with user-space NAT; nil: none started).
+	Packet *pnat.Stats `json:"packet,omitempty"`
 }
 
 // InterfacesView is GET /api/interfaces.
@@ -221,6 +226,7 @@ func (m *Manager) childView(c InterfaceConfig, i *vnic.Iface, startErr error) If
 		v.Up, v.Error = st.Up, st.Error
 		v.RxBytes, v.TxBytes = st.RxBytes, st.TxBytes
 		v.GSO = st.GSO
+		v.Packet = st.Packet
 	} else if startErr != nil {
 		v.Error = startErr.Error()
 	}

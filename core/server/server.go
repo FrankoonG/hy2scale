@@ -289,6 +289,9 @@ func (o *outbound) UDP(info *hyserver.RequestInfo, reqAddr string) (hyserver.UDP
 	base, r := proto.ParseRestrict(reqAddr)
 	base, sel := proto.ParseEgress(base) // the sender's choice of exit interface
 	base, echo := proto.ParseEcho(base)  // an ICMP echo flow: answered by real pings
+	if _, packet := proto.ParsePacket(base); packet {
+		return nil, fmt.Errorf("packet sessions are for node access by user")
+	}
 	nw := "udp"
 	if echo {
 		nw = "icmp"

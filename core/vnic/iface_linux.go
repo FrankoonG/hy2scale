@@ -27,6 +27,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/FrankoonG/hy2scale/core/pnat"
 )
 
 const nicID tcpip.NICID = 1
@@ -69,6 +71,8 @@ type Iface struct {
 	notifyCh  chan struct{}
 	closeOnce sync.Once
 	reopens   atomic.Int32
+
+	nat *pnat.NAT // packet sessions (packet_linux.go), started on first use
 }
 
 func validate(cfg *Config) error {
@@ -681,6 +685,7 @@ func (i *Iface) statusLocked(counters bool) Status {
 		IPv6:  i.v6StatusLocked(),
 		GSO:   i.link.gso,
 	}
+	st.Packet = i.packetStatsLocked()
 	st.IPv4.Addrs = slices.Clone(i.v4.Addrs)
 	st.IPv4.DNS = slices.Clone(i.v4.DNS)
 	if i.closed {
@@ -900,7 +905,12 @@ func (i *Iface) Close() error {
 		}
 		i.mu.Lock()
 		i.closed = true
+		nat := i.nat
 		i.mu.Unlock()
+		if nat != nil {
+			i.link.hook.Store(nil)
+			nat.Close()
+		}
 		i.cancel()
 		i.wg.Wait()
 		i.s.Destroy()

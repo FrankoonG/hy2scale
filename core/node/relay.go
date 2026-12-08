@@ -2143,7 +2143,9 @@ func (n *Node) dialUDPAndStream(ctx context.Context, peerName string, client hyc
 		}
 		af = n.BeginRelay(src, nw, base)
 		dctx := proto.ContextEcho(proto.ContextEgress(relaySource(audit.NewContext(ctx, af), peerName), sel), echo)
-		if r != 0 {
+		if _, packet := proto.ParsePacket(base); packet {
+			err = errors.New("relay: packet sessions are for node access by user")
+		} else if r != 0 {
 			udpConn, err = n.dialRestricted(dctx, "udp", base, r)
 		} else {
 			udpConn, err = n.dialPlain(dctx, "udp", base, 5*time.Second)

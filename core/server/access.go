@@ -220,6 +220,9 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 	base, cr := proto.ParseRestrict(target)
 	base, sel := proto.ParseEgress(base) // the client's choice of exit interface rides on
 	base, echo := proto.ParseEcho(base)  // and an ICMP echo flow's mark
+	if _, packet := proto.ParsePacket(base); packet {
+		return "", fmt.Errorf("packet sessions leave through the gateway itself: %w", ErrAccessRefused)
+	}
 	switch {
 	case proto.IsMsessAddr(base), exit.IsBondStream(base):
 	case full && (base == proto.StreamAPI || base == proto.StreamPunch || base == proto.StreamListPeer ||

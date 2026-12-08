@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+
+	"github.com/FrankoonG/hy2scale/core/pnat"
 )
 
 var errUnsupported = errors.New("vnic: built-in child interfaces need Linux")
@@ -26,8 +28,9 @@ func (i *Iface) PingConn(dst netip.Addr) (net.Conn, error) { return nil, errUnsu
 func (i *Iface) LookupIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
 	return nil, errUnsupported
 }
-func (i *Iface) Renew() error { return errUnsupported }
-func (i *Iface) Close() error { return nil }
+func (i *Iface) Renew() error                  { return errUnsupported }
+func (i *Iface) PacketNAT() (*pnat.NAT, error) { return nil, errUnsupported }
+func (i *Iface) Close() error                  { return nil }
 
 func CanCreate(parent string) error { return errUnsupported }
 func IsPhysical(name string) bool   { return false }
