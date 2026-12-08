@@ -74,10 +74,12 @@ func (pm *pathMgr) liveRateLocked(now time.Time) {
 // Live returns the session's live view.
 func (c *Conn) Live() LiveState {
 	pm, s := c.pm, c.s
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
+	// s.mu before pm.mu, as everywhere (a session's tick holds s.mu when it
+	// calls its path manager)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
 	now := time.Now()
 	st := LiveState{Mode: s.mode, Exit: pm.exit, Tuning: pm.cfg.Tuning,
 		Events: append([]LiveEvent(nil), pm.events...), Switches: pm.switches}
