@@ -3,7 +3,7 @@ module github.com/FrankoonG/hy2scale/core
 go 1.27.0
 
 require (
-	github.com/apernet/hysteria/core/v2 v2.13.0
+	github.com/apernet/hysteria/core/v2 v2.14.0
 	golang.org/x/net v0.60.0
 	golang.org/x/sys v0.48.0
 	gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c
@@ -11,7 +11,7 @@ require (
 
 require (
 	github.com/andybalholm/brotli v1.1.0 // indirect
-	github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c // indirect
+	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/klauspost/compress v1.17.9 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect

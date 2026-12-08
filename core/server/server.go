@@ -88,8 +88,8 @@ func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyser
 	})
 }
 
-// events stashes the auth ID and client address of each request for the
-// Outbound call that follows on the same goroutine (stash.go).
+// events passes connections on to ConnEvents (requests reach the Outbound
+// with their auth ID and client address: hyserver.RequestInfo).
 type events struct{ ev ConnEvents }
 
 func (e *events) Connect(addr net.Addr, id string, tx uint64) {
@@ -104,13 +104,11 @@ func (e *events) Disconnect(addr net.Addr, id string, err error) {
 	}
 }
 
-func (e *events) TCPRequest(addr net.Addr, id, reqAddr string) { stash(addr, id) }
+func (e *events) TCPRequest(addr net.Addr, id, reqAddr string) {}
 
-func (e *events) TCPError(addr net.Addr, id, reqAddr string, err error) { take() }
+func (e *events) TCPError(addr net.Addr, id, reqAddr string, err error) {}
 
-func (e *events) UDPRequest(addr net.Addr, id string, sessionID uint32, reqAddr string) {
-	stash(addr, id)
-}
+func (e *events) UDPRequest(addr net.Addr, id string, sessionID uint32, reqAddr string) {}
 
 func (e *events) UDPError(addr net.Addr, id string, sessionID uint32, err error) {}
 
@@ -124,12 +122,23 @@ type outbound struct {
 // CheckUDP: hysteria's per-destination check of a UDP session's later
 // packets. Every packet already goes through the session's WriteTo, which
 // applies our own policy, so nothing is refused here.
-func (o *outbound) CheckUDP(string) error { return nil }
+func (o *outbound) CheckUDP(*hyserver.RequestInfo, string) error { return nil }
 
-func (o *outbound) TCP(reqAddr string) (net.Conn, error) {
+// requester: the auth ID and client address of a request.
+func requester(info *hyserver.RequestInfo) (authID, peerAddr string) {
+	if info == nil {
+		return "", ""
+	}
+	if info.ClientAddr != nil {
+		peerAddr = info.ClientAddr.String()
+	}
+	return info.AuthID, peerAddr
+}
+
+func (o *outbound) TCP(info *hyserver.RequestInfo, reqAddr string) (net.Conn, error) {
 	// An old relay's "#bridge=<id>" tag comes off before anything else.
 	addr, _, bridged := relay.ParseBridgeAddr(reqAddr)
-	authID, peerAddr := take()
+	authID, peerAddr := requester(info)
 	if strings.HasPrefix(authID, UserPrefix) {
 		// A user credential never reaches mesh-internal streams (a via
 		// would take it past its own exit, register would make it a
@@ -247,8 +256,8 @@ func LocalTCP(ctx context.Context, ex *exit.Engine, addr string, bridged bool) (
 	return here(ctx, addr)
 }
 
-func (o *outbound) UDP(reqAddr string) (hyserver.UDPConn, error) {
-	authID, peerAddr := take()
+func (o *outbound) UDP(info *hyserver.RequestInfo, reqAddr string) (hyserver.UDPConn, error) {
+	authID, peerAddr := requester(info)
 	if strings.HasPrefix(authID, UserPrefix) {
 		if chain, target, ok := relay.ParseVia(reqAddr); ok {
 			g, err := o.grant(authID)

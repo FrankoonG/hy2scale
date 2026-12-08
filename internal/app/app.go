@@ -418,8 +418,6 @@ func (a *App) GetConfig() Config { return a.store.Get() }
 // ObjectCounts reports app-level live-object counts for /api/diag/runtime.
 func (a *App) ObjectCounts() map[string]int {
 	m := a.exit.Counts()
-	m["hy2_auth_stash"] = server.Stashed()
-	m["hy2_addr_stash"] = server.Stashed() // auth and address share one stash entry
 	m["sessions"] = a.Sessions.Count()
 	m["audit_open_flows"] = audit.OpenFlows()
 	return m
