@@ -11,6 +11,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/audit"
 	"github.com/FrankoonG/hy2scale/core/msess"
 	"github.com/FrankoonG/hy2scale/core/policy"
+	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
 // Owner: whose flow a session carries and how its exit group was decided
@@ -29,14 +30,20 @@ type routeMeta struct {
 	quality *policy.Quality
 	owner   *Owner
 	iface   string // the exit interface ("" = the exit's own choice)
+	again   func() (Route, bool)
 }
 
 // withRoute carries a route's own settings and owner to its session dials.
 func withRoute(ctx context.Context, r Route) context.Context {
-	if r.Quality.Empty() && r.Owner == nil && r.Iface == "" {
+	if r.Quality.Empty() && r.Owner == nil && r.Iface == "" && r.Again == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, routeKey{}, routeMeta{quality: r.Quality, owner: r.Owner, iface: r.Iface})
+	return context.WithValue(ctx, routeKey{}, routeMeta{quality: r.Quality, owner: r.Owner, iface: r.Iface, again: r.Again})
+}
+
+func againOf(ctx context.Context) func() (Route, bool) {
+	m, _ := ctx.Value(routeKey{}).(routeMeta)
+	return m.again
 }
 
 // egressOf: the exit interface the flow's route names ("" = none).
@@ -62,12 +69,21 @@ func ownerOf(ctx context.Context) *Owner {
 type liveSession struct {
 	conn  *msess.Conn
 	owner Owner
-	mode  string
+	mode  string   // quality, aggregate, or modeDirect (not in the live view)
 	paths []string // the exit group as configured
 	since time.Time
 	key   string            // its exit group (groupKey)
 	seen  map[string]uint64 // bytes per carrier already counted as usage
+	// Reroute: the route decided anew, the flow's restrictions and exit
+	// interface
+	again    func() (Route, bool)
+	restrict proto.Restrict
+	iface    string
 }
+
+// modeDirect: a direct-mode connection's session (one pinned exit chain):
+// rerouted like the others, not shown in the live view.
+const modeDirect = "direct"
 
 type liveRegistry struct {
 	mu      sync.Mutex
@@ -116,7 +132,7 @@ func (e *Engine) track(ctx context.Context, c *msess.Conn, mode string, exitVia 
 		paths = []string{exitVia}
 	}
 	ls := &liveSession{conn: c, owner: *o, mode: mode, paths: append([]string(nil), paths...), since: time.Now(),
-		seen: map[string]uint64{}}
+		seen: map[string]uint64{}, again: againOf(ctx), restrict: RestrictOf(ctx), iface: egressOf(ctx)}
 	ls.key = groupKey(ls.owner, mode, ls.paths)
 	r := &e.ms.live
 	r.mu.Lock()
@@ -179,6 +195,12 @@ func (e *Engine) usageLoop() {
 
 // addLocked adds what ls carried since it was last counted (r.mu held).
 func (r *liveRegistry) addLocked(ls *liveSession, st msess.LiveState, now time.Time) {
+	if ls.mode == modeDirect {
+		for _, p := range st.Paths {
+			ls.seen[p.Name] = p.Bytes // counted only once it is a quality / aggregate session
+		}
+		return
+	}
 	u := r.usage[ls.key]
 	if u == nil {
 		u = &groupUsage{mode: ls.mode, exit: st.Exit, hours: map[string][]hourBytes{}, last: now}
@@ -271,7 +293,7 @@ func (e *Engine) Live(match func(Owner) bool, idle *LiveIdle) []LiveGroup {
 	r.mu.Lock()
 	var list []*liveSession
 	for _, ls := range r.sess {
-		if match(ls.owner) {
+		if ls.mode != modeDirect && match(ls.owner) {
 			list = append(list, ls)
 		}
 	}

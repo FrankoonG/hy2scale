@@ -750,6 +750,7 @@
   "exit.q.auto": "자동",
   "live.loading": "불러오는 중…",
   "live.none": "현재 연결 없음",
+  "live.rerouteClosed": "연결 {{count}}개 종료: 출구가 경로에 없음",
   "live.connCount": "연결 {{count}}",
   "live.path": "경로",
   "live.state": "상태",

@@ -284,6 +284,7 @@ type proxyHandle struct {
 }
 
 type App struct {
+	reroute rerouteState // configuration changes reaching live connections (reroute.go)
 	persisters   sync.WaitGroup // shutdown-time flushers (see WaitPersisted)
 	store        *ConfigStore
 	node         *relay.Node
@@ -376,6 +377,7 @@ func New(dataDir string) (*App, error) {
 	a.refreshEgress()
 	a.installChildListen()
 	a.exit = exit.New(a.node, exitHost{a})
+	a.store.onChange = a.rerouteSoon
 	a.node.SetAddrBook(addrBook{a})
 	a.pol = policy.NewEngine()
 	a.initPolicy()
@@ -2163,7 +2165,7 @@ func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig) {
 	if ps := proxySel(pc); ps.set() {
 		sel = ps
 	}
-	rt := a.route(sel, a.userSrc(policy.KindSOCKS5, user, conn.RemoteAddr()), "tcp", addr)
+	rt := a.route(sel, a.userSrc(policy.KindSOCKS5, user, conn.RemoteAddr()), "tcp", addr).viaListener(pc)
 
 	af := beginUserFlow(audit.InSOCKS5, "tcp", Ident(username, userRow), conn.RemoteAddr(), addr)
 	dctx := audit.NewContext(withRestrict(context.Background(), a.userRestrict(username)), af)
@@ -2402,7 +2404,7 @@ func (a *App) handleHTTP(conn net.Conn, pc *ProxyConfig) {
 	// Dial remote
 	af := beginUserFlow(audit.InHTTP, "tcp", username, conn.RemoteAddr(), addr)
 	dctx := audit.NewContext(withRestrict(context.Background(), a.userRestrict(username)), af)
-	rt := a.route(sel, a.userSrc(policy.KindHTTP, user, conn.RemoteAddr()), "tcp", addr)
+	rt := a.route(sel, a.userSrc(policy.KindHTTP, user, conn.RemoteAddr()), "tcp", addr).viaListener(pc)
 	var remote net.Conn
 	if connectSniff {
 		remote, err = a.dialSniffedTCP(dctx, rt, addr, connectPeeked, connectWaited, isLoopbackAddr(conn.RemoteAddr()))

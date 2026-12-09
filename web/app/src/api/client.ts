@@ -1,3 +1,6 @@
+import { toast } from '@hy2scale/ui';
+import i18n from '@/i18n';
+
 const basePath = (window as any).__BASE__ || '';
 
 let getToken: () => string | null = () => null;
@@ -45,6 +48,10 @@ export async function api<T = any>(
     const text = await res.text();
     throw new ApiError(res.status, text || `HTTP ${res.status}`);
   }
+
+  // a change that closed live connections (their exit left their route)
+  const closed = Number(res.headers.get('X-Reroute-Closed') || 0);
+  if (closed > 0) toast.info(i18n.t('live.rerouteClosed', { count: closed }));
 
   const ct = res.headers.get('content-type') || '';
   if (ct.includes('application/json')) {

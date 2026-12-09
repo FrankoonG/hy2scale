@@ -245,6 +245,7 @@ type session struct {
 	gates     *gateTable // exit side: the ingress's path gates (gate.go)
 	nextSub   uint32
 	active    *subflow          // selector data carrier
+	canSwitch bool              // client: the exit takes fMode (Conn.Retarget)
 	pathBytes map[string]uint64 // payload bytes per path, both directions (live view)
 
 	// packet (datagram) sessions: UDP flows. Unreliable by design — only the
@@ -959,8 +960,11 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		s.lastDgram = time.Now()
 		s.cond.Broadcast()
 	case fSched:
-		if len(p) < 5 || s.mode != ModeAdaptive {
+		if len(p) < 5 {
 			return errBadFrame
+		}
+		if s.mode != ModeAdaptive {
+			return nil // sent on another subflow before a switch away from adaptive
 		}
 		sf.carry = p[0]&schedCarry != 0
 		sf.capRate = float64(binary.BigEndian.Uint32(p[1:5]))
@@ -979,6 +983,16 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 			sf.infl = nil
 		}
 		s.cond.Broadcast()
+	case fMode:
+		if len(p) < 1 || !s.isServer {
+			return errBadFrame
+		}
+		if m := Mode(p[0]); m != s.mode {
+			if m != ModeSelector && m != ModeAdaptive || s.mode == ModeBond {
+				return fmt.Errorf("msess: no switch from mode %d to %d", s.mode, m)
+			}
+			s.switchModeLocked(m, sf)
+		}
 	case fRole:
 		if len(p) < 1 {
 			return errBadFrame
@@ -995,6 +1009,40 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		}
 	}
 	return nil
+}
+
+// switchModeLocked moves the session to mode m (Conn.Retarget; the exit on
+// fMode) with act as its only carrier: what the others hold is sent again
+// on it (the receiver drops what arrives twice). The ingress's path manager
+// then spreads it again as the new mode does.
+func (s *session) switchModeLocked(m Mode, act *subflow) {
+	s.mode = m
+	for _, o := range s.subs {
+		if o.dead {
+			continue
+		}
+		if o != act {
+			for _, sp := range o.infl {
+				s.requeueLocked(sp)
+			}
+			o.infl = nil
+		}
+		o.suspect = false
+		switch m {
+		case ModeSelector:
+			o.carry = false
+			o.setGateLocked(nil, 0)
+		case ModeAdaptive:
+			o.carry = o == act
+			o.told, o.toldCarry = true, o.carry // as the exit now has it
+		}
+	}
+	s.active = act
+	if s.finOn != nil && s.finOn != act {
+		s.finOn = nil
+	}
+	s.reAck = true
+	s.cond.Broadcast()
 }
 
 func (s *session) onDataLocked(off uint64, data []byte) {

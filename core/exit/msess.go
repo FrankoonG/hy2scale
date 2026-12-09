@@ -462,6 +462,7 @@ func (e *Engine) dialMsessDirect(ctx context.Context, parts []string, addr strin
 	if err != nil {
 		return nil, true, err
 	}
+	e.track(ctx, c, modeDirect, strings.Join(parts, "/"), nil)
 	return c, true, nil
 }
 

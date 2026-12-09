@@ -154,6 +154,7 @@ type ConfigStore struct {
 	cfg      Config
 	path     string
 	loadedBy string // the version that wrote the config read at start ("" = 1.4.5 or older)
+	onChange func() // after every Update (outside the lock)
 }
 
 func NewConfigStore(cfg Config, persistPath string) *ConfigStore {
@@ -172,9 +173,14 @@ func (s *ConfigStore) Get() Config {
 
 func (s *ConfigStore) Update(fn func(*Config)) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	fn(&s.cfg)
-	return s.persist()
+	err := s.persist()
+	hook := s.onChange
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return err
 }
 
 func (s *ConfigStore) persist() error {

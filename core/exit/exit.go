@@ -55,6 +55,10 @@ type Route struct {
 	// Iface: the exit node's interface (and source address, "eth0/1.2.3.4")
 	// the flow leaves through; "" = the exit's own choice
 	Iface string
+	// Again decides the flow's route anew under the current configuration
+	// (Engine.Reroute); ok=false: the flow's source no longer exists. nil:
+	// the flow keeps its route.
+	Again func() (r Route, ok bool)
 }
 
 // Engine dials flows to their exits and serves the exit side.

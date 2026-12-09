@@ -77,12 +77,19 @@ func (sv *Server) Handle(conn net.Conn) {
 		sv.mu.Lock()
 		s := sv.sessions[h.sid]
 		sv.mu.Unlock()
-		if s == nil || h.mode != s.mode {
+		if s == nil {
 			writeHelloAck(conn, helloAck{status: stUnknown, msg: "unknown session"})
 			conn.Close()
 			return
 		}
 		s.mu.Lock()
+		if h.mode != s.mode {
+			// a join the ingress started before it switched the mode
+			s.mu.Unlock()
+			writeHelloAck(conn, helloAck{status: stRefused, msg: refusedModeChanged})
+			conn.Close()
+			return
+		}
 		s.onAckLocked(h.rxNext, 0)
 		rx := s.rRead
 		dead := s.dead
@@ -92,7 +99,7 @@ func (sv *Server) Handle(conn net.Conn) {
 			conn.Close()
 			return
 		}
-		if writeHelloAck(conn, helloAck{status: stOK, rxNext: rx}) != nil {
+		if writeHelloAck(conn, helloAck{status: stOK, rxNext: rx, msg: ackCaps}) != nil {
 			conn.Close()
 			return
 		}
@@ -173,7 +180,7 @@ func (sv *Server) open(conn net.Conn, br *bufio.Reader, h hello) {
 	delete(sv.pending, h.sid)
 	sv.sessions[h.sid] = s
 	sv.mu.Unlock()
-	if writeHelloAck(conn, helloAck{status: stOK}) != nil {
+	if writeHelloAck(conn, helloAck{status: stOK, msg: ackCaps}) != nil {
 		conn.Close()
 		target.Close()
 		s.abort(errors.New("handshake write failed"))

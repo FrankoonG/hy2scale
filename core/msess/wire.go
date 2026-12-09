@@ -152,16 +152,24 @@ const (
 )
 
 const (
-	fData  = 1 // off(8) crc32c(4) bytes
-	fAck   = 2 // next(8) flags(1)
-	fPing  = 3 // id(4) t(8)
-	fPong  = 4 // id(4) t(8)
-	fFin   = 5 // off(8)
-	fRst   = 6 // msg
-	fRole  = 7 // active(1)
-	fDgram = 8 // crc32c(4) datagram (packet sessions; unreliable, no ACK)
-	fSched = 9 // flags(1) cap(4): adaptive sessions — may the receiving end send DATA on this subflow, and how fast
+	fData  = 1  // off(8) crc32c(4) bytes
+	fAck   = 2  // next(8) flags(1)
+	fPing  = 3  // id(4) t(8)
+	fPong  = 4  // id(4) t(8)
+	fFin   = 5  // off(8)
+	fRst   = 6  // msg
+	fRole  = 7  // active(1)
+	fDgram = 8  // crc32c(4) datagram (packet sessions; unreliable, no ACK)
+	fSched = 9  // flags(1) cap(4): adaptive sessions — may the receiving end send DATA on this subflow, and how fast
+	fMode  = 10 // mode(1): the session switches mode; the subflow it arrives on carries (Conn.Retarget)
 )
+
+// ackCaps: the HELLO_ACK message of an accepted open or join from an exit
+// that takes fMode (an older exit sends none and closes on unknown frames).
+const ackCaps = "caps:mode"
+
+// refusedModeChanged: a join started before the session switched modes.
+const refusedModeChanged = "mode changed"
 
 // fSched flags.
 const (
@@ -191,7 +199,7 @@ func readFrame(r *bufio.Reader, buf []byte) (frame, error) {
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return frame{}, err
 	}
-	if h[0] != frameMagic || h[1] < fData || h[1] > fSched {
+	if h[0] != frameMagic || h[1] < fData || h[1] > fMode {
 		return frame{}, errBadFrame
 	}
 	n := int(binary.BigEndian.Uint16(h[6:8]))

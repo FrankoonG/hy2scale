@@ -750,6 +750,7 @@
   "exit.q.auto": "自动",
   "live.loading": "加载中…",
   "live.none": "当前无连接",
+  "live.rerouteClosed": "已断开 {{count}} 个连接：其出口已不在路由中",
   "live.connCount": "连接 {{count}}",
   "live.path": "路径",
   "live.state": "状态",

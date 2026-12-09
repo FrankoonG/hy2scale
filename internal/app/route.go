@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/FrankoonG/hy2scale/core/audit"
 	"github.com/FrankoonG/hy2scale/core/exit"
@@ -177,11 +178,25 @@ type routed struct {
 	done    bool
 	d       policy.Decision
 	owner   exit.Owner // whose flow (live view)
+	// the selection it was decided with, its source and (SOCKS5 / HTTP)
+	// listener: to decide it anew after a configuration change (again)
+	sel     exitSel
+	src     flowSrc
+	inbound string
 }
 
 func (a *App) route(sel exitSel, src flowSrc, network, addr string) *routed {
 	return &routed{a: a, start: sel.start(), c: a.newPolicyConn(src, network, addr), network: network, addr: addr,
-		owner: exit.Owner{Kind: src.kind, ID: src.user, Set: sel.policy}}
+		owner: exit.Owner{Kind: src.kind, ID: src.user, Set: sel.policy}, sel: sel, src: src}
+}
+
+// viaListener: the flow came in on listener pc, whose own selection (when
+// set) overrides the user's.
+func (r *routed) viaListener(pc *ProxyConfig) *routed {
+	if pc != nil {
+		r.inbound = pc.ID
+	}
+	return r
 }
 
 // forEcho: an ICMP echo flow (proto.EchoFrom) is dialled as a datagram
@@ -219,14 +234,41 @@ func denyErr(ctx context.Context, d policy.Decision) error {
 
 // exitRoute: the exit terminal of the decision as an exit route, with the
 // flow's owner and the rule that gave it.
-func (r *routed) exitRoute() exit.Route {
-	t := r.d.Terminal
-	o := r.owner
-	if n := len(r.d.Chain); n > 0 {
-		h := r.d.Chain[n-1]
+func (r *routed) exitRoute(ctx context.Context) exit.Route {
+	rt := routeOf(r.d, r.owner)
+	rt.Again = r.again(ctx)
+	return rt
+}
+
+func routeOf(d policy.Decision, o exit.Owner) exit.Route {
+	t := d.Terminal
+	if n := len(d.Chain); n > 0 {
+		h := d.Chain[n-1]
 		o.Policy, o.PolicyName, o.Rule, o.RuleName = h.Policy, h.PolicyName, h.Rule, h.RuleName
 	}
 	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality, Owner: &o, Iface: t.ExitIface}
+}
+
+// again decides the flow anew under the current configuration (its
+// source's selection now, the policy now) — exit.Engine.Reroute after a
+// change. Not through an exit any more: Exit "".
+func (r *routed) again(ctx context.Context) func() (exit.Route, bool) {
+	base := context.WithoutCancel(ctx)
+	return func() (exit.Route, bool) {
+		sel, ok := r.a.currentSel(r.sel, r.src, r.inbound)
+		if !ok {
+			return exit.Route{}, false
+		}
+		dctx, cancel := context.WithTimeout(base, 3*time.Second)
+		defer cancel()
+		d := r.a.pol.Evaluate(dctx, r.c, sel.start())
+		if d.Terminal.Type != policy.TermExit || len(d.Terminal.Paths) == 0 {
+			return exit.Route{}, true
+		}
+		o := r.owner
+		o.Set = sel.policy
+		return routeOf(d, o), true
+	}
 }
 
 // dial executes the decision.
@@ -242,7 +284,7 @@ func (r *routed) dial(ctx context.Context) (net.Conn, error) {
 		if r.c.DstHost == "" && r.c.Sniffed != "" {
 			target = net.JoinHostPort(r.c.Sniffed, addrPort(r.addr))
 		}
-		return r.a.exit.Dial(ctx, r.exitRoute(), r.network, target)
+		return r.a.exit.Dial(ctx, r.exitRoute(ctx), r.network, target)
 	}
 	addr := r.addr
 	if r.rewrite {
@@ -274,7 +316,7 @@ func (r *routed) routeFunc(ctx context.Context) exit.RouteFunc {
 		case policy.TermDeny:
 			return exit.Route{}, denyErr(ctx, d)
 		case policy.TermExit:
-			return r.exitRoute(), nil
+			return r.exitRoute(ctx), nil
 		}
 		return exit.Route{}, nil
 	}

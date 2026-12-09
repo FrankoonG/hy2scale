@@ -84,6 +84,10 @@ func (c *Conn) Exit() string { return c.pm.exit }
 // Done is closed when the session has fully ended.
 func (c *Conn) Done() <-chan struct{} { return c.s.done }
 
+// Abort ends the session at once (both ends): the application's reads and
+// writes fail with err.
+func (c *Conn) Abort(err error) { c.s.abort(err) }
+
 type sessAddr string
 
 func (a sessAddr) Network() string { return "msess" }
@@ -173,7 +177,7 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 			if packet {
 				kind = kindOpenPacket
 			}
-			conn, br, err := handshake(ctx, p, hello{kind: kind, sid: sid, sub: 1, mode: cfg.Mode,
+			conn, br, caps, err := handshake(ctx, p, hello{kind: kind, sid: sid, sub: 1, mode: cfg.Mode,
 				grace: uint16(grace / time.Second), target: cfg.Target})
 			if err != nil {
 				var de *DialError
@@ -200,6 +204,7 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 			s.mu.Lock()
 			s.orphan = grace
 			s.packet = packet
+			s.canSwitch = caps
 			s.lastDgram = time.Now()
 			s.mu.Unlock()
 			pm := &pathMgr{s: s, cfg: cfg, exit: exit, paths: group, backoff: map[string]time.Time{},
@@ -236,13 +241,19 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 	return nil, fmt.Errorf("msess: no usable path: %w", lastErr)
 }
 
-// handshake dials p and performs HELLO / HELLO_ACK.
-func handshake(ctx context.Context, p Path, h hello) (net.Conn, *bufio.Reader, error) {
+// handshake dials p and performs HELLO / HELLO_ACK; caps: the exit takes
+// fMode (Conn.Retarget may switch the session's mode).
+func handshake(ctx context.Context, p Path, h hello) (c net.Conn, br *bufio.Reader, caps bool, err error) {
+	c, br, a, err := handshakeAck(ctx, p, h)
+	return c, br, err == nil && a.msg == ackCaps, err
+}
+
+func handshakeAck(ctx context.Context, p Path, h hello) (net.Conn, *bufio.Reader, helloAck, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	c, err := p.open(dctx, h)
 	cancel()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, helloAck{}, err
 	}
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	br := bufio.NewReaderSize(c, 32<<10)
@@ -252,33 +263,36 @@ func handshake(ctx context.Context, p Path, h hello) (net.Conn, *bufio.Reader, e
 		if (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && !p.Capable {
 			// the far end closed on our HELLO: a pre-1.3.10 exit treating
 			// the subflow address as a (failed) TCP target
-			return nil, nil, fmt.Errorf("%w (%s)", ErrUnsupported, p.Name)
+			return nil, nil, helloAck{}, fmt.Errorf("%w (%s)", ErrUnsupported, p.Name)
 		}
-		return nil, nil, err
+		return nil, nil, helloAck{}, err
 	}
 	switch a.status {
 	case stOK:
 	case stDialFailed:
 		c.Close()
-		return nil, nil, &DialError{Msg: a.msg}
+		return nil, nil, helloAck{}, &DialError{Msg: a.msg}
 	case stUnknown:
 		c.Close()
-		return nil, nil, fmt.Errorf("%w (%s)", errUnknownSession, a.msg)
+		return nil, nil, helloAck{}, fmt.Errorf("%w (%s)", errUnknownSession, a.msg)
 	case stRefused:
 		c.Close()
 		if a.msg == refusedCapacity {
-			return nil, nil, fmt.Errorf("%w (%s)", ErrBusy, p.Name)
+			return nil, nil, helloAck{}, fmt.Errorf("%w (%s)", ErrBusy, p.Name)
+		}
+		if a.msg == refusedModeChanged {
+			return nil, nil, helloAck{}, fmt.Errorf("%w (%s)", errModeChanged, p.Name)
 		}
 		if a.msg == refusedBadMode && h.mode == ModeAdaptive {
-			return nil, nil, fmt.Errorf("%w (%s)", errNoAdaptive, p.Name)
+			return nil, nil, helloAck{}, fmt.Errorf("%w (%s)", errNoAdaptive, p.Name)
 		}
-		return nil, nil, fmt.Errorf("msess: %s refused: %s", p.Name, a.msg)
+		return nil, nil, helloAck{}, fmt.Errorf("msess: %s refused: %s", p.Name, a.msg)
 	default:
 		c.Close()
-		return nil, nil, fmt.Errorf("msess: %s refused (%d): %s", p.Name, a.status, a.msg)
+		return nil, nil, helloAck{}, fmt.Errorf("msess: %s refused (%d): %s", p.Name, a.status, a.msg)
 	}
 	c.SetDeadline(time.Time{})
-	return c, br, nil
+	return c, br, a, nil
 }
 
 // pathMgr keeps a client session supplied with carriers.
@@ -321,6 +335,8 @@ type pathMgr struct {
 	liveRate map[string]float64
 
 	ad *adaptState // adaptive aggregate (adaptive.go)
+
+	wantMode Mode // Retarget: the mode to switch to once a carrier exists (0: none)
 }
 
 // onEvent runs under s.mu: only bookkeeping and goroutine spawns here.
@@ -350,6 +366,9 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 			return
 		}
 		pm.lastEval = now
+		if pm.wantMode != 0 {
+			pm.applyModeLocked()
+		}
 		pm.evalLocked(now)
 	}
 }
@@ -454,10 +473,19 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 	sid := s.id
 	mode := s.mode
 	go func() {
-		conn, br, err := handshake(context.Background(), p, hello{kind: kindJoin, sid: sid, sub: id, mode: mode, rxNext: rx})
+		conn, br, _, err := handshake(context.Background(), p, hello{kind: kindJoin, sid: sid, sub: id, mode: mode, rxNext: rx})
 		pm.mu.Lock()
 		if pm.dialing[p.Name]--; pm.dialing[p.Name] <= 0 {
 			delete(pm.dialing, p.Name)
+		}
+		if errors.Is(err, errModeChanged) {
+			// started before Retarget switched the mode: no fault of the path
+			if kind == joinStandby {
+				standbyLive.Add(-1)
+			}
+			pm.lastEval = time.Time{}
+			pm.mu.Unlock()
+			return
 		}
 		if err != nil {
 			if kind == joinStandby {
@@ -529,6 +557,8 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 }
 
 var errUnknownSession = errors.New("msess: exit lost the session")
+
+var errModeChanged = errors.New("msess: the session changed mode")
 
 // setActiveLocked makes sf the selector data carrier and retires the old
 // one: its unacked data is resent on sf (the receiver drops duplicates).

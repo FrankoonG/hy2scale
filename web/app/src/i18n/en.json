@@ -750,6 +750,7 @@
   "exit.q.auto": "auto",
   "live.loading": "Loading…",
   "live.none": "No live connections",
+  "live.rerouteClosed": "Closed {{count}} connections: exit no longer in their route",
   "live.connCount": "Connections: {{count}}",
   "live.path": "Path",
   "live.state": "State",
