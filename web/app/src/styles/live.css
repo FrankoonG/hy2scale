@@ -19,6 +19,8 @@
 .live-table td:first-child{padding-left:4px}
 .live-idx{color:var(--text-muted);font-family:var(--mono)}
 .live-slot{margin-left:4px;color:var(--text-muted);font-family:var(--mono);font-size:11px}
+.live-hop-conns{margin-left:1px;color:var(--text-muted);font-family:var(--mono);font-size:11px}
+.exit-hop.live-self{font-weight:400;color:var(--text-muted)}
 .live-tag{margin-left:6px;padding:0 5px;font-size:10px;line-height:15px;border-radius:3px;background:var(--green-bg);color:var(--c-green);white-space:nowrap}
 .live-state{color:var(--text-secondary)}
 .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:-0.5px;box-sizing:border-box}

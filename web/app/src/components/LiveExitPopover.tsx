@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { useNodeStore } from '@/store/node';
 import { useQuery } from '@tanstack/react-query';
 import { Badge } from '@hy2scale/ui';
 import { getMsessLive } from '@/api';
@@ -15,15 +16,31 @@ function rate(b: number) {
   return fmtRate(Math.round(b));
 }
 
+// conns: "(n)" after a node that holds n connections to the next one
+function Conns({ n }: { n?: number }) {
+  if (!n || n < 2) return null;
+  return <span className="live-hop-conns" data-testid="live-hop-conns">({n})</span>;
+}
+
 function PathText({ p }: { p: LivePath }) {
   const { t } = useTranslation();
+  const self = useNodeStore((s) => s.node?.node_id);
   const hops = p.path.split('/');
+  const up = p.hops || [];
   return (
     <span className="exit-path live-path">
+      {self && (up[0] || 0) > 1 && (
+        <span>
+          <span className="exit-hop live-self">{self}</span>
+          <Conns n={up[0]} />
+          <span className="exit-path-sep">/</span>
+        </span>
+      )}
       {hops.map((h, i) => (
         <span key={i}>
           {i > 0 && <span className="exit-path-sep">/</span>}
           <span className="exit-hop">{h}</span>
+          <Conns n={up[i + 1]} />
         </span>
       ))}
       {p.slot >= 0 && <span className="live-slot">#{p.slot + 1}</span>}

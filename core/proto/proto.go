@@ -18,6 +18,10 @@ import (
 const (
 	StreamRegister = "_relay_register_:0"
 	StreamCtrlS2C  = "_relay_s2c_ctrl_:0"
+	// StreamCtrlSlot: a dialing peer's control stream on one of its
+	// connections (an address slot), so the node it dials reaches it over
+	// that connection (core/node inslots.go; 1.4.7+).
+	StreamCtrlSlot = "_relay_s2c_slot_:0"
 	StreamListPeer = "_relay_list_peers_:0"
 	StreamPing     = "_relay_ping_:0"
 	StreamLatency  = "_relay_latency_:0"
@@ -60,7 +64,7 @@ const (
 // real target.
 func IsRelayStream(addr string) bool {
 	switch addr {
-	case StreamRegister, StreamCtrlS2C, StreamListPeer, StreamPing, StreamLatency,
+	case StreamRegister, StreamCtrlS2C, StreamCtrlSlot, StreamListPeer, StreamPing, StreamLatency,
 		StreamAPI, StreamPunch, StreamEgress, StreamWhoami, StreamHello, StreamTree, StreamAttrs,
 		StreamSpeed:
 		return true

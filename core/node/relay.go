@@ -127,7 +127,7 @@ func (c *prefixedConn) Read(p []byte) (int, error) {
 // locally via HandleStream in a reverse-dial context. Excludes transport-level
 // streams (register, ctrl, data delivery) that are part of connection setup.
 func isLocalRelayStream(addr string) bool {
-	if addr == streamRegister || addr == streamCtrlS2C {
+	if addr == streamRegister || addr == streamCtrlS2C || addr == proto.StreamCtrlSlot {
 		return false
 	}
 	if strings.HasPrefix(addr, streamDataPrefix) || strings.HasPrefix(addr, streamNakPrefix) {
@@ -230,11 +230,14 @@ type peerMeta struct {
 	// across restarts and renames (1.4.4+). A receiver tells a renamed node
 	// from another node by it; a source IP cannot (nodes behind one NAT).
 	Iid string `json:"iid,omitempty"`
+	// Is: this node takes slot control streams (inslots.go): a peer dialing
+	// it opens one on each of its connections.
+	Is bool `json:"is,omitempty"`
 }
 
 // localMeta is what this node advertises in the register handshake.
 func (n *Node) localMeta() peerMeta {
-	return peerMeta{Version: NodeVersion, TunCapable: NodeTunCapable, PV: ProtocolVersion, NodeID: n.nodeID, DialNak: true, Eg: true, Rt: true, At: true, Iid: n.instanceID}
+	return peerMeta{Version: NodeVersion, TunCapable: NodeTunCapable, PV: ProtocolVersion, NodeID: n.nodeID, DialNak: true, Eg: true, Rt: true, At: true, Iid: n.instanceID, Is: true}
 }
 
 // writeMeta sends a length-prefixed JSON metadata blob.
@@ -291,6 +294,7 @@ type peer struct {
 	ctx         context.Context // canceled when peer disconnects
 	cancel      context.CancelFunc
 	dialNak     bool // peer resolves reverse-dial waiters on _relay_nak_ streams
+	inSlots     bool // outbound: the peer takes slot control streams (inslots.go)
 	primaryDown atomic.Bool // last probe of the primary connection failed
 
 	// Multi-IP: additional outbound QUIC connections
@@ -650,6 +654,12 @@ type Node struct {
 	// sessTargets: targets of sessions opened through this hop (audit).
 	inAddrs     inboundAddrs
 	sessTargets sessTargets
+
+	// inbound peers' slot control streams; the connections we opened one
+	// on as the dialing side (inslots.go)
+	inSlots    inSlots
+	slotCtrlMu sync.Mutex
+	slotCtrls  map[hyclient.Client]bool
 }
 
 // PeerRates returns per-peer traffic rates.
@@ -1022,8 +1032,8 @@ func (n *Node) PeersAlt() []PeerInfo {
 		if conflictNames[name] {
 			info.Conflict = true
 		}
-		if c := p.ConnCount(); c > 1 {
-			info.Conns = c
+		if slots, up := n.peerConnsLocked(name); slots > 1 {
+			info.Conns, info.ConnsUp = slots, up
 		}
 		n.withAttrs(name, &info)
 		result = append(result, info)
@@ -1263,6 +1273,7 @@ func (n *Node) AttachTo(ctx context.Context, peerName string, client hyclient.Cl
 		ctx:     childCtx,
 		cancel:  childCancel,
 		dialNak: remoteMeta.DialNak,
+		inSlots: remoteMeta.Is,
 	}
 	// Slot-aware install — symmetric to the inbound register handler
 	// above. See comments there for the full decision matrix.
@@ -1360,6 +1371,15 @@ func (n *Node) AttachTo(ctx context.Context, peerName string, client hyclient.Cl
 		}
 		n.mu.Unlock()
 	}()
+
+	// the primary connection's slot control stream (inslots.go)
+	if remoteMeta.Is {
+		addr := ""
+		if b := n.book(); b != nil {
+			addr = b.PrimaryAddr(actualName)
+		}
+		n.openInSlots(childCtx, actualName, client, addr)
+	}
 
 	// Serve dial requests from remote
 	errCh := make(chan error, 1)
@@ -1506,6 +1526,9 @@ func (n *Node) HandleStream(ctx context.Context, reqAddr string, stream net.Conn
 			delete(n.ctrlS2C, name)
 		}
 		n.ctrlS2CMu.Unlock()
+
+	case proto.StreamCtrlSlot:
+		n.serveInSlot(ctx, stream)
 
 	case streamLatencyReport:
 		n.handleLatencyReport(stream)
@@ -2230,8 +2253,8 @@ func (n *Node) Peers() []PeerInfo {
 		if conflictNames[name] {
 			info.Conflict = true
 		}
-		if c := p.ConnCount(); c > 1 {
-			info.Conns = c
+		if slots, up := n.peerConnsLocked(name); slots > 1 {
+			info.Conns, info.ConnsUp = slots, up
 		}
 		n.withAttrs(name, &info)
 		result = append(result, info)
@@ -2500,12 +2523,22 @@ func (n *Node) RemovePeerConn(name, addr string) {
 
 func (n *Node) AddPeerConn(name string, client hyclient.Client, addr, status string) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	p, ok := n.peers[name]
+	if !ok || p.client == nil {
+		if a := n.peersAlt[name]; a != nil && a.client != nil {
+			p, ok = a, true
+		}
+	}
 	if !ok {
+		n.mu.Unlock()
 		return
 	}
 	p.AddConn(client, addr, status)
+	slots, ctx := p.inSlots && status == "online" && !p.info.Invisible, p.ctx
+	n.mu.Unlock()
+	if slots && ctx != nil {
+		n.openInSlots(ctx, name, client, addr)
+	}
 }
 
 // IPStatus represents per-IP connection info.

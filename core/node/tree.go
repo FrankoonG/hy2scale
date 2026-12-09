@@ -36,6 +36,8 @@ type TreePeer struct {
 	TunCapable bool   `json:"tun_capable,omitempty"`
 	// Conns: connections the parent holds to this node (several addresses)
 	Conns int `json:"conns,omitempty"`
+	// ConnsUp: how many of Conns are up (1.4.7+)
+	ConnsUp int `json:"conns_up,omitempty"`
 	// Punched (inbound children of self): who set up a live hole-punched
 	// connection with this peer.
 	Punched []string `json:"punched,omitempty"`
@@ -381,6 +383,7 @@ func (t *Tree) feedPeersOf(cfg *TreeConfig, cache map[string][]TreePeer) {
 				TunCapable:   c.TunCapable,
 				LatencyMs:    lat,
 				Conns:        c.Conns,
+				ConnsUp:      c.ConnsUp,
 				Egress:       c.Egress,
 				Restricted:   c.Restricted,
 				RestrictTags: c.RestrictTags,

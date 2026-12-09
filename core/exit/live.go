@@ -266,6 +266,10 @@ type LivePath struct {
 	Usage   uint64  `json:"usage"`   // bytes over UsageWindow
 	// aggregate: the group's lowest-latency path (light connections' path)
 	Interactive bool `json:"interactive,omitempty"`
+	// Hops: the connections up on each hop of the path — [0] this node to
+	// the first node, [i] node i-1 to node i — when one has several
+	// (outbound and inbound both count); absent: one on every hop.
+	Hops []int `json:"hops,omitempty"`
 }
 
 // LiveGroup: the sessions of one exit group (and decision): live ones, and
@@ -391,6 +395,7 @@ func (e *Engine) Live(match func(Owner) bool, idle *LiveIdle) []LiveGroup {
 		a := groups[k]
 		for i := range a.g.Paths {
 			e.fillHealth(&a.g.Paths[i], &a.tuning)
+			a.g.Paths[i].Hops = e.hopsUp(a.g.Paths[i].Path)
 		}
 		out = append(out, *a.g)
 	}
@@ -430,6 +435,7 @@ func (e *Engine) idleGroup(in *LiveIdle) *LiveGroup {
 	t := TuningOf(in.Quality)
 	for i := range g.Paths {
 		e.fillHealth(&g.Paths[i], &t)
+		g.Paths[i].Hops = e.hopsUp(g.Paths[i].Path)
 	}
 	return g
 }
@@ -500,4 +506,46 @@ func auditSummary(af *audit.Flow, c *msess.Conn) {
 			r.ExitSplit = strings.Join(parts, " · ")
 		}
 	})
+}
+
+// hopsUp: the connections up on each hop of path (nil: one on every hop).
+// The first is this node's own (both ways); a later one, what the node
+// before it reports (older nodes: its outbound connections only).
+func (e *Engine) hopsUp(path string) []int {
+	parts := strings.Split(path, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return nil
+	}
+	out := make([]int, len(parts))
+	several := false
+	if _, up := e.node.PeerConns(parts[0]); up > 0 {
+		out[0] = up
+	} else {
+		out[0] = 1
+	}
+	for j := 1; j < len(parts); j++ {
+		out[j] = 1
+		kids, ok := e.node.PeersOfCached(strings.Join(parts[:j], "/"))
+		if !ok {
+			continue
+		}
+		for _, k := range kids {
+			if k.Name == parts[j] {
+				switch {
+				case k.ConnsUp > 0:
+					out[j] = k.ConnsUp
+				case k.Conns > 0:
+					out[j] = k.Conns
+				}
+				break
+			}
+		}
+	}
+	for _, n := range out {
+		several = several || n > 1
+	}
+	if !several {
+		return nil
+	}
+	return out
 }

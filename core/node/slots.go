@@ -41,14 +41,11 @@ func (n *Node) book() AddrBook {
 }
 
 // PeerSlots: the carriers a pinned session spreads over the peer — one per
-// configured address when there are several, else one per connection.
+// configured address of an outbound peer (else one per connection), then
+// one per address slot of an inbound one (inslots.go).
 func (n *Node) PeerSlots(name string) int {
-	if b := n.book(); b != nil {
-		if a := b.PeerAddrs(name); len(a) > 1 {
-			return len(a)
-		}
-	}
-	return n.PeerConnCount(name)
+	slots, _ := n.PeerConns(name)
+	return slots
 }
 
 // errInboundPeer: an inbound peer has no connections of ours to pick.
@@ -66,6 +63,9 @@ func (n *Node) slotClient(name string, slot int) (*peer, hyclient.Client, error)
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	p, ok := n.peers[name]
+	if op := n.outPeerLocked(name); op != nil {
+		p, ok = op, true // a mutual dial: our own connections are the outbound entry's
+	}
 	if !ok {
 		return nil, nil, fmt.Errorf("relay: peer %q not connected", name)
 	}
@@ -124,6 +124,13 @@ func (n *Node) openPinned(ctx context.Context, name string, cl hyclient.Client, 
 // DialTCPSlot opens addr on the peer's connection of address slot (see
 // above); slot -1 = any connection.
 func (n *Node) DialTCPSlot(ctx context.Context, name, addr string, slot int) (net.Conn, error) {
+	if in := n.inSlotOf(name, slot); in >= 0 {
+		c, err := n.dialInSlot(ctx, name, in, addr)
+		if err != nil {
+			return nil, err
+		}
+		return n.wrapConn(name, c), nil
+	}
 	_, cl, err := n.slotClient(name, slot)
 	if err == errInboundPeer {
 		return n.DialTCP(ctx, name, addr)
@@ -146,6 +153,13 @@ func (n *Node) DialViaSlot(ctx context.Context, path []string, addr string, slot
 	}
 	if len(path) == 1 {
 		return n.DialTCPSlot(ctx, path[0], addr, slot)
+	}
+	if in := n.inSlotOf(path[0], slot); in >= 0 {
+		c, err := n.dialInSlot(ctx, path[0], in, viaAddrOf(path, addr))
+		if err != nil {
+			return nil, err
+		}
+		return n.wrapConnPath(path[0], StripConnHints(strings.Join(path, "/")), c), nil
 	}
 	_, cl, err := n.slotClient(path[0], slot)
 	if err == errInboundPeer {

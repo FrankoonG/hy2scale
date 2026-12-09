@@ -624,6 +624,8 @@ export interface PortConflict {
 export interface LivePath {
   carrier: string;
   path: string;
+  /** connections up per hop ([0]: this node to the first node); absent: one each */
+  hops?: number[];
   /** address slot (-1: the path has one carrier) */
   slot: number;
   /** unknown good slow bad; '' = not probed */
