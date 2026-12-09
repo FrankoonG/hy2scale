@@ -161,7 +161,7 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		}
 		return w + pm.jitter
 	}
-	ready := func(p Path) bool { return !now.Before(pm.backoff[p.Name]) }
+	ready := func(p Path) bool { return pm.readyLocked(p.Name, now) }
 	usable := func(p Path) bool { return ready(p) && pr.HealthFor(p.Name, tn).State.Usable() }
 
 	act := s.active

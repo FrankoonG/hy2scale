@@ -568,7 +568,7 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	}
 	quiet := !a.idleFrom.IsZero() && now.Sub(a.idleFrom) >= IdleAfter
 	live := pm.livePathsLocked()
-	ready := func(p Path) bool { return !now.Before(pm.backoff[p.Name]) }
+	ready := func(p Path) bool { return pm.readyLocked(p.Name, now) }
 	// a bulk path's RTT and loss under this node's own traffic say little:
 	// a path it carries over is unusable only once it failed (a stall shows
 	// on the carrier)
@@ -611,7 +611,10 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 		if act != nil {
 			h := pr.HealthFor(act.path, tn)
 			switch {
-			case now.Sub(a.stallAt) >= StallGap && bulkStuckLocked(act, now, tn.stuckMin(), h.Cur):
+			case now.Sub(a.stallAt) >= StallGap && bulkStuckLocked(act, now, tn.stuckMin(), h.Cur),
+				now.Sub(a.stallAt) >= time.Second && act.overdueLocked(now):
+				// the only carrier stopped answering: move now, not at its
+				// death seconds later
 				bad, why = true, "stalled"
 				a.stallAt = now
 				pr.MarkStalled(act.path)
@@ -625,7 +628,7 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 			}
 			// another bulk path; with none, a live carrier keeps the
 			// session (the interactive path is not a bulk fallback)
-			if !pm.toBulkLocked(now, live, healthy, why) && act == nil {
+			if !pm.toBulkLocked(now, live, healthy, why) && (act == nil || why == "stalled") {
 				pm.toLightLocked(now, live, why)
 			}
 			return
@@ -862,7 +865,7 @@ func (pm *pathMgr) spreadLocked(now time.Time, live map[string]*subflow, healthy
 		}
 	}
 	for name := range want {
-		if live[name] == nil && pm.dialing[name] == 0 && !now.Before(pm.backoff[name]) && now.Sub(pm.lastJoin) >= 200*time.Millisecond {
+		if live[name] == nil && pm.dialing[name] == 0 && pm.readyLocked(name, now) && now.Sub(pm.lastJoin) >= 200*time.Millisecond {
 			pm.lastJoin = now
 			pm.startJoinLocked(pathByName(pm.paths, name), joinSpare)
 		}

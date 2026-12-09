@@ -203,7 +203,13 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 			s.lastDgram = time.Now()
 			s.mu.Unlock()
 			pm := &pathMgr{s: s, cfg: cfg, exit: exit, paths: group, backoff: map[string]time.Time{},
-				fails: map[string]int{}, dialing: map[string]int{}, lastSwitch: time.Now(), opened: time.Now(), rateAt: time.Now()}
+				dialing: map[string]int{}, lastSwitch: time.Now(), opened: time.Now(), rateAt: time.Now()}
+			// paths that lost other sessions' subflows lately rest for this one too
+			for _, q := range group {
+				if until := cfg.Prober.RestUntil(q.Name); !until.IsZero() {
+					pm.backoff[q.Name] = until
+				}
+			}
 			for _, q := range cfg.Paths {
 				if q.Exit == exit {
 					pm.display = append(pm.display, q)
@@ -285,7 +291,6 @@ type pathMgr struct {
 	started bool
 
 	backoff    map[string]time.Time
-	fails      map[string]int
 	dialing    map[string]int // joins in flight per path
 	lastEval   time.Time
 	lastJoin   time.Time
@@ -337,9 +342,7 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 		if !sf.standby.Load() || s.mode == ModeBond || s.mode == ModeAdaptive && sf.carry {
 			pm.noteLocked(LiveEvent{At: now, Kind: "down", To: sf.path})
 		}
-		pm.fails[sf.path]++
-		d := time.Second << min(pm.fails[sf.path], 5)
-		pm.backoff[sf.path] = now.Add(d)
+		pm.backoff[sf.path] = now.Add(pm.cfg.Prober.PathDown(sf.path, now.Sub(sf.added)))
 		pm.cfg.Prober.Fail(sf.path)
 		pm.lastEval = time.Time{} // react on the next tick
 	case "tick":
@@ -349,6 +352,21 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 		pm.lastEval = now
 		pm.evalLocked(now)
 	}
+}
+
+// readyLocked: the path does not rest (backoff) — or every path of the
+// group rests: a rest is a preference among paths, never the reason a
+// session has none.
+func (pm *pathMgr) readyLocked(name string, now time.Time) bool {
+	if !now.Before(pm.backoff[name]) {
+		return true
+	}
+	for _, p := range pm.paths {
+		if p.Name != name && !now.Before(pm.backoff[p.Name]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (pm *pathMgr) livePathsLocked() map[string]*subflow {
@@ -370,7 +388,7 @@ func (pm *pathMgr) evalLocked(now time.Time) {
 	live := pm.livePathsLocked()
 	ranked := pm.cfg.Prober.Rank(pm.paths)
 	usable := func(p Path) bool {
-		return live[p.Name] == nil && pm.dialing[p.Name] == 0 && !now.Before(pm.backoff[p.Name])
+		return live[p.Name] == nil && pm.dialing[p.Name] == 0 && pm.readyLocked(p.Name, now)
 	}
 	// raceAgain: every candidate already has a join in flight and none has
 	// attached for JoinStagger — start one more on the best of them.
@@ -445,8 +463,7 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 			if kind == joinStandby {
 				standbyLive.Add(-1)
 			}
-			pm.fails[p.Name]++
-			pm.backoff[p.Name] = time.Now().Add(time.Second << min(pm.fails[p.Name], 5))
+			pm.backoff[p.Name] = time.Now().Add(pm.cfg.Prober.PathDown(p.Name, 0))
 			pm.mu.Unlock()
 			pm.cfg.Prober.Fail(p.Name)
 			pm.cfg.Logf("[msess] %s: join %s failed: %v", s.sidShort(), p.Name, err)
@@ -455,7 +472,6 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 			}
 			return
 		}
-		pm.fails[p.Name] = 0
 		pm.mu.Unlock()
 		sf := s.attach(conn, br, id, p.Name)
 		if sf == nil {

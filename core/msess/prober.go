@@ -90,6 +90,11 @@ type probeState struct {
 	ad          *adaptivePath
 	firstAt     time.Time // first sample
 	pingDue     time.Time // the PING in flight times out then
+	// sessions' subflows that went down on the path (any session, so a new
+	// one does not learn it again): how many in a row, the last
+	downs  int
+	downAt time.Time
+	restAt time.Time // the rest of the last loss ends then
 }
 
 var (
@@ -103,6 +108,59 @@ func NewProber(logf func(string, ...any)) *Prober {
 		logf = func(string, ...any) {}
 	}
 	return &Prober{paths: map[string]*probeState{}, logf: logf}
+}
+
+// A session's subflow going down on a path keeps the path out of every
+// session for a while, longer with each further loss in a row (DownUnit
+// << n, at most DownMaxShift) — while it fails sooner than it rests: a
+// subflow that lived at least its rest starts the count over, so a path
+// is never kept out longer than it carries. Losses during a rest are the same incident
+// (one fault takes down every session's subflow on the path) and do not
+// count again. The count starts over once a subflow on the path stayed up
+// for DownSteady, or after DownForget without a loss: joining again proves
+// nothing about a path that fails under load.
+var (
+	DownUnit     = time.Second
+	DownSteady   = 60 * time.Second
+	DownForget   = 3 * time.Minute
+	DownMaxShift = 5 // 32 s
+)
+
+// PathDown records a lost subflow (lived: how long it was up; 0 for a
+// failed join) and returns how long the path should rest.
+func (pr *Prober) PathDown(name string, lived time.Duration) time.Duration {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	st := pr.paths[name]
+	if st == nil {
+		return DownUnit << 1
+	}
+	now := time.Now()
+	// it carried at least as long as it would rest: worth its rests as
+	// they are (a path that fails under load after seconds still moves
+	// data; one that fails as it joins does not)
+	if lived >= DownSteady || lived >= DownUnit<<min(st.downs, DownMaxShift) || now.Sub(st.downAt) >= DownForget {
+		st.downs, st.restAt = 0, time.Time{}
+	}
+	if now.Before(st.restAt) {
+		return st.restAt.Sub(now)
+	}
+	st.downs++
+	st.downAt = now
+	st.restAt = now.Add(DownUnit << min(st.downs, DownMaxShift))
+	return st.restAt.Sub(now)
+}
+
+// RestUntil: until when the path rests after its last lost subflow (zero:
+// it does not), for a session that starts now.
+func (pr *Prober) RestUntil(name string) time.Time {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	st := pr.paths[name]
+	if st == nil || st.downs == 0 || time.Since(st.downAt) >= DownForget {
+		return time.Time{}
+	}
+	return st.restAt
 }
 
 // Track registers paths (refreshing their dialers) and starts probing.
@@ -146,6 +204,8 @@ type PathScore struct {
 	// adaptive aggregate: this node's rate over the path, of it bulk, its
 	// peak, and the bulk cap while it is an interactive path (KiB/s)
 	LoadKiBs float64 `json:"load_kibs"`
+	// subflows down on the path in a row (PathDown)
+	Downs    int     `json:"downs,omitempty"`
 	BulkKiBs float64 `json:"bulk_kibs,omitempty"`
 	PeakKiBs float64 `json:"peak_kibs,omitempty"`
 	ICapKiBs float64 `json:"icap_kibs,omitempty"`
@@ -166,6 +226,9 @@ func (pr *Prober) Snapshot() []PathScore {
 			ps.AgeS = time.Since(st.sampled).Round(100 * time.Millisecond).Seconds()
 		}
 		ps.LoadKiBs = math.Round(st.loadRateLocked(now) / 1024)
+		if now.Sub(st.downAt) < DownForget {
+			ps.Downs = st.downs
+		}
 		ps.PeakKiBs = math.Round(st.peakRate / 1024)
 		if ad := st.ad; ad != nil {
 			if now.Sub(st.loadAt) < 1500*time.Millisecond {

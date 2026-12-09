@@ -117,6 +117,49 @@ type subflow struct {
 	gateToken uint64
 	toldGate  uint64
 	toldLimit int64
+	// suspect: it stopped answering while others still do; what it held was
+	// sent again elsewhere and it gets no new DATA until a PING sent after
+	// suspectAt is answered (multi-carrier sessions; suspectLocked)
+	suspect   bool
+	suspectAt time.Time
+}
+
+// oldestPingLocked: when the oldest unanswered PING was sent (zero: none).
+func (sf *subflow) oldestPingLocked() time.Time {
+	var oldest time.Time
+	for _, r := range sf.pings {
+		if oldest.IsZero() || r.at.Before(oldest) {
+			oldest = r.at
+		}
+	}
+	return oldest
+}
+
+// SuspectMin: the shortest silence (oldest PING unanswered) that makes a
+// carrier suspect.
+var SuspectMin = 400 * time.Millisecond
+
+// suspectAfter: how long sf may leave its oldest PING unanswered before it
+// counts as suspect — a few of its RTTs, plus draining what it holds (its
+// PINGs queue behind its own data).
+func (sf *subflow) suspectAfter() time.Duration {
+	d := max(SuspectMin, 3*sf.minRTT, 2*sf.srtt)
+	if sf.rate > 0 {
+		d += time.Duration(1.5 * float64(sf.inflight()) / sf.rate * float64(time.Second))
+	}
+	return d
+}
+
+// overdueLocked: sf holds data and its oldest PING is past suspectAfter.
+func (sf *subflow) overdueLocked(now time.Time) bool {
+	o := sf.oldestPingLocked()
+	return !o.IsZero() && len(sf.infl) > 0 && now.Sub(o) > sf.suspectAfter()
+}
+
+// answering: sf's oldest PING (if any) is within its own expected time.
+func (sf *subflow) answering(now time.Time) bool {
+	o := sf.oldestPingLocked()
+	return o.IsZero() || now.Sub(o) <= sf.suspectAfter()
 }
 
 // releaseStandby frees the subflow's standby slot (once).
@@ -598,19 +641,62 @@ func (s *session) eligibleLocked(sf *subflow) bool {
 	case ModeSelector:
 		return s.active == sf
 	case ModeAdaptive:
+		if sf.suspect {
+			return false
+		}
 		if sf.carry {
 			return true
 		}
-		// nothing carries (the carrier died with its last fSched, or its
-		// successor's fSched is still on the way): any subflow does
+		// nothing that answers carries (the carrier died or went silent
+		// with its last fSched, or its successor's fSched is still on the
+		// way): any answering subflow does
 		for _, o := range s.subs {
-			if o.carry && !o.dead {
+			if o.carry && !o.dead && !o.suspect {
 				return false
 			}
 		}
 		return true
 	}
-	return true
+	return !sf.suspect
+}
+
+// suspectLocked: sf, a carrier of a multi-carrier session, stopped
+// answering while another subflow still answers. Everything it holds is
+// sent again on the others at once (instead of a segment per rescue round
+// until its death after seconds) and it gets nothing new until it answers a
+// PING sent from now on; then it carries again. A silent path thus costs
+// about its own detection time, whatever the cause — a blackout, a choked
+// hop, a burst of loss or a long queue.
+func (s *session) suspectLocked(sf *subflow, now time.Time, why string) {
+	if sf.suspect || sf.dead || (s.mode != ModeBond && s.mode != ModeAdaptive) || s.packet {
+		return
+	}
+	other := false
+	for _, o := range s.subs {
+		if o != sf && !o.dead && !o.retiring && !o.suspect && o.answering(now) {
+			other = true
+			break
+		}
+	}
+	if !other {
+		return // the last one answering stays: its death is the deadline's
+	}
+	sf.suspect, sf.suspectAt = true, now
+	moved := uint64(0)
+	for _, sp := range sf.infl {
+		s.requeueLocked(sp)
+		moved += uint64(sp.n)
+	}
+	sf.infl = nil
+	if s.finOn == sf {
+		s.finOn = nil
+	}
+	sf.queuePingLocked(now) // its answer clears the suspicion
+	s.logf("[msess] %s: subflow %d (%s) suspect: %s, %d KiB sent again", s.sidShort(), sf.id, sf.path, why, moved>>10)
+	s.cond.Broadcast()
+	if s.onEvent != nil && !s.dead {
+		s.onEvent("suspect", sf)
+	}
 }
 
 // capOKLocked: sf's rate cap (if any) lets it send n more bytes now.
@@ -1008,6 +1094,11 @@ func (sf *subflow) onPongLocked(id uint32) {
 	} else {
 		sf.srtt = (7*sf.srtt + rtt) / 8
 	}
+	if sf.suspect && !r.at.Before(sf.suspectAt) {
+		sf.suspect = false
+		sf.s.logf("[msess] %s: subflow %d (%s) answers again after %s", sf.s.sidShort(), sf.id, sf.path,
+			now.Sub(sf.suspectAt).Round(time.Millisecond))
+	}
 	if sf.minRTT == 0 || rtt < sf.minRTT {
 		sf.minRTT = rtt
 	}
@@ -1058,22 +1149,53 @@ func (s *session) maybeAckLocked(force bool) {
 	binary.BigEndian.PutUint64(p[:8], s.rRead)
 	p[8] = flags
 	sf.queueCtrl(fAck, p[:])
+	// multi-carrier: the same ACK on a second subflow too, so one path going
+	// silent never holds the sender's window until its death is noticed
+	if s.mode == ModeBond || s.mode == ModeAdaptive {
+		if sf2 := s.ackCarrierLocked(sf); sf2 != nil {
+			sf2.queueCtrl(fAck, p[:])
+		}
+	}
 	s.ackSent, s.ackFlags, s.ackDue, s.reAck = s.rRead, flags, time.Time{}, false
 	s.cond.Broadcast()
 }
 
-func (s *session) ackCarrierLocked() *subflow {
-	if s.active != nil && !s.active.dead && s.mode != ModeAdaptive {
+// ackCarrierLocked: the subflow for an ACK (other than not): the selector's
+// carrier, else the live subflow with the lowest RTT among those that
+// answer and — while data arrives — still deliver.
+func (s *session) ackCarrierLocked(not ...*subflow) *subflow {
+	if len(not) == 0 && s.active != nil && !s.active.dead && s.mode != ModeAdaptive && s.mode != ModeBond {
 		return s.active
 	}
-	var best *subflow
+	now := time.Now()
+	var newest time.Time
 	for _, sf := range s.subs {
-		if sf.dead {
+		if !sf.dead && sf.lastRx.After(newest) {
+			newest = sf.lastRx
+		}
+	}
+	quiet := func(sf *subflow) bool { // silent while others deliver
+		return newest.Sub(sf.lastRx) > max(SuspectMin, 3*sf.srtt) && now.Sub(newest) < SuspectMin
+	}
+	var best *subflow
+	bestRank := 0
+	for _, sf := range s.subs {
+		if sf.dead || len(not) > 0 && sf == not[0] {
 			continue
 		}
-		if best == nil || (sf.srtt > 0 && (best.srtt == 0 || sf.srtt < best.srtt)) {
-			best = sf
+		rank := 0 // 0 answers and delivers, 1 quiet, 2 suspect
+		switch {
+		case sf.suspect:
+			rank = 2
+		case quiet(sf):
+			rank = 1
 		}
+		if best == nil || rank < bestRank || rank == bestRank && sf.srtt > 0 && (best.srtt == 0 || sf.srtt < best.srtt) {
+			best, bestRank = sf, rank
+		}
+	}
+	if len(not) > 0 && bestRank > 0 {
+		return nil // no healthy second
 	}
 	return best
 }
@@ -1138,6 +1260,9 @@ func (s *session) tickLocked(now time.Time) {
 		if !oldest.IsZero() && now.Sub(oldest) > sf.deadline() {
 			s.killLocked(sf, fmt.Errorf("no PONG for %s", now.Sub(oldest).Round(time.Millisecond)))
 			continue
+		}
+		if !oldest.IsZero() && len(sf.infl) > 0 && now.Sub(oldest) > sf.suspectAfter() {
+			s.suspectLocked(sf, now, fmt.Sprintf("no PONG for %s", now.Sub(oldest).Round(time.Millisecond)))
 		}
 		iv := PingIdle
 		switch {
@@ -1253,6 +1378,16 @@ func (s *session) rescueLocked(now time.Time) {
 	for _, sf := range s.subs {
 		for _, sp := range sf.infl {
 			if sp.off <= s.sBase && s.sBase < sp.off+uint64(sp.n) {
+				// the carrier holding the window back is itself behind on its
+				// PINGs: everything it holds goes elsewhere, not a segment per
+				// round
+				if o := sf.oldestPingLocked(); !o.IsZero() && now.Sub(o) > max(SuspectMin/2, 2*sf.srtt) {
+					s.suspectLocked(sf, now, fmt.Sprintf("holds the window, no PONG for %s", now.Sub(o).Round(time.Millisecond)))
+					if sf.suspect {
+						s.rescueAt = s.sBase
+						return
+					}
+				}
 				s.requeueLocked(sp)
 				s.rescueAt = s.sBase
 				s.cond.Broadcast()
