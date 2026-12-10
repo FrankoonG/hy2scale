@@ -31,6 +31,9 @@ type Quality struct {
 	// aggregate: the most bulk traffic may take of the interactive path, in
 	// percent of its peak rate (0 = none; absent = automatic, by its delay)
 	InteractiveShare *int `yaml:"interactive_share,omitempty" json:"interactive_share,omitempty"`
+	// aggregate: bulk first only on paths near the interactive one, the far
+	// ones after this many seconds of saturation (0 = every path at once)
+	FarAfterS int `yaml:"far_after_s,omitempty" json:"far_after_s,omitempty"`
 }
 
 // Empty: nothing set.
@@ -42,13 +45,13 @@ func isAggregate(mode string) bool { return mode == "aggregate" || mode == "spee
 var QualityLimits = struct {
 	BadRatio, LossLive, LossNew, UpS, StuckUpS, MaxUpS [2]float64
 	BadExtraMS, StuckMS, BaselineMin, Standby          [2]int
-	InteractiveShare                                   [2]int
+	InteractiveShare, FarAfterS                        [2]int
 }{
 	BadRatio: [2]float64{1.2, 10}, BadExtraMS: [2]int{0, 5000},
 	LossLive: [2]float64{1, 50}, LossNew: [2]float64{0.5, 50},
 	StuckMS: [2]int{100, 10000}, BaselineMin: [2]int{1, 60},
 	UpS: [2]float64{0.5, 600}, StuckUpS: [2]float64{0.5, 600}, MaxUpS: [2]float64{1, 3600},
-	Standby: [2]int{0, 6}, InteractiveShare: [2]int{0, 100},
+	Standby: [2]int{0, 6}, InteractiveShare: [2]int{0, 100}, FarAfterS: [2]int{1, 120},
 }
 
 // Check validates q (nil = fine); the error names the field.
@@ -90,6 +93,7 @@ func (q *Quality) Check() (field string, err error) {
 		{"max_up_s", f("max_up_s", q.MaxUpS, L.MaxUpS)},
 		{"standby", i("standby", q.Standby, L.Standby)},
 		{"interactive_share", i("interactive_share", q.InteractiveShare, L.InteractiveShare)},
+		{"far_after_s", i("far_after_s", ip(q.FarAfterS), L.FarAfterS)},
 	} {
 		if c.err != nil {
 			return c.name, c.err
@@ -102,14 +106,14 @@ func (q *Quality) Check() (field string, err error) {
 }
 
 // ForMode: q kept only for quality and aggregate mode (interactive_share
-// only for aggregate), and only when something is set.
+// and far_after_s only for aggregate), and only when something is set.
 func (q *Quality) ForMode(mode string) *Quality {
 	if mode != "quality" && mode != "stability" && !isAggregate(mode) || q.Empty() {
 		return nil
 	}
-	if !isAggregate(mode) && q.InteractiveShare != nil {
+	if !isAggregate(mode) && (q.InteractiveShare != nil || q.FarAfterS != 0) {
 		c := *q
-		c.InteractiveShare = nil
+		c.InteractiveShare, c.FarAfterS = nil, 0
 		if c.Empty() {
 			return nil
 		}

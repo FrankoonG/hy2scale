@@ -400,11 +400,11 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
   );
 }
 
-/** The settings kept for a mode: quality and aggregate only; interactive_share only for aggregate. */
+/** The settings kept for a mode: quality and aggregate only; interactive_share and far_after_s only for aggregate. */
 function tuningFor(mode: ExitPathValue['mode'], q?: QualityTuning): QualityTuning | undefined {
   if (!q || (mode !== 'quality' && mode !== 'aggregate')) return undefined;
-  if (mode === 'aggregate' || q.interactive_share === undefined) return q;
-  const { interactive_share: _drop, ...rest } = q;
+  if (mode === 'aggregate' || (q.interactive_share === undefined && q.far_after_s === undefined)) return q;
+  const { interactive_share: _drop, far_after_s: _drop2, ...rest } = q;
   return Object.keys(rest).length ? rest : undefined;
 }
 

@@ -91,6 +91,8 @@ type subflow struct {
 	capPinged uint64 // written-watermark covered by the last cap-hit PING
 	srtt      time.Duration
 	minRTT    time.Duration
+	lastRTT   [3]time.Duration // the latest PING round trips (lastRTTn of them)
+	lastRTTn  int
 	rate      float64 // bytes/s, decaying max of PONG-proven delivery rate
 	added     time.Time
 	lastRx    time.Time // last frame received
@@ -1153,6 +1155,8 @@ func (sf *subflow) onPongLocked(id uint32) {
 	} else {
 		sf.srtt = (7*sf.srtt + rtt) / 8
 	}
+	sf.lastRTT[sf.lastRTTn%len(sf.lastRTT)] = rtt
+	sf.lastRTTn++
 	if sf.suspect && !r.at.Before(sf.suspectAt) {
 		sf.suspect = false
 		sf.s.logf("[msess] %s: subflow %d (%s) answers again after %s", sf.s.sidShort(), sf.id, sf.path,

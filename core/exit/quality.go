@@ -39,5 +39,6 @@ func TuningOf(q *policy.Quality) msess.Tuning {
 			t.InteractiveShare = -1
 		}
 	}
+	t.FarAfter = time.Duration(q.FarAfterS) * time.Second
 	return t
 }

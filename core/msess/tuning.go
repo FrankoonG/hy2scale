@@ -20,6 +20,17 @@ type Tuning struct {
 	// interactive path, in percent of its peak rate; 0 = automatic (its
 	// queueing budget alone), <0 = none.
 	InteractiveShare int
+	// FarAfter (aggregate): bulk first only on the paths near the
+	// interactive one, every path after this long saturated; 0 = every path
+	// at once.
+	FarAfter time.Duration
+}
+
+func (t *Tuning) farAfter() time.Duration {
+	if t == nil {
+		return 0
+	}
+	return t.FarAfter
 }
 
 func (t *Tuning) interactiveShare() int {

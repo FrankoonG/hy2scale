@@ -754,6 +754,8 @@
   "exit.q.titleAgg": "Aggregate settings",
   "exit.q.interactiveShare": "Low-latency path share",
   "exit.q.auto": "auto",
+  "exit.q.farAfter": "Near paths first",
+  "exit.q.off": "off",
   "live.loading": "Loading…",
   "live.none": "No live connections",
   "live.rerouteClosed": "Closed {{count}} connections: exit no longer in their route",

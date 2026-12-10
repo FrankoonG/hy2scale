@@ -8,9 +8,10 @@ type Key = keyof QualityTuning;
 /** The automatic values (placeholders) and accepted ranges (core/policy/quality.go). */
 type Field = { key: Key; label: string; auto: number | string; min: number; max: number; step?: number; prefix?: string; suffix: string };
 
-/** aggregate only: the bulk share of the interactive (lowest-latency) path */
+/** aggregate only: the bulk share of the interactive (lowest-latency) path; near paths first, far ones after N s */
 const AGG_FIELDS: Field[] = [
   { key: 'interactive_share', label: 'exit.q.interactiveShare', auto: 'exit.q.auto', min: 0, max: 100, suffix: '%' },
+  { key: 'far_after_s', label: 'exit.q.farAfter', auto: 'exit.q.off', min: 0, max: 120, suffix: 's' },
 ];
 
 const FIELDS: Field[] = [

@@ -166,6 +166,8 @@ export interface QualityTuning {
   standby?: number;
   /** aggregate: bulk share of the lowest-latency path (% of its peak; absent = automatic) */
   interactive_share?: number;
+  /** aggregate: near paths first, far ones after this many seconds saturated (absent/0 = off) */
+  far_after_s?: number;
 }
 
 export interface UserConfig {

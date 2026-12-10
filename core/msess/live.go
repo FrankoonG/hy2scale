@@ -12,7 +12,11 @@ type LiveEvent struct {
 	Kind string // "switch" (quality, aggregate), "down", "join", "spread", "light" (aggregate)
 	From string // switch: the carrier left
 	To   string // switch: the carrier taken; down / join: the carrier
-	Why  string // switch: stalled, unusable, recovered, slower under load, no carrier
+	// switch: stalled, unusable, recovered, slower under load, no carrier;
+	// aggregate turning bulk: bulk, near (paths near the interactive one
+	// only), far (every path); spread: full, far; light: quiet, eased (well
+	// below its rate when it turned bulk), unusable
+	Why string
 }
 
 // LiveEvents: recent events kept per session.

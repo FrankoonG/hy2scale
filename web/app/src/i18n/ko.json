@@ -754,6 +754,8 @@
   "exit.q.titleAgg": "대역 집계 설정",
   "exit.q.interactiveShare": "저지연 경로 사용 한도",
   "exit.q.auto": "자동",
+  "exit.q.farAfter": "가까운 경로 우선",
+  "exit.q.off": "끄기",
   "live.loading": "불러오는 중…",
   "live.none": "현재 연결 없음",
   "live.rerouteClosed": "연결 {{count}}개 종료: 출구가 경로에 없음",

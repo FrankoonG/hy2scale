@@ -187,11 +187,14 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		// load: then a path is unusable only when it failed, or its RTT jumped
 		// far above what it was under this load (an outside delay step)
 		ref := pm.loadedRefLocked(now, busy, cur, h.Cur)
+		// (aggregate: on the protected interactive path its gate bounds the
+		// queue this node builds; a session that does not fit turns bulk)
+		gated := pm.ad != nil && pm.ad.protect && cur == pm.ad.inter
 		switch {
 		case h.State != HealthBad && !h.Masked:
 		case h.Failed || !busy && !h.Masked:
 			why = "unusable"
-		case ref > 0 && float64(h.Cur) > tn.badRatio()*float64(ref)+float64(tn.badExtra()):
+		case !gated && ref > 0 && float64(h.Cur) > tn.badRatio()*float64(ref)+float64(tn.badExtra()):
 			why = "slower under load"
 		}
 	}

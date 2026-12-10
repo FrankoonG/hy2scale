@@ -1,6 +1,7 @@
 package msess
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -15,28 +16,56 @@ import (
 //   - Every session starts light: one carrier on the group's interactive
 //     path — the path with the best experience (lowest usual RTT, healthy)
 //     — handled like quality (selector.go), with that path first.
-//   - A session that keeps moving a lot (bulk) moves, without loss, to a
-//     bulk path: the least used healthy path other than the interactive one
-//     (stage 1, one carrier, nothing reordered).
+//   - A session whose carrier queues past its budget (it wants more than
+//     the path carries) turns bulk and moves, without loss, to a bulk path:
+//     the least used healthy path other than the interactive one (stage 1,
+//     one carrier, nothing reordered).
 //   - A bulk session whose carrier fills up (its queueing delay rises) is
 //     spread over every healthy bulk path (stage 2), and over the
 //     interactive path too, capped so that the interactive path's queueing
 //     delay stays within a small budget: light sessions keep their latency.
-//   - A bulk session that goes quiet returns to the interactive path.
+//   - Optionally (Tuning.FarAfter) bulk first uses only the paths near the
+//     interactive one (NearGapMin, NearGapShare): a burst of a few seconds
+//     (a remote desktop's screen change) costs more on a far path than it
+//     gains. A session that stays saturated FarAfter takes the far paths
+//     too (a transfer).
+//   - A bulk session that goes quiet, or drops well below the rate it
+//     turned bulk at, returns to the interactive path.
 //
 // Every figure is passive: the probes' RTT against each path's baseline,
 // and the bytes this node's sessions move over each path.
 
 // Adaptive tunables (variables so tests can shrink the time scales).
 var (
-	BulkRate   = float64(256 << 10)     // bytes/s: a session moving this much is busy...
-	BulkAfter  = 2 * time.Second        // ...and bulk once busy this long
-	BulkFast   = 500 * time.Millisecond // ...or, moving WarmRate, this long while the interactive path is over its budget
-	WarmRate   = float64(128 << 10)
-	IdleRate   = float64(64 << 10)      // bytes/s: below this a bulk session is quiet...
-	IdleAfter  = 4 * time.Second        // ...and light again once quiet this long
-	SatAfter   = time.Second            // a stage-1 carrier over SatDelay this long: spread...
-	SpreadAfter = 3 * time.Second       // ...or a session bulk this long while another path has room
+	// a light session moving WarmRate whose carrier queues past its budget
+	// this long turns bulk (its own traffic does not fit the path): not
+	// its rate, which says nothing of the path (a stream of a few Mbit/s on
+	// a path that carries it stays light)
+	BulkFast  = 300 * time.Millisecond
+	WarmRate  = float64(128 << 10)
+	BulkRate  = float64(256 << 10) // bytes/s: a session moving this much is busy
+	IdleRate  = float64(64 << 10)  // bytes/s: below this a bulk session is quiet...
+	IdleAfter = 4 * time.Second    // ...and light again once quiet this long;
+	// or once it moves below IdleShare of its rate when it turned bulk (the
+	// most since, while on near paths) this long (a stream whose burst
+	// ended; a transfer stays far above)
+	IdleShare      = 0.5
+	IdleShareAfter = 3 * time.Second
+	SatAfter       = time.Second     // a stage-1 carrier over SatDelay this long: spread...
+	SpreadAfter    = 3 * time.Second // ...or a session busy this long while another path has room
+	// Near paths (with Tuning.FarAfter): recent baseline within
+	// max(NearGapMin, NearGapShare × the interactive path's) of the
+	// interactive path's. Bulk takes only those (and the interactive path
+	// within its cap) until the session has been saturated FarAfter. A
+	// saturation episode survives gaps up to SatGap (probe noise, carrier
+	// changes).
+	NearGapMin   = 20 * time.Millisecond
+	NearGapShare = 0.5
+	SatGap       = time.Second
+	// FarHold: a session light again within this long of having the far
+	// paths open has them open at once when it turns bulk again (a
+	// transfer that slowed down for a moment is no burst)
+	FarHold = 10 * time.Second
 	// StallGap: a bulk session that left a carrier for a stall leaves the
 	// next one for a stall only after this long (paths filled by this
 	// node's other bulk sessions all queue; moving among them helps none)
@@ -54,10 +83,8 @@ var (
 	ICapMinStep = float64(32 << 10)
 	ICapMin     = float64(32 << 10) // below this the interactive path takes no bulk
 	CapEvery    = 500 * time.Millisecond
-	// PressureShare: the interactive path is under pressure when this node
-	// moves this share of the most it carried over it (or it is over its
-	// queueing budget); then warm light sessions leave it, and bulk gets
-	// at most PressureShare of its peak minus the light traffic.
+	// PressureShare: bulk gets at most this share of the interactive path's
+	// peak minus the light traffic.
 	PressureShare = 0.6
 	// NoAdaptiveFor: an exit that refused ModeAdaptive is sent ModeBond for
 	// this long.
@@ -89,6 +116,10 @@ type adaptivePath struct {
 	spread map[*pathMgr]time.Time
 	// a session wanted more than its share of icap lately
 	wantAt time.Time
+	// the gate's bound as an interactive path (gateLimit), and when it
+	// last followed the path's queueing delay
+	glim   float64
+	glimAt time.Time
 }
 
 func (st *probeState) adaptive() *adaptivePath {
@@ -357,22 +388,21 @@ func (pr *Prober) iCap(name string, pm *pathMgr, share int, wantMore bool) float
 	return ad.icap / float64(n)
 }
 
-// pressure: the interactive path is over its queueing budget, or this
-// node moves PressureShare of the most it carried over it.
-func (pr *Prober) pressure(name string) bool {
+// near: name's recent baseline is within the near gap of inter's (both
+// measured).
+func (pr *Prober) near(inter, name string) bool {
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
-	st := pr.paths[name]
-	if st == nil {
+	now := time.Now()
+	a, b := pr.paths[inter], pr.paths[name]
+	if a == nil || b == nil {
 		return false
 	}
-	now := time.Now()
-	h := st.healthLocked(now, nil)
-	h.Base = st.recentBaseLocked(now)
-	if h.State != HealthUnknown && h.Base > 0 && h.Cur-h.Base > budget(h.Base) {
-		return true
+	ib, nb := a.recentBaseLocked(now), b.recentBaseLocked(now)
+	if ib <= 0 || nb <= 0 {
+		return false
 	}
-	return st.peakRate >= float64(256<<10) && st.loadRateLocked(now) >= PressureShare*st.peakRate
+	return nb-ib <= max(NearGapMin, time.Duration(NearGapShare*float64(ib)))
 }
 
 // noAdaptive: exit refused ModeAdaptive within NoAdaptiveFor.
@@ -403,13 +433,22 @@ type adaptState struct {
 	movedAt  time.Time
 	rate     float64 // bytes/s, smoothed
 	busyFrom time.Time
-	warmFrom time.Time // moving WarmRate since
 	idleFrom time.Time
 	stageAt  time.Time
 	satFrom  time.Time
 	snap     map[string]uint64 // pathBytes at the last load report
 	hotAt    time.Time
 	stallAt  time.Time // last move for a stall
+	// saturation (saturatedLocked): the episode's start and last tick,
+	// continuously since overFrom; tiered: near paths first (the interactive
+	// path is protected and FarAfter set); far: the episode lasted
+	// FarAfter, every path may carry bulk
+	satSince, satLast time.Time
+	overFrom          time.Time
+	tiered, far       bool
+	farUntil          time.Time // FarHold after the session left far bulk
+	escRate           float64   // rate when the session turned bulk (or since, near)
+	lowFrom           time.Time // below IdleShare × escRate since
 	// protect: the interactive path is clearly faster than the others
 	// (Protected); otherwise it is just one more bulk path
 	protect bool
@@ -529,13 +568,6 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 		} else if inst < BulkRate/2 {
 			a.busyFrom = time.Time{}
 		}
-		if a.rate >= WarmRate {
-			if a.warmFrom.IsZero() {
-				a.warmFrom = now
-			}
-		} else if inst < WarmRate/2 {
-			a.warmFrom = time.Time{}
-		}
 		if a.rate < IdleRate {
 			if a.idleFrom.IsZero() {
 				a.idleFrom = now
@@ -566,7 +598,27 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	if !a.busyFrom.IsZero() {
 		busyFor = now.Sub(a.busyFrom)
 	}
-	quiet := !a.idleFrom.IsZero() && now.Sub(a.idleFrom) >= IdleAfter
+	a.tiered = a.protect && tn.farAfter() > 0
+	if a.stage > 0 && a.tiered && !a.far {
+		// the burst's rate: its start may be cut short of it (the session
+		// moves before its rate settles); a transfer's (far) stays as it
+		// was, so a slower stretch of one does not end it
+		a.escRate = max(a.escRate, a.rate)
+	}
+	if a.stage > 0 && a.rate < IdleShare*a.escRate {
+		if a.lowFrom.IsZero() {
+			a.lowFrom = now
+		}
+	} else {
+		a.lowFrom = time.Time{}
+	}
+	quiet := ""
+	switch {
+	case !a.idleFrom.IsZero() && now.Sub(a.idleFrom) >= IdleAfter:
+		quiet = "quiet"
+	case !a.lowFrom.IsZero() && now.Sub(a.lowFrom) >= IdleShareAfter:
+		quiet = "eased" // the burst is over
+	}
 	live := pm.livePathsLocked()
 	ready := func(p Path) bool { return pm.readyLocked(p.Name, now) }
 	// a bulk path's RTT and loss under this node's own traffic say little:
@@ -578,11 +630,35 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	}
 	bulkCands := func() bool {
 		for _, p := range pm.paths {
-			if p.Name != a.inter && healthy(p) {
+			if p.Name != a.inter && healthy(p) && pm.tierLocked(p.Name) {
 				return true
 			}
 		}
 		return false
+	}
+	// saturation: now, continuously since overFrom, and the episode (gaps
+	// up to SatGap: carrier changes) since satSince
+	if pm.saturatedLocked(now) {
+		if a.satSince.IsZero() || now.Sub(a.satLast) > SatGap {
+			a.satSince = now
+		}
+		if a.overFrom.IsZero() {
+			a.overFrom = now
+		}
+		a.satLast = now
+	} else {
+		a.overFrom = time.Time{}
+	}
+	saturated := func(d time.Duration) bool {
+		return a.satLast.Equal(now) && now.Sub(a.satSince) >= d
+	}
+	if a.tiered && !a.far && saturated(tn.farAfter()) && !s.closed {
+		// the near paths have not been enough for long: not a burst
+		a.far = true
+		pm.cfg.Logf("[msess] %s: aggregate far paths open (saturated %.1fs, %.1f MB/s)", s.sidShort(), now.Sub(a.satSince).Seconds(), a.rate/1e6)
+		if a.stage == 2 {
+			pm.noteLocked(LiveEvent{At: now, Kind: "spread", Why: "far"})
+		}
 	}
 
 	switch a.stage {
@@ -591,19 +667,36 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 		if len(pm.paths) < 2 || s.closed {
 			return
 		}
-		warm := !a.warmFrom.IsZero() && now.Sub(a.warmFrom) >= BulkFast
-		if busyFor >= BulkAfter || a.protect && warm && pr.pressure(a.inter) {
-			if bulkCands() {
-				pm.toBulkLocked(now, live, healthy, "bulk")
+		if a.tiered && !a.far && now.Before(a.farUntil) {
+			a.far = true // (FarHold)
+		}
+		// the session's own traffic queues on its carrier: it does not fit
+		if !a.overFrom.IsZero() && now.Sub(a.overFrom) >= BulkFast && bulkCands() {
+			why := "bulk"
+			switch {
+			case !a.tiered:
+			case a.far:
+				why = "far"
+			default:
+				why = "near"
 			}
+			if why == "far" && !s.packet {
+				// saturated FarAfter (or lately): no burst, and too much for
+				// its path, spread at once (datagram flows: one carrier)
+				a.escalate++
+				a.escRate = a.rate
+				pm.toSpreadLocked(now, live, healthy, why)
+				return
+			}
+			pm.toBulkLocked(now, live, healthy, why)
 		}
 	case 1:
 		act := s.active
 		if act != nil && act.dead {
 			act = nil
 		}
-		if quiet || s.closed {
-			pm.toLightLocked(now, live, "quiet")
+		if quiet != "" || s.closed {
+			pm.toLightLocked(now, live, cmp.Or(quiet, "quiet"))
 			return
 		}
 		bad := act == nil
@@ -641,7 +734,7 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 			}
 			return
 		}
-		q, base, ok := pr.Queue(act.path)
+		q, base, ok := pm.queueLocked(act, now)
 		if ok && q > satDelay(base) {
 			if a.satFrom.IsZero() {
 				a.satFrom = now
@@ -650,18 +743,20 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 			a.satFrom = time.Time{}
 		}
 		// datagram flows are never spread (no reordering of a UDP flow)
+		// (busy: not a burst that is over, see IdleShare)
 		full := !a.satFrom.IsZero() && now.Sub(a.satFrom) >= SatAfter ||
-			now.Sub(a.stageAt) >= SpreadAfter && busyFor >= SpreadAfter
+			now.Sub(a.stageAt) >= SpreadAfter && busyFor >= SpreadAfter && a.lowFrom.IsZero()
 		if !s.packet && full && pm.spareLocked(act.path, healthy) {
-			a.stage, a.stageAt, a.satFrom = 2, now, time.Time{}
-			pm.noteLocked(LiveEvent{At: now, Kind: "spread", From: act.path, Why: "full"})
-			pm.cfg.Logf("[msess] %s: aggregate spread from %s (%.1f MB/s)", s.sidShort(), act.path, a.rate/1e6)
-			pm.spreadLocked(now, live, healthy)
+			why := "full"
+			if a.far && a.tiered {
+				why = "far"
+			}
+			pm.toSpreadLocked(now, live, healthy, why)
 		}
 		pm.retireIdleLocked(now)
 	case 2:
-		if quiet || s.closed {
-			pm.toLightLocked(now, live, "quiet")
+		if quiet != "" || s.closed {
+			pm.toLightLocked(now, live, cmp.Or(quiet, "quiet"))
 			return
 		}
 		pm.spreadLocked(now, live, healthy)
@@ -669,12 +764,90 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	}
 }
 
+// toSpreadLocked spreads the session over its bulk paths (stage 2).
+func (pm *pathMgr) toSpreadLocked(now time.Time, live map[string]*subflow, healthy func(Path) bool, why string) {
+	s, a := pm.s, pm.ad
+	from := ""
+	if s.active != nil {
+		from = s.active.path
+	}
+	a.stage, a.stageAt, a.satFrom = 2, now, time.Time{}
+	pm.noteLocked(LiveEvent{At: now, Kind: "spread", From: from, Why: why})
+	pm.cfg.Logf("[msess] %s: aggregate spread from %s (%s, %.1f MB/s)", s.sidShort(), orDash(from), why, a.rate/1e6)
+	pm.spreadLocked(now, live, healthy)
+}
+
+// saturatedLocked: the session's traffic queues on what carries it — its
+// light carrier past the queueing budget while it moves WarmRate, its
+// stage-1 carrier past SatDelay, every one of its stage-2 bulk carriers
+// past SatDelay.
+func (pm *pathMgr) saturatedLocked(now time.Time) bool {
+	s, a := pm.s, pm.ad
+	act := s.active
+	if a.stage < 2 {
+		if act == nil || act.dead || a.stage == 0 && a.rate < WarmRate {
+			return false
+		}
+		q, base, ok := pm.queueLocked(act, now)
+		if a.stage == 0 || act.path == a.inter && a.protect {
+			// (stage 1 still on the interactive path: its carrier joins)
+			return ok && q > budget(base)
+		}
+		return ok && q > satDelay(base)
+	}
+	n := 0
+	for _, sf := range s.subs {
+		if sf.dead || !sf.carry || sf.path == a.inter && a.protect {
+			continue
+		}
+		if q, base, ok := pm.queueLocked(sf, now); !ok || q <= satDelay(base) {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// queueLocked: the queueing delay sf's data meets — the path's (its probes
+// queue behind every session's data where the path's queue is one FIFO),
+// or sf's own PINGs' over its path's baseline, whichever is more (they
+// queue behind sf's data wherever it waits: a sender's buffer, a
+// fair-queued hop). The PINGs' is the median of the latest three (or the
+// oldest one unanswered, when longer): it follows a queue that formed or
+// drained within ~3 PingBusy, where srtt lags by many.
+func (pm *pathMgr) queueLocked(sf *subflow, now time.Time) (q, base time.Duration, ok bool) {
+	q, base, ok = pm.cfg.Prober.Queue(sf.path)
+	ref := sf.minRTT
+	if ok && base > 0 && (ref == 0 || base < ref) {
+		ref = base
+	}
+	n := min(sf.lastRTTn, len(sf.lastRTT))
+	if ref <= 0 || n == 0 {
+		return q, base, ok
+	}
+	own := median(append([]time.Duration(nil), sf.lastRTT[:n]...))
+	if o := sf.oldestPingLocked(); !o.IsZero() && now.Sub(o) > own {
+		own = now.Sub(o)
+	}
+	if !ok {
+		base = ref
+	}
+	return max(q, own-ref), base, true
+}
+
+// tierLocked: path name may carry this session's bulk now — any path
+// unless tiered and the far paths are not open yet, then the near ones.
+func (pm *pathMgr) tierLocked(name string) bool {
+	a := pm.ad
+	return !a.tiered || a.far || name == a.inter || pm.cfg.Prober.near(a.inter, name)
+}
+
 // spareLocked: a healthy bulk path other than cur has room — it is not
 // queueing and carries well below the most it has carried.
 func (pm *pathMgr) spareLocked(cur string, healthy func(Path) bool) bool {
 	pr := pm.cfg.Prober
 	for _, p := range pm.paths {
-		if p.Name == cur || p.Name == pm.ad.inter && pm.ad.protect || !healthy(p) {
+		if p.Name == cur || p.Name == pm.ad.inter && pm.ad.protect || !healthy(p) || !pm.tierLocked(p.Name) {
 			continue
 		}
 		if q, base, ok := pr.Queue(p.Name); ok && q >= satDelay(base) {
@@ -732,10 +905,13 @@ func (pm *pathMgr) toBulkLocked(now time.Time, live map[string]*subflow, healthy
 	if a.protect {
 		skip[a.inter] = true
 	}
-	if s.active != nil && a.stage > 0 && why != "bulk" {
+	// a session turning bulk moves by choice; the others leave a fault
+	chosen := why == "bulk" || why == "near" || why == "far"
+	if s.active != nil && a.stage > 0 && !chosen {
 		skip[s.active.path] = true
 	}
-	target := pm.cfg.Prober.pickBulk(pm.paths, skip, a.rate, &pm.cfg.Tuning, healthy)
+	ok := func(p Path) bool { return healthy(p) && pm.tierLocked(p.Name) }
+	target := pm.cfg.Prober.pickBulk(pm.paths, skip, a.rate, &pm.cfg.Tuning, ok)
 	if target == "" {
 		return false
 	}
@@ -743,13 +919,16 @@ func (pm *pathMgr) toBulkLocked(now time.Time, live map[string]*subflow, healthy
 	if s.active != nil {
 		cur = s.active.path
 	}
+	// one carrier from now on: the others stop (a carrier left for a fault
+	// resends what it has in flight; so does the interactive path left for
+	// a near one: its data waits behind a queue, the near path is about as
+	// fast without it)
+	requeue := !chosen || why == "near" && a.stage == 0
 	if a.stage == 0 {
 		a.escalate++
+		a.escRate = a.rate
 	}
 	a.stage, a.stageAt, a.satFrom = 1, now, time.Time{}
-	// one carrier from now on: the others stop (a carrier left for a fault
-	// resends what it has in flight)
-	requeue := why != "bulk"
 	sf := live[target]
 	for _, o := range s.subs {
 		if o.dead || o.path == target || !o.carry || sf == nil && o == s.active {
@@ -780,11 +959,15 @@ func (pm *pathMgr) toLightLocked(now time.Time, live map[string]*subflow, why st
 	if a.stage == 0 {
 		return
 	}
-	requeue := why != "quiet"
+	requeue := why != "quiet" && why != "eased"
 	a.pending = ""
 	from := a.stageName()
 	a.stage, a.stageAt, a.satFrom = 0, now, time.Time{}
 	a.busyFrom = time.Time{}
+	if a.far {
+		a.farUntil = now.Add(FarHold)
+	}
+	a.satSince, a.satLast, a.overFrom, a.far, a.lowFrom = time.Time{}, time.Time{}, time.Time{}, false, time.Time{}
 	pm.cfg.Logf("[msess] %s: aggregate %s → light (%s)", s.sidShort(), from, why)
 	pm.noteLocked(LiveEvent{At: now, Kind: "light", Why: why})
 	target := live[a.inter]
@@ -822,7 +1005,7 @@ func (pm *pathMgr) spreadLocked(now time.Time, live map[string]*subflow, healthy
 	tn := &pm.cfg.Tuning
 	want := map[string]float64{} // path → cap (0 = none)
 	for _, p := range pm.paths {
-		if p.Name == a.inter && a.protect || !healthy(p) {
+		if p.Name == a.inter && a.protect || !healthy(p) || !pm.tierLocked(p.Name) {
 			continue
 		}
 		if sf := live[p.Name]; sf != nil && bulkStuckLocked(sf, now, tn.stuckMin(), pr.HealthFor(p.Name, tn).Cur) {
@@ -910,10 +1093,10 @@ func (pm *pathMgr) retireIdleLocked(now time.Time) {
 }
 
 // gatesLocked puts every subflow behind its path's gate, telling the exit
-// of changes: the protected interactive path's within its queueing budget,
-// the others' within a bulk queue (BulkQueue) — so this node's sessions
-// together never queue seconds of data on a path; what waits, waits in
-// each session's buffer, for whichever path has room.
+// of changes: the protected interactive path's within a few queueing
+// budgets (LightQueue), the others' within a bulk queue (BulkQueue) — so
+// this node's sessions together never queue seconds of data on a path;
+// what waits, waits in each session's buffer, for whichever path has room.
 func (pm *pathMgr) gatesLocked() {
 	s, a := pm.s, pm.ad
 	pr := pm.cfg.Prober
@@ -946,11 +1129,27 @@ func (pm *pathMgr) gatesLocked() {
 }
 
 // BulkQueue: the queue a bulk path's gate allows (at least; or half its
-// baseline).
-var BulkQueue = 100 * time.Millisecond
+// baseline). LightQueue: the queue the protected interactive path's gate
+// allows, in queueing budgets — past one budget, so a session that does
+// not fit the path shows (saturatedLocked); bulk's share of it is held
+// within one budget by its cap (iCap).
+var (
+	BulkQueue  = 100 * time.Millisecond
+	LightQueue = 2.0
+)
 
-// gateLimit: a path's in-flight bound — its peak rate over its baseline
-// plus the queueing budget (interactive) or the bulk queue.
+// gateLimit: a path's in-flight bound — its peak rate over its baseline,
+// the PING interval that releases in-flight bytes, and the queue it
+// allows (the bulk queue). Without the PING interval the bound holds the
+// rate below the peak, and the peak only grows from what already passed:
+// a session alone on a path that has room never gets past what it moved
+// before.
+//
+// An interactive path's bound starts there (with LightQueue budgets) and
+// follows its queueing delay: less while over LightQueue budgets, more
+// while within one budget. The peak counts both directions and the gate
+// one, so the bound from the peak alone lets the queue grow well past
+// what light sessions sharing the path should wait.
 func (pr *Prober) gateLimit(name string, inter bool) int64 {
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
@@ -958,18 +1157,36 @@ func (pr *Prober) gateLimit(name string, inter bool) int64 {
 	if st == nil {
 		return 256 << 10
 	}
-	h := st.healthLocked(time.Now(), nil)
-	h.Base = st.recentBaseLocked(time.Now())
+	now := time.Now()
+	h := st.healthLocked(now, nil)
+	h.Base = st.recentBaseLocked(now)
 	if h.Base <= 0 {
 		return 256 << 10
 	}
-	rate := max(st.peakRate, float64(256<<10))
-	q := budget(h.Base)
-	if !inter {
-		rate = max(st.peakRate, float64(1<<20))
-		q = max(BulkQueue, h.Base/2)
+	if inter {
+		const floor = 64 << 10
+		b := budget(h.Base)
+		q := time.Duration(LightQueue * float64(b))
+		top := max(floor, max(st.peakRate, float64(512<<10))*(h.Base+PingBusy+q).Seconds())
+		ad := st.adaptive()
+		if ad.glim == 0 || now.Sub(ad.glimAt) > 30*time.Second {
+			ad.glim, ad.glimAt = top, now
+		}
+		if now.Sub(ad.glimAt) >= CapEvery {
+			ad.glimAt = now
+			switch d := h.Cur - h.Base; {
+			case h.State == HealthUnknown || h.Cur <= 0:
+			case d > q:
+				ad.glim *= 0.8
+			case d < b:
+				ad.glim *= 1.25
+			}
+		}
+		ad.glim = min(max(ad.glim, floor), top)
+		return int64(ad.glim)
 	}
-	return max(int64(48<<10), int64(rate*(h.Base+q).Seconds()))
+	rate := max(st.peakRate, float64(1<<20))
+	return max(int64(48<<10), int64(rate*(h.Base+PingBusy+max(BulkQueue, h.Base/2)).Seconds()))
 }
 
 // bulkStuckLocked: like stuckLocked, but a bulk carrier's PINGs queue
