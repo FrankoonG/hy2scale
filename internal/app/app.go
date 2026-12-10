@@ -219,6 +219,9 @@ type Config struct {
 	// use on this side — "eth1", "w2", "eth1/192.0.2.5"; "" = the default
 	// route. A source of the other family than a punch is left out.
 	PunchBind string `yaml:"punch_bind,omitempty" json:"punch_bind,omitempty"`
+	// PunchNoPortMap: hole punching never asks the router to forward a port
+	// (UPnP IGD / NAT-PMP / PCP).
+	PunchNoPortMap bool `yaml:"punch_no_portmap,omitempty" json:"punch_no_portmap,omitempty"`
 
 	// DNSResolver routes hy2scale's own internal name lookups (rules-engine
 	// `applyDomainRule`, future call sites) through a clean upstream DNS
@@ -2683,7 +2686,7 @@ type hy2Auth struct {
 
 func (a *hy2Auth) Authenticate(addr net.Addr, auth string, tx uint64) (bool, string) {
 	// A hole-punch probe: record where it came from, never log it in.
-	if a.app.punch != nil && a.app.punch.observeProbe(auth, addr) {
+	if a.app.punch != nil && a.app.punch.refl.Observe(auth, addr) {
 		return false, ""
 	}
 	// Check user passwords first

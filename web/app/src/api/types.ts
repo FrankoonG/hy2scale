@@ -124,7 +124,7 @@ export interface PunchConfig {
   signal: string[];
   reflectors: string[];
   binds?: string[];
-  // address family used end to end; absent = IPv4
+  // address families tried; absent = IPv4 and IPv6 at once
   family?: 'ipv4' | 'ipv6';
 }
 

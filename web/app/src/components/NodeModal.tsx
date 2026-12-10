@@ -141,7 +141,7 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
   const [punchSignal, setPunchSignal] = useState<ListItem[]>(toListItems([]));
   const [punchRefl, setPunchRefl] = useState<ListItem[]>(toListItems([]));
   const [punchBinds, setPunchBinds] = useState<string[]>(['']);
-  const [punchFamily, setPunchFamily] = useState<'ipv4' | 'ipv6'>('ipv4');
+  const [punchFamily, setPunchFamily] = useState<'' | 'ipv4' | 'ipv6'>('');
   const [retryMin, setRetryMin] = useState('');
   const [retryMax, setRetryMax] = useState('');
   const [probeTimeout, setProbeTimeout] = useState('');
@@ -251,7 +251,7 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
         setPunchSignal(toListItems(c.punch.signal || []));
         setPunchRefl(toListItems(c.punch.reflectors || []));
         setPunchBinds(c.punch.binds && c.punch.binds.length ? c.punch.binds : ['']);
-        setPunchFamily(c.punch.family === 'ipv6' ? 'ipv6' : 'ipv4');
+        setPunchFamily(c.punch.family === 'ipv6' || c.punch.family === 'ipv4' ? c.punch.family : '');
         if (!manual.length) setAddrTab('punch');
       }
       const adv = c.advanced || {};
@@ -444,8 +444,8 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
       password: password.trim(),
       punch: signal.length ? {
         signal, reflectors,
-        binds: punchBinds.filter((b, i, a) => a.indexOf(b) === i && bindFits(b, punchFamily === 'ipv6' ? 6 : 4)),
-        family: punchFamily === 'ipv6' ? 'ipv6' : undefined,
+        binds: punchBinds.filter((b, i, a) => a.indexOf(b) === i && bindFits(b, famNum(punchFamily))),
+        family: punchFamily || undefined,
       } : undefined,
       advanced: Object.values(advanced).some((v) => v) ? advanced : undefined,
       sni: sni.trim() || undefined,
@@ -584,17 +584,18 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
                   <Select
                     value={punchFamily}
                     onChange={(e) => {
-                      const f = e.target.value === 'ipv6' ? 'ipv6' : 'ipv4';
+                      const v = e.target.value;
+                      const f = v === 'ipv6' || v === 'ipv4' ? v : '';
                       setPunchFamily(f);
-                      const kept = punchBinds.filter((b) => bindFits(b, f === 'ipv6' ? 6 : 4));
+                      const kept = punchBinds.filter((b) => bindFits(b, famNum(f)));
                       setPunchBinds(kept.length ? kept : ['']);
                     }}
-                    options={[{ value: 'ipv4', label: 'IPv4' }, { value: 'ipv6', label: 'IPv6' }]}
+                    options={[{ value: '', label: t('nodes.punchFamilyBoth') }, { value: 'ipv4', label: 'IPv4' }, { value: 'ipv6', label: 'IPv6' }]}
                   />
                 </div>
                 <div className="punch-sub">{t('nodes.iface')}</div>
                 <MultiSelect testId="punch-binds"
-                  options={bindOptions(ifaces, '', '', punchFamily === 'ipv6' ? 6 : 4).filter((o) => o.value)}
+                  options={bindOptions(ifaces, '', '', famNum(punchFamily)).filter((o) => o.value)}
                   value={punchBinds.filter((b) => b)}
                   onChange={(next) => setPunchBinds(next.length ? next : [''])}
                   placeholder={t('nodes.ifaceAuto')} />
@@ -778,8 +779,14 @@ function bindOptions(ifaces: api.IfaceInfo[], current: string, autoLabel: string
   return ifaceTreeOptions(roots.map(node), autoLabel, current);
 }
 
-// bindFits: a binding ("", "eth0", "eth0/<src>") usable in family `fam`.
-function bindFits(bind: string, fam: 4 | 6): boolean {
+// bindFits: a binding ("", "eth0", "eth0/<src>") usable in family `fam`
+// (0 = either).
+function bindFits(bind: string, fam: 0 | 4 | 6): boolean {
   const i = bind.indexOf('/');
-  return i < 0 || hostFamily(bind.slice(i + 1)) === fam;
+  return i < 0 || !fam || hostFamily(bind.slice(i + 1)) === fam;
+}
+
+// famNum: a punch family setting as a family number (0 = both).
+function famNum(f: '' | 'ipv4' | 'ipv6'): 0 | 4 | 6 {
+  return f === 'ipv6' ? 6 : f === 'ipv4' ? 4 : 0;
 }

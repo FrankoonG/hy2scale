@@ -898,7 +898,7 @@ func normalizeClient(cl *app.ClientEntry) error {
 				if err != nil {
 					return err
 				}
-				if src != "" && (strings.Contains(src, ":") != (p.Family == app.PunchFamilyIPv6)) {
+				if src != "" && p.Family != "" && (strings.Contains(src, ":") != (p.Family == app.PunchFamilyIPv6)) {
 					return fmt.Errorf("punch source %s does not match family %s", src, punchFamilyName(p.Family))
 				}
 			}
