@@ -51,12 +51,20 @@ func DBLang(lang string) string {
 }
 
 // LookupString is Lookup of a textual address ("[v6]" accepted).
-func (s *Store) LookupString(ip, lang string) Result {
+func (s *Set) LookupString(ip, lang string) Result {
 	a, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(ip), "[]"))
 	if err != nil {
 		return Result{Error: "invalid ip"}
 	}
 	return s.Lookup(a, lang)
+}
+
+// PolicyGeoIP is the dst_geo / dst_asn hook of core/policy (Conn.GeoIP):
+// the country (ISO alpha-2, "" unknown) and ASN (0 unknown) of ip, as
+// hy2scale's rules see them. Private addresses have neither.
+func (s *Set) PolicyGeoIP(ip netip.Addr) (country string, asn uint) {
+	r := s.Lookup(ip, "en")
+	return r.Country, r.ASN
 }
 
 type cacheKey struct {
@@ -66,7 +74,7 @@ type cacheKey struct {
 
 // Lookup answers what the loaded databases know about ip, names in lang
 // (an API language: en, zh, ko …).
-func (s *Store) Lookup(ip netip.Addr, lang string) Result {
+func (s *Set) Lookup(ip netip.Addr, lang string) Result {
 	ip = ip.Unmap().WithZone("")
 	if !ip.IsValid() {
 		return Result{Error: "invalid ip"}

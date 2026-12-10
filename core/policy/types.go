@@ -83,8 +83,8 @@ type Conn struct {
 
 	// DomainOf names an IP from DNS records (the DNS proxy's answers).
 	DomainOf func(ip netip.Addr) string
-	// GeoIP: country (ISO alpha-2, "" unknown) and ASN (0 unknown) of ip.
-	// The runtime fills it when nil.
+	// GeoIP: country (ISO alpha-2, "" unknown) and ASN (0 unknown) of ip
+	// (core/geoip Set.PolicyGeoIP). The runtime fills it when nil.
 	GeoIP func(ip netip.Addr) (country string, asn uint)
 	// Sniff reads the client's first bytes and returns the host name they
 	// carry ("" = none). Called at most once, only when a condition needs

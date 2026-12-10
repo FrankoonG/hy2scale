@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/apernet/hysteria/core/v2 v2.14.0
+	github.com/oschwald/maxminddb-golang/v2 v2.8.0
 	golang.org/x/net v0.60.0
 	golang.org/x/sys v0.48.0
 	gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c
