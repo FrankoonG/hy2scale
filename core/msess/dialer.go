@@ -309,6 +309,7 @@ type pathMgr struct {
 	lastEval   time.Time
 	lastJoin   time.Time
 	lastSwitch time.Time
+	roleAt     time.Time // the selector's carrier last restated (RoleRepeat)
 	opened     time.Time
 
 	// selector (selector.go)
@@ -370,7 +371,24 @@ func (pm *pathMgr) onEvent(ev string, sf *subflow) {
 			pm.applyModeLocked()
 		}
 		pm.evalLocked(now)
+		pm.restateRoleLocked(now)
 	}
+}
+
+// RoleRepeat: how often a selector session restates its carrier to the
+// exit. A choice can arrive before the mode switch it follows (another
+// subflow) and be dropped there; the exit then sends on another subflow
+// than the one chosen until this restatement.
+const RoleRepeat = 3 * time.Second
+
+func (pm *pathMgr) restateRoleLocked(now time.Time) {
+	s := pm.s
+	if s.mode != ModeSelector || s.active == nil || s.active.dead || now.Sub(pm.roleAt) < RoleRepeat {
+		return
+	}
+	pm.roleAt = now
+	s.active.queueCtrl(fRole, []byte{1})
+	s.cond.Broadcast()
 }
 
 // readyLocked: the path does not rest (backoff) — or every path of the

@@ -591,6 +591,17 @@ func (s *session) killLocked(sf *subflow, why error) {
 	}
 	if s.active == sf {
 		s.active = nil
+		if s.isServer && s.mode == ModeSelector {
+			// the exit carries on with another subflow until the ingress
+			// names one (fRole): the ingress may not know this one was its
+			// carrier here (a choice dropped across a mode switch)
+			for _, o := range s.subs {
+				if !o.dead && !o.retiring {
+					s.active = o
+					break
+				}
+			}
+		}
 	}
 	if len(s.subs) == 0 && s.noSubFrom.IsZero() {
 		// The path stopped working when it last delivered anything, not when
