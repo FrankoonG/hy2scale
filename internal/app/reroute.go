@@ -32,6 +32,7 @@ func (a *App) routingFP() string {
 		Enabled                            bool
 		Paths                              []string
 		Quality                            *policy.Quality
+		Expand                             *bool
 		RowPolicy                          map[string]string
 	}
 	v := struct {
@@ -49,7 +50,7 @@ func (a *App) routingFP() string {
 	}
 	for _, u := range cfg.Users {
 		v.Users = append(v.Users, userFP{ID: u.ID, Via: u.ExitVia, Mode: u.ExitMode, Iface: u.ExitIface, Policy: u.ExitPolicy,
-			Kind: u.ExitKind, Enabled: u.Enabled, Paths: u.ExitPaths, Quality: u.ExitQuality, RowPolicy: u.RowPolicy})
+			Kind: u.ExitKind, Enabled: u.Enabled, Paths: u.ExitPaths, Quality: u.ExitQuality, Expand: u.ExitExpand, RowPolicy: u.RowPolicy})
 	}
 	b, _ := json.Marshal(v)
 	h := sha256.Sum256(b)
@@ -106,7 +107,7 @@ func (a *App) currentSel(orig exitSel, src flowSrc, inbound string) (exitSel, bo
 		if cfg.WireGuard != nil {
 			for _, p := range cfg.WireGuard.Peers {
 				if p.Name == src.user {
-					return selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface), true
+					return selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface).expanding(p.ExitExpand), true
 				}
 			}
 		}

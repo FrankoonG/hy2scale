@@ -45,7 +45,7 @@ export default function WgPeerModal({ open, onClose, animateFrom, editing, sugge
     if (editing) {
       setName(editing.name); setPubKey(editing.public_key); setPrivKey(editing.private_key);
       setAllowedIPs(editing.allowed_ips); setKeepalive(String(editing.keepalive || ''));
-      setExitPath(apiToExitPath(editing.exit_via, editing.exit_paths, editing.exit_mode, editing.exit_quality, editing.exit_iface));
+      setExitPath(apiToExitPath(editing.exit_via, editing.exit_paths, editing.exit_mode, editing.exit_quality, editing.exit_iface, editing.exit_expand));
       setExitPolicy(editing.exit_policy || '');
     } else {
       setName(''); setPrivKey(''); setPubKey('');

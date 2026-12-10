@@ -8,7 +8,11 @@ import (
 // hy2Auth is also the server's ConnEvents (core/server); the per-request
 // auth stash lives there.
 func (a *hy2Auth) Connect(addr net.Addr, id string, tx uint64)    {}
-func (a *hy2Auth) Disconnect(addr net.Addr, id string, err error) {}
+func (a *hy2Auth) Disconnect(addr net.Addr, id string, err error) {
+	if rel, ok := a.devs.LoadAndDelete(addr.String()); ok {
+		rel.(func())()
+	}
+}
 
 // RelayAuthConn wraps the hub-side end of the net.Pipe used to deliver a
 // `_relay_api_:0` stream to the local API server, carrying the hyserver

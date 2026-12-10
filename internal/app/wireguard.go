@@ -59,7 +59,10 @@ type WireGuardPeer struct {
 	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
 	// ExitIface: the exit node's interface ("" = its own choice)
 	ExitIface string `yaml:"exit_iface,omitempty" json:"exit_iface,omitempty"`
-	ExitPolicy  string          `yaml:"exit_policy,omitempty" json:"exit_policy"` // a policy set id (overrides the exit fields)
+	// ExitExpand: a bare node name in the exit paths also takes the routes
+	// to it through one other node (nil = only when it is the only path)
+	ExitExpand *bool  `yaml:"exit_expand,omitempty" json:"exit_expand,omitempty"`
+	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"` // a policy set id (overrides the exit fields)
 }
 
 // DefaultWGAddress6 is the server's IPv6 tunnel address when none is set.
@@ -377,7 +380,7 @@ func (a *App) wgPeerRoute(srcIP string) (key string, sel exitSel, ok bool) {
 		return "", exitSel{}, false
 	}
 	if p := findWGPeer(*wgCfg, srcIP); p != nil {
-		return "peer:" + p.Name, selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface), true
+		return "peer:" + p.Name, selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface).expanding(p.ExitExpand), true
 	}
 	return srcIP, exitSel{}, true
 }

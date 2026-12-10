@@ -128,8 +128,8 @@ var Direct = Start{}
 func AtPolicy(id string) Start { return Start{Policy: id} }
 
 // ViaExit is a fixed exit group start.
-func ViaExit(paths []string, mode string, q *Quality, iface string) Start {
-	return Start{Exit: &Terminal{Type: TermExit, Paths: paths, Mode: mode, Quality: q.ForMode(mode), ExitIface: iface}}
+func ViaExit(paths []string, mode string, q *Quality, iface string, expand *bool) Start {
+	return Start{Exit: &Terminal{Type: TermExit, Paths: paths, Mode: mode, Quality: q.ForMode(mode), ExitIface: iface, Expand: expand}}
 }
 
 // Hop is one rule (or default end) the evaluation passed through.
@@ -260,10 +260,14 @@ type Terminal struct {
 	// leaves through; "" = the exit's own choice. Every path must end at
 	// the same node.
 	ExitIface string `yaml:"exit_iface,omitempty" json:"exit_iface,omitempty"`
-	Iface  string   `yaml:"iface,omitempty" json:"iface,omitempty"`   // iface
-	Src    string   `yaml:"src,omitempty" json:"src,omitempty"`       // iface: source address (optional)
-	Policy string   `yaml:"policy,omitempty" json:"policy,omitempty"` // call
-	Result bool     `yaml:"result,omitempty" json:"result,omitempty"` // result
+	// exit, quality / aggregate: a path given as a bare node name also
+	// takes the routes to it through one other node; nil = only when it is
+	// the only path
+	Expand *bool  `yaml:"expand,omitempty" json:"expand,omitempty"`
+	Iface  string `yaml:"iface,omitempty" json:"iface,omitempty"`   // iface
+	Src    string `yaml:"src,omitempty" json:"src,omitempty"`       // iface: source address (optional)
+	Policy string `yaml:"policy,omitempty" json:"policy,omitempty"` // call
+	Result bool   `yaml:"result,omitempty" json:"result,omitempty"` // result
 	// flow
 	Rules   []Rule    `yaml:"rules,omitempty" json:"rules,omitempty"`
 	Default *Terminal `yaml:"default,omitempty" json:"default,omitempty"` // nil = continue outside

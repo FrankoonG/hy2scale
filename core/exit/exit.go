@@ -55,6 +55,10 @@ type Route struct {
 	// Iface: the exit node's interface (and source address, "eth0/1.2.3.4")
 	// the flow leaves through; "" = the exit's own choice
 	Iface string
+	// Expand: a path given as a bare node name also takes the routes to
+	// that node through one other node (quality / aggregate); nil = only
+	// when it is the route's one path (the rule before exit_expand).
+	Expand *bool
 	// Again decides the flow's route anew under the current configuration
 	// (Engine.Reroute); ok=false: the flow's source no longer exists. nil:
 	// the flow keeps its route.
@@ -78,6 +82,15 @@ func New(n *relay.Node, h Host) *Engine {
 	e := &Engine{node: n, host: h, ctx: context.Background(), activePaths: map[string]string{}}
 	e.initMsess()
 	return e
+}
+
+// expands: whether the bare node names among specs take their routes
+// through one other node.
+func expands(expand *bool, specs []string) bool {
+	if expand != nil {
+		return *expand
+	}
+	return len(specs) <= 1
 }
 
 // Start: ctx bounds the exit-side dials started by the engine itself.

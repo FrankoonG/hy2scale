@@ -282,6 +282,7 @@ func (s *Server) getIKEv2Config(w http.ResponseWriter, r *http.Request) {
 		result["default_exit_paths"] = cfg.IKEv2.DefaultExitPaths
 		result["default_exit_quality"] = cfg.IKEv2.DefaultExitQuality
 		result["default_exit_iface"] = cfg.IKEv2.DefaultExitIface
+		result["default_exit_expand"] = cfg.IKEv2.DefaultExitExpand
 		result["proxy_port"] = cfg.IKEv2.ProxyPort
 		result["mtu"] = cfg.IKEv2.MTU
 	} else {

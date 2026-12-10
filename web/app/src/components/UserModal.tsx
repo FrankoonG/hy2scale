@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Modal, Button, Input, PasswordInput, Toggle, Select, SegmentedControl, CheckSelect, FormGroup, FormGrid, FormStack, Hint, useToast,
+  Modal, Button, Input, PasswordInput, Toggle, Select, SegmentedControl, CheckSelect, Collapsible, FormGroup, FormGrid, FormStack, Hint, useToast,
 } from '@hy2scale/ui';
 import { ExitPathList, exitPathToApi, apiToExitPath, type ExitPathValue } from './ExitPathList';
 import { PasswordRows, newRowId, type PasswordRow } from './users/PasswordRows';
@@ -63,6 +63,9 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   const [rateUp, setRateUp] = useState<RateValue>(rateToForm(0));
   const [rateDown, setRateDown] = useState<RateValue>(rateToForm(0));
   const [expiryDate, setExpiryDate] = useState('');
+  const [maxDevices, setMaxDevices] = useState('0');
+  const [limitsOpen, setLimitsOpen] = useState(false);
+  const [deviceMode, setDeviceMode] = useState<'ip' | 'conn'>('ip');
   // traffic reset: every N units from the start date
   const [resetUnitV, setResetUnit] = useState<TrafficReset>('');
   const [resetEvery, setResetEvery] = useState('1');
@@ -75,11 +78,13 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   // Seed on open / on switching to another user only — the users list
   // refetches every 5 s and a user with traffic is a new object each flush.
   useDialogInit(open, editing?.id ?? null, () => {
+    setLimitsOpen(false);
     if (!editing) {
       setUsername(''); setPassword(''); setKind('group'); setRows([]);
       setProxyDisabled(new Set());
       setExitPath({ paths: [''], mode: '' });
       setTrafficLimit(sizeToForm(0)); setExpiryDate('');
+      setMaxDevices('0'); setDeviceMode('ip');
       setRateUp(rateToForm(0)); setRateDown(rateToForm(0));
       setResetUnit(''); setResetEvery('1'); setResetAnchor(today());
       setSub(SUB_OFF);
@@ -91,10 +96,12 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
     setKind(userKind(editing));
     setRows((editing.rows || []).map((r) => ({ id: r.id, password: r.password, policy: editing.row_policy?.[r.id] || '' })));
     setProxyDisabled(new Set(editing.proxy_disabled || []));
-    setExitPath(apiToExitPath(editing.exit_via, editing.exit_paths, editing.exit_mode, editing.exit_quality, editing.exit_iface));
+    setExitPath(apiToExitPath(editing.exit_via, editing.exit_paths, editing.exit_mode, editing.exit_quality, editing.exit_iface, editing.exit_expand));
     setTrafficLimit(sizeToForm(editing.traffic_limit));
     setRateUp(rateToForm(editing.rate_up)); setRateDown(rateToForm(editing.rate_down));
     setExpiryDate(editing.expiry_date || '');
+    setMaxDevices(String(editing.max_devices || 0));
+    setDeviceMode(editing.device_mode === 'conn' ? 'conn' : 'ip');
     setResetUnit(resetUnit(editing.traffic_reset));
     setResetEvery(String(editing.traffic_reset_every || 1));
     setResetAnchor(editing.traffic_reset_anchor || today());
@@ -140,6 +147,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
       toast.error(t('users.resetEveryInvalid', { max: RESET_EVERY_MAX }));
       return;
     }
+    const devicesLimit = Math.max(0, parseInt(maxDevices, 10) || 0);
     setLoading(true);
     const proxyDisabledArr = Array.from(proxyDisabled);
     const data: Partial<UserConfig> = {
@@ -154,6 +162,8 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
       rate_up: formToRate(rateUp),
       rate_down: formToRate(rateDown),
       expiry_date: expiryDate || undefined,
+      max_devices: devicesLimit,
+      device_mode: devicesLimit > 0 ? deviceMode : '',
       traffic_reset: resetUnitV,
       traffic_reset_every: resetUnitV ? every : undefined,
       traffic_reset_anchor: resetUnitV ? resetAnchor || today() : undefined,
@@ -198,6 +208,10 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
     user: username, node: nodeName, policy: firstPolicy,
     proto: SUB_PROTOCOLS.find((p) => !proxyDisabled.has(p)) || '', lan: '', host: shareHost,
   };
+
+  // the limits fold shows when any is set
+  const limitsSet = formToRate(rateUp) > 0 || formToRate(rateDown) > 0 || !!resetUnitV || formToSize(trafficLimit) > 0
+    || !!expiryDate || (parseInt(maxDevices, 10) || 0) > 0;
 
   return (
     <Modal
@@ -255,46 +269,63 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
           </div>
         </FormGroup>
 
-        <FormGrid>
-          <FormGroup label={t('users.rateUp')}>
-            <RateInput value={rateUp} onChange={setRateUp} testId="user-rate-up" />
-          </FormGroup>
-          <FormGroup label={t('users.rateDown')}>
-            <RateInput value={rateDown} onChange={setRateDown} testId="user-rate-down" />
-          </FormGroup>
-        </FormGrid>
-
-        <FormGrid>
-          <FormGroup label={t('users.trafficReset')}>
-            <div className="hy-rate-input user-reset">
-              {resetUnitV && (
-                <Input type="number" min={1} max={RESET_EVERY_MAX} step={1} value={resetEvery} placeholder="1"
-                  onChange={(e) => setResetEvery(e.target.value)} data-testid="user-reset-every" />
-              )}
-              <div className="user-reset-unit" data-testid="user-reset-unit">
-                <Select
-                  value={resetUnitV}
-                  onChange={(e) => setResetUnit(e.target.value as TrafficReset)}
-                  options={RESET_UNITS.map((u) => ({ value: u, label: u ? t(`users.resetUnit.${u}`) : t('users.reset.never') }))}
-                />
-              </div>
-            </div>
-          </FormGroup>
-          {resetUnitV && (
-            <FormGroup label={t('users.resetAnchor')}>
-              <Input type="date" value={resetAnchor} onChange={(e) => setResetAnchor(e.target.value)} data-testid="user-reset-anchor" />
+        <Collapsible open={limitsOpen} onToggle={setLimitsOpen} testId="user-limits-toggle"
+          title={<>{t('users.limits')}{limitsSet && <span className="muted"> · {t('users.limitsSet')}</span>}</>}>
+          <FormGrid>
+            <FormGroup label={t('users.rateUp')}>
+              <RateInput value={rateUp} onChange={setRateUp} testId="user-rate-up" />
             </FormGroup>
-          )}
-        </FormGrid>
+            <FormGroup label={t('users.rateDown')}>
+              <RateInput value={rateDown} onChange={setRateDown} testId="user-rate-down" />
+            </FormGroup>
+          </FormGrid>
 
-        <FormGrid>
-          <FormGroup label={t('users.trafficLimit')}>
-            <SizeInput value={trafficLimit} onChange={setTrafficLimit} testId="user-traffic-limit" />
-          </FormGroup>
-          <FormGroup label={t('users.expiryDate')}>
-            <Input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} />
-          </FormGroup>
-        </FormGrid>
+          <FormGrid>
+            <FormGroup label={t('users.trafficReset')}>
+              <div className="hy-rate-input user-reset">
+                {resetUnitV && (
+                  <Input type="number" min={1} max={RESET_EVERY_MAX} step={1} value={resetEvery} placeholder="1"
+                    onChange={(e) => setResetEvery(e.target.value)} data-testid="user-reset-every" />
+                )}
+                <div className="user-reset-unit" data-testid="user-reset-unit">
+                  <Select
+                    value={resetUnitV}
+                    onChange={(e) => setResetUnit(e.target.value as TrafficReset)}
+                    options={RESET_UNITS.map((u) => ({ value: u, label: u ? t(`users.resetUnit.${u}`) : t('users.reset.never') }))}
+                  />
+                </div>
+              </div>
+            </FormGroup>
+            {resetUnitV && (
+              <FormGroup label={t('users.resetAnchor')}>
+                <Input type="date" value={resetAnchor} onChange={(e) => setResetAnchor(e.target.value)} data-testid="user-reset-anchor" />
+              </FormGroup>
+            )}
+          </FormGrid>
+
+          <FormGrid>
+            <FormGroup label={t('users.trafficLimit')}>
+              <SizeInput value={trafficLimit} onChange={setTrafficLimit} testId="user-traffic-limit" />
+            </FormGroup>
+            <FormGroup label={t('users.expiryDate')}>
+              <Input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} />
+            </FormGroup>
+          </FormGrid>
+
+          <FormGrid>
+            <FormGroup label={t('users.maxDevices')}>
+              <Input type="number" min={0} step={1} value={maxDevices} placeholder="0"
+                onChange={(e) => setMaxDevices(e.target.value)} data-testid="user-max-devices" />
+            </FormGroup>
+            <FormGroup label={t('users.deviceMode')}>
+              <div data-testid="user-device-mode">
+                <Select value={deviceMode} disabled={!(parseInt(maxDevices, 10) > 0)}
+                  onChange={(e) => setDeviceMode(e.target.value as 'ip' | 'conn')}
+                  options={[{ value: 'ip', label: t('users.deviceModeIp') }, { value: 'conn', label: t('users.deviceModeConn') }]} />
+              </div>
+            </FormGroup>
+          </FormGrid>
+        </Collapsible>
 
         <FormGrid>
           <FormGroup label={t('users.allowInternal')} hint={t('users.allowInternalHint')}>

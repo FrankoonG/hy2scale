@@ -30,15 +30,22 @@ type routeMeta struct {
 	quality *policy.Quality
 	owner   *Owner
 	iface   string // the exit interface ("" = the exit's own choice)
+	expand  *bool  // Route.Expand
 	again   func() (Route, bool)
 }
 
 // withRoute carries a route's own settings and owner to its session dials.
 func withRoute(ctx context.Context, r Route) context.Context {
-	if r.Quality.Empty() && r.Owner == nil && r.Iface == "" && r.Again == nil {
+	if r.Quality.Empty() && r.Owner == nil && r.Iface == "" && r.Expand == nil && r.Again == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, routeKey{}, routeMeta{quality: r.Quality, owner: r.Owner, iface: r.Iface, again: r.Again})
+	return context.WithValue(ctx, routeKey{}, routeMeta{quality: r.Quality, owner: r.Owner, iface: r.Iface, expand: r.Expand, again: r.Again})
+}
+
+// expandOf: the route's Expand.
+func expandOf(ctx context.Context) *bool {
+	m, _ := ctx.Value(routeKey{}).(routeMeta)
+	return m.expand
 }
 
 func againOf(ctx context.Context) func() (Route, bool) {
@@ -115,10 +122,15 @@ type hourBytes struct {
 }
 
 // groupKey: who (a user's flows, from any inbound, or a WireGuard peer's),
-// how decided (policy set and rule) and which exit group.
-func groupKey(o Owner, mode string, paths []string) string {
+// how decided (policy set and rule) and which exit group (its paths and
+// how their bare node names expand).
+func groupKey(o Owner, mode string, paths []string, expand *bool) string {
+	e := "-"
+	if expand != nil {
+		e = fmt.Sprint(*expand)
+	}
 	return fmt.Sprint(o.Kind == policy.KindWireGuard, "|", o.ID, "|", o.Set, "|", o.Policy, "|", o.Rule, "|",
-		mode, "|", strings.Join(paths, ","))
+		mode, "|", strings.Join(paths, ","), "|", e)
 }
 
 // track registers c until its session ends.
@@ -133,7 +145,7 @@ func (e *Engine) track(ctx context.Context, c *msess.Conn, mode string, exitVia 
 	}
 	ls := &liveSession{conn: c, owner: *o, mode: mode, paths: append([]string(nil), paths...), since: time.Now(),
 		seen: map[string]uint64{}, again: againOf(ctx), restrict: RestrictOf(ctx), iface: egressOf(ctx)}
-	ls.key = groupKey(ls.owner, mode, ls.paths)
+	ls.key = groupKey(ls.owner, mode, ls.paths, expandOf(ctx))
 	r := &e.ms.live
 	r.mu.Lock()
 	if r.sess == nil {
@@ -409,6 +421,7 @@ type LiveIdle struct {
 	Paths   []string
 	Mode    string
 	Quality *policy.Quality
+	Expand  *bool
 }
 
 func (e *Engine) idleGroup(in *LiveIdle) *LiveGroup {
@@ -417,7 +430,7 @@ func (e *Engine) idleGroup(in *LiveIdle) *LiveGroup {
 	default:
 		return nil
 	}
-	paths := e.msessPaths(in.ExitVia, in.Paths, 0)
+	paths := e.msessPaths(in.ExitVia, in.Paths, 0, in.Expand)
 	if len(paths) == 0 {
 		return nil
 	}

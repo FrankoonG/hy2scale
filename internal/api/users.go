@@ -44,6 +44,9 @@ type userView struct {
 	TrafficResetNext string `json:"traffic_reset_next,omitempty"`
 	// Shared: set for a shared user (traffic_used is then its total).
 	Shared *sharedView `json:"shared,omitempty"`
+	// DevicesUsed: the devices signed in now, as the limit counts them
+	// (with the other holders' of a shared user); only with a limit.
+	DevicesUsed *int `json:"devices_used,omitempty"`
 }
 
 func (s *Server) userByID(id string) (app.UserConfig, bool) {
@@ -106,6 +109,10 @@ func (s *Server) getUsers(w http.ResponseWriter, r *http.Request) {
 			v.TrafficUsed = v.Shared.TotalUsed
 			v.TrafficResetNext = app.SharedNextReset(&cfg.Users[i], now)
 		}
+		if cfg.Users[i].MaxDevices > 0 {
+			n := s.app.DevLimits.Count(&cfg.Users[i])
+			v.DevicesUsed = &n
+		}
 		users = append(users, v)
 	}
 	writeJSON(w, users)
@@ -150,6 +157,9 @@ func (s *Server) addUserAPI(w http.ResponseWriter, r *http.Request) {
 		u.ExitMode = sanitized
 	}
 	if !exitIface(w, u.ExitVia, u.ExitPaths, u.ExitIface) {
+		return
+	}
+	if !deviceLimit(w, &u) {
 		return
 	}
 	if !exitQuality(w, &u.ExitQuality, u.ExitMode) {
@@ -236,6 +246,9 @@ func (s *Server) updateUserAPI(w http.ResponseWriter, r *http.Request) {
 		u.ExitMode = sanitized
 	}
 	if !exitIface(w, u.ExitVia, u.ExitPaths, u.ExitIface) {
+		return
+	}
+	if !deviceLimit(w, &u) {
 		return
 	}
 	if !exitQuality(w, &u.ExitQuality, u.ExitMode) {
@@ -457,7 +470,7 @@ func exitQuality(w http.ResponseWriter, q **policy.Quality, mode string) bool {
 // (&set=<policy set id>) or ?wg=<peer name>, grouped by exit group.
 func (s *Server) getMsessLive(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	writeJSON(w, map[string]any{"groups": s.app.MsessLive(q.Get("user"), q.Get("set"), q.Get("wg"))})
+	writeJSON(w, map[string]any{"groups": s.app.MsessLive(q.Get("user"), q.Get("set"), q.Get("wg"), q.Get("direct") == "1")})
 }
 
 // exitIface validates the exit interface of an exit group (400 on a bad
@@ -469,6 +482,22 @@ func exitIface(w http.ResponseWriter, via string, paths []string, sel string) bo
 	if err := policy.CheckExitIface(paths, sel); err != nil {
 		http.Error(w, "exit_iface: "+err.Error(), 400)
 		return false
+	}
+	return true
+}
+
+// deviceLimit validates a user's device limit (400 on a bad one).
+func deviceLimit(w http.ResponseWriter, u *app.UserConfig) bool {
+	switch {
+	case u.MaxDevices < 0:
+		http.Error(w, "max_devices: must be 0 (no limit) or more", 400)
+		return false
+	case u.DeviceMode != "" && u.DeviceMode != app.DeviceModeIP && u.DeviceMode != app.DeviceModeConn:
+		http.Error(w, "device_mode: ip or conn", 400)
+		return false
+	}
+	if u.MaxDevices == 0 {
+		u.DeviceMode = ""
 	}
 	return true
 }

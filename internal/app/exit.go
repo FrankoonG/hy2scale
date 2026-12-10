@@ -148,20 +148,30 @@ func (a *App) ResolveViaExit(ctx context.Context, name, exitVia string) ([]strin
 }
 
 // MsessLive: the live quality / aggregate sessions of a user (optionally
-// only those that entered policy set set) or of a WireGuard peer, grouped
+// only those that entered policy set set), of a WireGuard peer, or (direct)
+// of the flows with no exit selection of their own — this host's, forwarded,
+// relayed and node-access traffic, which the direct entry decides — grouped
 // by exit group. An owner's own exit group with no live session is still
 // listed with its paths' health.
-func (a *App) MsessLive(user, set, wgPeer string) []exit.LiveGroup {
+func (a *App) MsessLive(user, set, wgPeer string, direct bool) []exit.LiveGroup {
 	cfg := a.store.Get()
 	var idle *exit.LiveIdle
 	var match func(exit.Owner) bool
 	switch {
+	case direct:
+		match = func(o exit.Owner) bool {
+			switch o.Kind {
+			case policy.KindLocal, policy.KindForward, policy.KindRelay, policy.KindAccess, "":
+				return true
+			}
+			return false
+		}
 	case wgPeer != "":
 		match = func(o exit.Owner) bool { return o.Kind == policy.KindWireGuard && o.ID == wgPeer }
 		if cfg.WireGuard != nil {
 			for _, p := range cfg.WireGuard.Peers {
 				if p.Name == wgPeer && p.ExitPolicy == "" {
-					idle = &exit.LiveIdle{ExitVia: p.ExitVia, Paths: p.ExitPaths, Mode: p.ExitMode, Quality: p.ExitQuality}
+					idle = &exit.LiveIdle{ExitVia: p.ExitVia, Paths: p.ExitPaths, Mode: p.ExitMode, Quality: p.ExitQuality, Expand: p.ExitExpand}
 				}
 			}
 		}
@@ -171,7 +181,7 @@ func (a *App) MsessLive(user, set, wgPeer string) []exit.LiveGroup {
 		}
 		for _, u := range cfg.Users {
 			if u.ID == user && set == "" && u.ExitPolicy == "" && u.Kind() != KindPolicy {
-				idle = &exit.LiveIdle{ExitVia: u.ExitVia, Paths: u.ExitPaths, Mode: u.ExitMode, Quality: u.ExitQuality}
+				idle = &exit.LiveIdle{ExitVia: u.ExitVia, Paths: u.ExitPaths, Mode: u.ExitMode, Quality: u.ExitQuality, Expand: u.ExitExpand}
 			}
 		}
 	default:

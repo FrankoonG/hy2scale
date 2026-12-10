@@ -147,14 +147,26 @@ export default function UsersPage() {
       sortValue: (u) => sessionsByUser.get(u.username)?.length ?? 0,
       render: (u) => {
         const list = sessionsByUser.get(u.username);
-        if (!list || list.length === 0) return <span className="text-muted">—</span>;
+        // with a limit: the devices it counts (with the other holders' of a
+        // shared user) out of the limit
+        const limited = (u.max_devices ?? 0) > 0;
+        if (!limited && (!list || list.length === 0)) return <span className="text-muted">—</span>;
+        const used = limited ? u.devices_used ?? 0 : list!.length;
+        const badge = (
+          <span data-testid="user-devices">
+            <Badge variant={limited && used >= u.max_devices! ? 'orange' : 'green'}>
+              {limited ? `${used}/${u.max_devices}` : used}
+            </Badge>
+          </span>
+        );
+        if (!list || list.length === 0) return badge;
         return (
           <Tooltip content={
             <div className="cell-small">
               {list.map((s) => <div key={s.key}>{s.protocol} <span className="mono">{s.remote_ip}</span></div>)}
             </div>
           }>
-            <Badge variant="green">{list.length}</Badge>
+            {badge}
           </Tooltip>
         );
       },

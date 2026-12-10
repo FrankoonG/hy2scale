@@ -60,8 +60,9 @@ type SharedMember struct {
 }
 
 // SharedCaps: what this version understands of a shared user — "kinds":
-// exit kinds and password rows (user_creds.go).
-var SharedCaps = []string{"kinds"}
+// exit kinds and password rows (user_creds.go); "devices": the device limit
+// (its holders exchange their devices, device_limit.go).
+var SharedCaps = []string{"kinds", "devices"}
 
 // HasCap: m understands cap.
 func (m SharedMember) HasCap(c string) bool { return containsStr(m.Caps, c) }
@@ -116,7 +117,7 @@ type SharedTomb struct {
 var sharedFields = []string{"username", "password", "proxy_disabled", "enabled",
 	"traffic_limit", "rate_up", "rate_down", "expiry_date", "node_access", "node_access_mode",
 	"deny_internal", "traffic_reset", "traffic_reset_day", "traffic_reset_every", "traffic_reset_anchor",
-	"exit_kind", "rows", "sub"}
+	"exit_kind", "rows", "sub", "max_devices", "device_mode"}
 
 // fieldResetAt: the stamp key of the manual traffic reset.
 const fieldResetAt = "reset_at"

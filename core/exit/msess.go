@@ -161,7 +161,7 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	default:
 		return nil, false, nil
 	}
-	paths := e.msessPaths(exitVia, exitPaths, RestrictOf(ctx))
+	paths := e.msessPaths(exitVia, exitPaths, RestrictOf(ctx), expandOf(ctx))
 	if len(paths) == 0 {
 		return nil, false, nil
 	}
@@ -239,14 +239,15 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 }
 
 // msessPaths builds the candidate carriers: every configured exit path
-// (or exit_via), auto-expanded with one-intermediate alternatives when no
-// explicit list was given, split per QUIC connection for multi-address
-// first hops, minus exits known not to speak msess.
-func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict) []msess.Path {
+// (or exit_via), a bare node name expanded with its one-intermediate
+// alternatives as expand says (Route.Expand), split per QUIC connection for
+// multi-address first hops, minus exits known not to speak msess.
+func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict, expand *bool) []msess.Path {
 	specs := exitPaths
 	if len(specs) == 0 {
 		specs = []string{exitVia}
 	}
+	alts := expands(expand, specs)
 	var chains [][]string
 	seen := map[string]bool{}
 	add := func(parts []string) {
@@ -267,7 +268,7 @@ func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict
 		if e.node.HasPeer(parts[0]) {
 			add(parts)
 		}
-		if len(exitPaths) <= 1 && len(parts) == 1 {
+		if alts && len(parts) == 1 {
 			for _, alt := range e.msessAltPaths(parts[0]) {
 				add(alt)
 			}

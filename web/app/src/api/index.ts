@@ -26,6 +26,9 @@ export const getStats = () => api<Stats>('/stats');
 // Topology
 export const getTopology = () => api<TopologyNode[]>('/topology');
 export const getPathStatus = () => api<PathStatus[]>('/paths/status');
+/** The status of the given paths (e.g. the ones being edited). */
+export const getPathStatusOf = (paths: string[]) =>
+  api<PathStatus[]>('/paths/status?' + paths.map((p) => 'path=' + encodeURIComponent(p)).join('&'));
 
 // Build info — project licence + full compiled-in dependency list.
 // Rendered on the Settings → Upgrade page so users can audit what's
@@ -93,10 +96,13 @@ export const setPeerDisabled = (name: string, disabled: boolean) =>
 
 // Users
 export const getUsers = () => api<UserConfig[]>('/users');
-/** Live quality / aggregate sessions of a user (optionally one policy set) or a WireGuard peer. */
-export const getMsessLive = (q: { user?: string; set?: string; wg?: string }) => {
+/**
+ * Live quality / aggregate sessions of a user (optionally one policy set), a
+ * WireGuard peer, or (direct) the flows the direct entry decides.
+ */
+export const getMsessLive = (q: { user?: string; set?: string; wg?: string; direct?: boolean }) => {
   const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
+  for (const [k, v] of Object.entries(q)) if (v) p.set(k, v === true ? '1' : String(v));
   return api<{ groups: LiveGroup[] }>(`/msess/live?${p}`);
 };
 export const getUserConflicts = () => api<PasswordConflicts>('/users/conflicts');

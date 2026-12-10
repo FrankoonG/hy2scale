@@ -196,7 +196,13 @@ func (a *App) meterHy2As(authID, peerAddr, proto string, c net.Conn, af *audit.F
 	m := a.newUserMeter(name, sid, func() { c.Close() })
 	m.flow = af
 	mc := m.remoteSide(c).(*meteredConn)
+	// the device's cut ends this stream (device_limit.go)
+	a.usersMu.RLock()
+	u := a.userIndex[name]
+	a.usersMu.RUnlock()
+	unhold := a.DevLimits.Hold(u, ip, "hy2:"+peerAddr, func() { c.Close() })
 	mc.onClose = func() {
+		unhold()
 		a.Sessions.Disconnect(sid, 0, 0)
 		m.done()
 		af.End(nil)

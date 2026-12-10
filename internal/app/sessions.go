@@ -169,6 +169,23 @@ func (m *SessionManager) Kick(key string) bool {
 	return true
 }
 
+// CancelDevice ends the connections of a device (no block on reconnecting:
+// a device cut for its user's limit is refused by the limit itself).
+func (m *SessionManager) CancelDevice(username, remoteIP, protocol string) {
+	m.mu.RLock()
+	dev, ok := m.devices[deviceKey(username, remoteIP, protocol)]
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	dev.cancels.Range(func(_, v any) bool {
+		if cancel, ok := v.(func()); ok {
+			cancel()
+		}
+		return true
+	})
+}
+
 // KickUser disconnects all active sessions for a given username.
 func (m *SessionManager) KickUser(username string) int {
 	m.mu.RLock()

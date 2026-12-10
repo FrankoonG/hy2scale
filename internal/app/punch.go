@@ -603,7 +603,12 @@ func (p *punchListener) Authenticate(addr net.Addr, auth string, tx uint64) (boo
 		return true, "system"
 	}
 	// the initiator's own credentials: a full peer, or a user (node access)
-	if ok, id := p.hy2Auth.Authenticate(addr, auth, tx); ok && p.used.CompareAndSwap(false, true) {
+	ok, id := p.hy2Auth.Authenticate(addr, auth, tx)
+	if ok && !p.used.CompareAndSwap(false, true) {
+		p.hy2Auth.Disconnect(addr, id, nil) // not taken: its device leaves
+		ok = false
+	}
+	if ok {
 		log.Printf("[punch] %q connected directly from %s as %s", p.from, addr, id)
 		p.m.mu.Lock()
 		p.m.inbound[p.from]++
@@ -616,6 +621,7 @@ func (p *punchListener) Authenticate(addr net.Addr, auth string, tx uint64) (boo
 func (p *punchListener) Connect(addr net.Addr, id string, tx uint64) { p.conns.Add(1) }
 
 func (p *punchListener) Disconnect(addr net.Addr, id string, err error) {
+	p.hy2Auth.Disconnect(addr, id, err)
 	if p.conns.Add(-1) <= 0 {
 		p.close()
 	}

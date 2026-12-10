@@ -39,7 +39,11 @@ type exitSel struct {
 	mode    string
 	quality *policy.Quality // quality mode's own settings (nil = automatic)
 	iface   string          // the exit node's interface ("" = its own choice)
+	expand  *bool           // exit_expand (nil = only a lone bare node)
 }
+
+// expanding: s with its exit_expand.
+func (s exitSel) expanding(e *bool) exitSel { s.expand = e; return s }
 
 func selOf(pol, via string, paths []string, mode string, q *policy.Quality, iface string) exitSel {
 	return exitSel{policy: pol, via: via, paths: paths, mode: mode, quality: q, iface: iface}
@@ -57,7 +61,7 @@ func (s exitSel) start() policy.Start {
 		paths = []string{s.via}
 	}
 	if len(paths) > 0 {
-		return policy.ViaExit(paths, s.mode, s.quality, s.iface)
+		return policy.ViaExit(paths, s.mode, s.quality, s.iface, s.expand)
 	}
 	return policy.Direct
 }
@@ -81,14 +85,14 @@ func userSelRow(u *UserConfig, row string) exitSel {
 	case KindAccess:
 		return exitSel{}
 	}
-	return selOf("", u.ExitVia, u.ExitPaths, u.ExitMode, u.ExitQuality, u.ExitIface)
+	return selOf("", u.ExitVia, u.ExitPaths, u.ExitMode, u.ExitQuality, u.ExitIface).expanding(u.ExitExpand)
 }
 
 func proxySel(pc *ProxyConfig) exitSel {
 	if pc == nil {
 		return exitSel{}
 	}
-	return selOf(pc.ExitPolicy, pc.ExitVia, pc.ExitPaths, pc.ExitMode, pc.ExitQuality, pc.ExitIface)
+	return selOf(pc.ExitPolicy, pc.ExitVia, pc.ExitPaths, pc.ExitMode, pc.ExitQuality, pc.ExitIface).expanding(pc.ExitExpand)
 }
 
 // flowSrc is the source side of a flow's policy fields.
@@ -246,7 +250,7 @@ func routeOf(d policy.Decision, o exit.Owner) exit.Route {
 		h := d.Chain[n-1]
 		o.Policy, o.PolicyName, o.Rule, o.RuleName = h.Policy, h.PolicyName, h.Rule, h.RuleName
 	}
-	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality, Owner: &o, Iface: t.ExitIface}
+	return exit.Route{Exit: t.Paths[0], Paths: t.Paths, Mode: t.Mode, Quality: t.Quality, Owner: &o, Iface: t.ExitIface, Expand: t.Expand}
 }
 
 // again decides the flow anew under the current configuration (its
@@ -599,7 +603,7 @@ func (a *App) PolicyTest(ctx context.Context, start string, src PolicyTestSource
 			if wg := cfg.WireGuard; wg != nil {
 				for _, p := range wg.Peers {
 					if p.Name == src.User {
-						sel = selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface)
+						sel = selOf(p.ExitPolicy, p.ExitVia, p.ExitPaths, p.ExitMode, p.ExitQuality, p.ExitIface).expanding(p.ExitExpand)
 					}
 				}
 			}

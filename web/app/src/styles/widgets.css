@@ -27,8 +27,13 @@
 .exit-mode-opt input[type="radio"]{display:none}
 .exit-mode-opt:has(input:disabled){opacity:0.4;cursor:not-allowed;pointer-events:none}
 .exit-mode-opt:has(input:disabled):has(input:checked){opacity:1}
-.exit-mode-fill{margin-left:auto;padding:4px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--primary);font:inherit;font-size:12px;cursor:pointer;transition:all .15s}
+.exit-mode-fill{padding:4px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--primary);font:inherit;font-size:12px;cursor:pointer;transition:all .15s}
 .exit-mode-fill:hover{border-color:var(--primary);background:var(--primary-light)}
+.exit-mode-tools{margin-left:auto;display:flex;align-items:center;gap:8px}
+.exit-expand{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text-secondary);cursor:pointer;white-space:nowrap}
+.exit-expand input{margin:0;accent-color:var(--primary)}
+.exit-path-row{flex:1;min-width:0}
+.exit-path-row.warn .hy-input{border-color:var(--orange);box-shadow:0 0 0 1px var(--orange) inset}
 .exit-iface{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
 .exit-iface-label{font-size:13px;color:var(--text-secondary);white-space:nowrap}
 .exit-iface .hy-select-wrap{flex:1;min-width:180px}

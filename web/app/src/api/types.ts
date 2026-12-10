@@ -184,7 +184,15 @@ export interface UserConfig {
   exit_quality?: QualityTuning;
   /** the exit node's interface ('eth0', 'eth0/<addr>'; '' = its own choice) */
   exit_iface?: string;
+  /** a bare node name also takes its routes through one other node (absent = only a lone one) */
+  exit_expand?: boolean;
   traffic_limit: number;
+  /** devices signed in at once (0 / absent = no limit) */
+  max_devices?: number;
+  /** what a device is: 'ip' (default) or 'conn' */
+  device_mode?: '' | 'ip' | 'conn';
+  /** devices signed in now, as the limit counts them (only with a limit) */
+  devices_used?: number;
   traffic_used: number;
   /** Rate limits in bytes per second (from / to the user); 0 = unlimited. */
   rate_up?: number;
@@ -279,6 +287,8 @@ export interface ProxyConfig {
   exit_quality?: QualityTuning;
   /** the exit node's interface ('eth0', 'eth0/<addr>'; '' = its own choice) */
   exit_iface?: string;
+  /** a bare node name also takes its routes through one other node (absent = only a lone one) */
+  exit_expand?: boolean;
   /** Policy set id; non-empty = the policy set is chosen instead of the exit group. */
   exit_policy?: string;
 }
@@ -343,6 +353,7 @@ export interface IKEv2Config {
   default_exit_mode?: string;
   default_exit_quality?: QualityTuning;
   default_exit_iface?: string;
+  default_exit_expand?: boolean;
   default_exit_policy?: string;
   default_exit_paths?: string[];
   dns: string;
@@ -410,6 +421,8 @@ export interface WireGuardPeer {
   exit_quality?: QualityTuning;
   /** the exit node's interface ('eth0', 'eth0/<addr>'; '' = its own choice) */
   exit_iface?: string;
+  /** a bare node name also takes its routes through one other node (absent = only a lone one) */
+  exit_expand?: boolean;
   /** Policy set id; non-empty = the policy set is chosen instead of the exit group. */
   exit_policy?: string;
 }

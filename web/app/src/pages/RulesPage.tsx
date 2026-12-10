@@ -2,7 +2,8 @@ import { lazy, Suspense, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Badge, Button, Card, ExpandButton, Table, useModalState, type Column } from '@hy2scale/ui';
+import { Badge, Button, Card, ExpandButton, Table, Tooltip, useModalState, type Column } from '@hy2scale/ui';
+import { LiveExitPopover } from '@/components/LiveExitPopover';
 import { dismissPolicyNotice, getPolicy, type ConditionSet, type PolicySet } from '@/api/policy';
 import SetModal from '@/components/policy/SetModal';
 import DirectModal from '@/components/policy/DirectModal';
@@ -73,7 +74,9 @@ export default function RulesPage() {
 
   const buttons = (
     <div className="button-row">
-      <Button onClick={(e) => direct.show(undefined, e)} data-testid="rules-direct">{t('policy.direct')}</Button>
+      <Tooltip content={<LiveExitPopover query={{ direct: true }} />}>
+        <Button onClick={(e) => direct.show(undefined, e)} data-testid="rules-direct">{t('policy.direct')}</Button>
+      </Tooltip>
       <Button onClick={(e) => test.show(undefined, e)} data-testid="rules-test">{t('policy.test')}</Button>
       <ExpandButton variant="primary" label={`+ ${t('policy.newPolicy')}`} moreLabel={t('app.moreActions')}
         testId="rules-new-policy"

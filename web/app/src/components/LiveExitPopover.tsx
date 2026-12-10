@@ -10,6 +10,8 @@ export interface LiveQuery {
   user?: string;
   set?: string;
   wg?: string;
+  /** the flows the direct entry decides (this host's, forwarded, relayed) */
+  direct?: boolean;
 }
 
 function rate(b: number) {
@@ -121,7 +123,7 @@ function Group({ g, first }: { g: LiveGroup; first: boolean }) {
 export function LiveExitPopover({ query }: { query: LiveQuery }) {
   const { t } = useTranslation();
   const { data } = useQuery({
-    queryKey: ['msess-live', query.user ?? '', query.set ?? '', query.wg ?? ''],
+    queryKey: ['msess-live', query.user ?? '', query.set ?? '', query.wg ?? '', !!query.direct],
     queryFn: () => getMsessLive(query),
     refetchInterval: 2000,
   });

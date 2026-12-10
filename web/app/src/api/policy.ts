@@ -15,7 +15,7 @@ export type Cond =
 
 export type Terminal =
   | { type: 'deny'; reject?: boolean }
-  | { type: 'exit'; paths: string[]; mode?: '' | 'quality' | 'aggregate'; quality?: QualityTuning; exit_iface?: string }
+  | { type: 'exit'; paths: string[]; mode?: '' | 'quality' | 'aggregate'; quality?: QualityTuning; exit_iface?: string; expand?: boolean }
   | { type: 'iface'; iface: string; src?: string }
   | { type: 'call'; policy: string }
   | { type: 'default' };

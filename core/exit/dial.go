@@ -115,7 +115,7 @@ func (e *Engine) dialExitWithMode(ctx context.Context, exitVia, exitMode, addr s
 	if exitVia != "" && e.isExitPathDisabled(exitVia) {
 		return nil, fmt.Errorf("exit path %q is disabled", exitVia)
 	}
-	if exitMode != "" && exitVia != "" && !strings.Contains(exitVia, "/") {
+	if exitMode != "" && exitVia != "" && !strings.Contains(exitVia, "/") && expands(expandOf(ctx), nil) {
 		var conn net.Conn
 		var err error
 		switch exitMode {

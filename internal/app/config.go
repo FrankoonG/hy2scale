@@ -38,10 +38,18 @@ type UserConfig struct {
 	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
 	// ExitIface: the exit node's interface ("" = its own choice)
 	ExitIface string `yaml:"exit_iface,omitempty" json:"exit_iface,omitempty"`
+	// ExitExpand: a bare node name in the exit paths also takes the routes
+	// to it through one other node (nil = only when it is the only path)
+	ExitExpand *bool `yaml:"exit_expand,omitempty" json:"exit_expand,omitempty"`
 	// ExitPolicy: a policy set id; when set, the exit fields above are
 	// ignored and the user's flows enter that set (core/policy).
 	ExitPolicy   string `yaml:"exit_policy,omitempty" json:"exit_policy"`
 	TrafficLimit int64  `yaml:"traffic_limit" json:"traffic_limit"` // bytes, 0=unlimited
+	// MaxDevices: how many devices may be signed in at once (0 = no limit;
+	// device_limit.go); DeviceMode: what a device is — "ip" (default) or
+	// "conn".
+	MaxDevices int    `yaml:"max_devices,omitempty" json:"max_devices,omitempty"`
+	DeviceMode string `yaml:"device_mode,omitempty" json:"device_mode,omitempty"`
 	TrafficUsed  int64  `yaml:"traffic_used" json:"traffic_used"`
 	// RateUp / RateDown: per-user rate limits in bytes per second (from
 	// the user / to the user), 0 = unlimited (ratelimit.go).
@@ -144,6 +152,9 @@ type ProxyConfig struct {
 	ExitQuality *policy.Quality `yaml:"exit_quality,omitempty" json:"exit_quality,omitempty"`
 	// ExitIface: the exit node's interface ("" = its own choice)
 	ExitIface string `yaml:"exit_iface,omitempty" json:"exit_iface,omitempty"`
+	// ExitExpand: a bare node name in the exit paths also takes the routes
+	// to it through one other node (nil = only when it is the only path)
+	ExitExpand *bool `yaml:"exit_expand,omitempty" json:"exit_expand,omitempty"`
 	// ExitPolicy: a policy set id (overrides the exit fields).
 	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"`
 }

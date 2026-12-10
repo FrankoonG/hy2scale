@@ -72,7 +72,7 @@ func (o *nodeOutbound) packetSession(authID, peerAddr, reqAddr string, t accessT
 		af.End(err)
 		return nil, err
 	}
-	if err := a.hy2UserUsable(authID); err != nil {
+	if err := errors.Join(a.hy2UserUsable(authID), a.hy2DeviceOK(authID, peerAddr)); err != nil {
 		return fail(err)
 	}
 	ifname, src := proto.SplitEgress(t.iface)

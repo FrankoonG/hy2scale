@@ -23,7 +23,7 @@ func (s *Server) coreRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/node", s.updateNode)
 	m.HandleFunc("GET /api/peers", s.getPeers)
 	m.HandleFunc("GET /api/topology", s.getTopology)
-	m.HandleFunc("GET /api/paths/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.app.PathStatuses()) })
+	m.HandleFunc("GET /api/paths/status", s.getPathStatus)
 	m.HandleFunc("GET /api/graph-canvases", s.getGraphCanvases)
 	m.HandleFunc("GET /api/graph-canvases/stream", s.streamGraphCanvases)
 	m.HandleFunc("PUT /api/graph-canvases/{id}", s.putGraphCanvas)
@@ -981,4 +981,22 @@ func punchFamilyName(f string) string {
 		return app.PunchFamilyIPv4
 	}
 	return f
+}
+
+// getPathStatus: how routing takes the configured exit paths, or the paths
+// named by ?path= (up to 64; e.g. the ones being edited).
+func (s *Server) getPathStatus(w http.ResponseWriter, r *http.Request) {
+	paths := r.URL.Query()["path"]
+	if len(paths) == 0 {
+		writeJSON(w, s.app.PathStatuses())
+		return
+	}
+	if len(paths) > 64 {
+		paths = paths[:64]
+	}
+	out := make([]app.PathStatus, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, s.app.PathStatus(strings.TrimSpace(p)))
+	}
+	writeJSON(w, out)
 }

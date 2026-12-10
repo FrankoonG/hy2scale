@@ -57,6 +57,7 @@ type shareSync struct {
 	status    map[string]map[string]*memberStatus // gid → iid → status
 	flights   map[string]*sharedFlight            // gid + "\x00" + iid
 	lastUsage map[string]int64                    // gid → own count last pushed
+	devTimers map[string]*time.Timer              // gid → a device push due
 }
 
 var (
@@ -80,13 +81,18 @@ func (s *Server) shares() *shareSync {
 func (s *Server) startShareSync() {
 	ss := s.shares()
 	s.app.SharedNotify = func(gid string) { go ss.pushAll(gid) }
+	s.app.DevLimits.OnSharedDevices(ss.pushDevicesSoon)
 	s.app.ApplySharedAttr()
 	s.app.RefreshSharedCaps()
 	go func() {
 		time.Sleep(10 * time.Second) // let the peers connect first
 		seen := map[string]bool{}
-		var lastFull, lastUsage, lastTomb, lastEnt time.Time
+		var lastFull, lastUsage, lastTomb, lastEnt, lastDev time.Time
 		for {
+			if time.Since(lastDev) >= sharedDevicesEvery {
+				ss.roundDevices()
+				lastDev = time.Now()
+			}
 			// this node's entrance for shared users' subscriptions
 			if time.Since(lastEnt) >= 30*time.Second {
 				s.app.RefreshSharedEntrances()
@@ -226,6 +232,8 @@ type sharedMsg struct {
 	To     string            `json:"to"`   // the member's installation id
 	From   string            `json:"from"` // the sender's
 	Record *app.SharedRecord `json:"record,omitempty"`
+	// Devices: the sender's own devices of the user (kind "devices")
+	Devices []app.DeviceRef `json:"devices,omitempty"`
 }
 
 // sharedReply: the answer to a sync or a delete.
@@ -233,6 +241,8 @@ type sharedReply struct {
 	State  string            `json:"state"` // ok | deleted | absent | wrong_node
 	Record *app.SharedRecord `json:"record,omitempty"`
 	Error  string            `json:"error,omitempty"`
+	// Devices: the answering holder's own devices (kind "devices")
+	Devices []app.DeviceRef `json:"devices,omitempty"`
 }
 
 func sharedSig(key, kind, ts string, body []byte) string {
@@ -478,6 +488,79 @@ func (s *Server) sharedPushRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/shared-users/join", s.sharedGate(s.sharedJoin))
 	m.HandleFunc("POST /api/shared-users/sync", s.sharedGate(s.sharedSync))
 	m.HandleFunc("POST /api/shared-users/delete", s.sharedGate(s.sharedDelete))
+	m.HandleFunc("POST /api/shared-users/devices", s.sharedGate(s.sharedDevices))
+}
+
+// sharedDevices: a holder's own devices of a shared user (the device
+// limit); answered with this node's.
+func (s *Server) sharedDevices(w http.ResponseWriter, r *http.Request) {
+	msg, key, tomb, ok := s.readShared(w, r, "devices")
+	if !ok {
+		return
+	}
+	u, found := s.app.SharedUserByGID(msg.GID)
+	if tomb || !found {
+		writeSigned(w, key, 200, sharedReply{State: "absent"})
+		return
+	}
+	s.app.DevLimits.MergeRemote(&u, msg.From, msg.Devices)
+	writeSigned(w, key, 200, sharedReply{State: "ok", Devices: s.app.DevLimits.SharedDevices(&u)})
+}
+
+// sharedDevicesEvery: each holder restates its devices this often (a list
+// not restated expires, app.remoteDevicesTTL).
+const sharedDevicesEvery = 20 * time.Second
+
+// pushDevicesSoon pushes this node's devices of gid to the other holders
+// shortly (changes close together go as one).
+func (ss *shareSync) pushDevicesSoon(gid string) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.devTimers == nil {
+		ss.devTimers = map[string]*time.Timer{}
+	}
+	if t := ss.devTimers[gid]; t != nil {
+		return // already due
+	}
+	ss.devTimers[gid] = time.AfterFunc(150*time.Millisecond, func() {
+		ss.mu.Lock()
+		delete(ss.devTimers, gid)
+		ss.mu.Unlock()
+		ss.pushDevices(gid)
+	})
+}
+
+// pushDevices exchanges this node's and every other holder's devices of
+// gid (holders that understand the device limit).
+func (ss *shareSync) pushDevices(gid string) {
+	a := ss.s.app
+	u, ok := a.SharedUserByGID(gid)
+	if !ok || u.MaxDevices <= 0 {
+		return
+	}
+	devs := a.DevLimits.SharedDevices(&u)
+	for iid, m := range u.Shared.Members {
+		if iid == a.SelfIID() || m.Left || !m.HasCap("devices") {
+			continue
+		}
+		go func(iid string, m app.SharedMember) {
+			rep, _, err := ss.s.callMember(u.Shared.Key, "devices", m.Name, sharedMsg{GID: gid, To: iid, From: a.SelfIID(), Devices: devs})
+			if err != nil || rep.State != "ok" {
+				return
+			}
+			a.DevLimits.MergeRemote(&u, iid, rep.Devices)
+		}(iid, m)
+	}
+}
+
+// roundDevices restates this node's devices of every shared user with a
+// device limit.
+func (ss *shareSync) roundDevices() {
+	for _, u := range ss.sharedUsers() {
+		if u.MaxDevices > 0 {
+			ss.pushDevices(u.Shared.GID)
+		}
+	}
 }
 
 // sharedGate admits only requests delivered over the relay by a node (the

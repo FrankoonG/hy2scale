@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Autocomplete, FormGroup, Select, SortableList } from '@hy2scale/ui';
 import { useExitPaths } from '@/hooks/useExitPaths';
 import { useNodeStore } from '@/store/node';
-import type { TopologyNode } from '@/api';
+import { getPathStatusOf, type PathStatus, type TopologyNode } from '@/api';
 import { findPaths } from '@/components/topo/graphModel';
 import type { QualityTuning } from '@/api/types';
 import { QualityTuningFields } from '@/components/QualityTuningFields';
@@ -16,6 +16,8 @@ export interface ExitPathValue {
   quality?: QualityTuning;
   /** the exit node's interface ("eth0", "eth0/<addr>"; absent = its own choice) */
   iface?: string;
+  /** a bare node name also takes its routes through one other node (absent = only a lone one) */
+  expand?: boolean;
 }
 
 interface ExitPathListProps {
@@ -76,6 +78,52 @@ function pathEnd(topology: TopologyNode[], path: string, selfId?: string): Topol
 
 interface ExitIface { name: string; parent?: string; up: boolean; addrs?: string[] }
 
+/** Routes from self to the node `name` (self prefix stripped), at most `maxHops` hops. */
+function routesTo(topology: TopologyNode[], name: string, selfId: string, selfName?: string, maxHops = 0) {
+  const seen = new Set<string>();
+  const out: { path: string; offline: boolean }[] = [];
+  for (const r of findPaths(topology, name, selfId, selfName)) {
+    const segs = r.segs[0] === selfId || r.segs[0] === selfName ? r.segs.slice(1) : r.segs;
+    if (!segs.length || (maxHops && segs.length > maxHops)) continue;
+    const path = segs.join('/');
+    if (!seen.has(path)) {
+      seen.add(path);
+      out.push({ path, offline: r.offline });
+    }
+  }
+  return out;
+}
+
+/** Why a path may not be usable: an i18n key and the node it names. */
+export interface PathIssue { key: string; node: string }
+
+/**
+ * The issue of `path` from its backend status (the rules routing applies:
+ * a loop, nesting off on the previous hop, disabled, unreachable). `direct`:
+ * a bare node name stands for the direct connection only (All routes off).
+ */
+export function pathIssue(st: PathStatus | undefined, path: string, topology: TopologyNode[],
+  selfId: string | undefined, selfName: string | undefined, direct: boolean): PathIssue | null {
+  if (!st) return null;
+  const segs = path.split('/').filter(Boolean);
+  if (!st.ok) {
+    const node = st.reason === 'nested' ? segs[st.hop - 1] : segs[st.hop];
+    return { key: `exit.issue.${st.reason || 'offline'}`, node: node ?? path };
+  }
+  const own = segs.length > 1 && (segs[0] === selfId || segs[0] === selfName) ? segs.slice(1) : segs;
+  if (direct && own.length === 1 && topology.length) {
+    const self = topology.find((n) => n.is_self);
+    const top = [...(self?.children || []), ...topology.filter((n) => !n.is_self)];
+    if (!top.some((n) => n.name === own[0])) return { key: 'exit.issue.notDirect', node: own[0] };
+  }
+  return null;
+}
+
+/** Some filled path is a bare node name (no "/"). */
+function hasBare(paths: string[]): boolean {
+  return paths.some((p) => p.trim() && !p.includes('/'));
+}
+
 /** Every filled path ends at the same node: its name ('' = not so). */
 export function commonExit(paths: string[]): string {
   const ends = new Set(paths.filter(Boolean).map((p) => p.split('/').filter(Boolean).pop() || ''));
@@ -111,6 +159,10 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
   // the empty row a dialog starts with) reset a quality/aggregate user's
   // mode to direct when the edit dialog opened.
   const syncingRef = useRef<PathItem[] | null>(null);
+  // How an unset `expand` reads (the rule before the setting: only a lone
+  // bare node expands), fixed from the value the list was opened with so
+  // that adding a path does not flip it.
+  const loneRef = useRef(value.paths.filter(Boolean).length <= 1);
 
   const mode = value.mode;
 
@@ -125,6 +177,7 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
     const incomingSig = JSON.stringify({ paths: incomingPaths, mode: value.mode });
     if (incomingSig !== lastEmittedRef.current) {
       lastEmittedRef.current = incomingSig;
+      loneRef.current = incomingPaths.filter(Boolean).length <= 1;
       const next = toItems(incomingPaths);
       syncingRef.current = next;
       setItems(next);
@@ -153,9 +206,9 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
     const sig = JSON.stringify({ paths, mode: m });
     if (sig !== lastEmittedRef.current) {
       lastEmittedRef.current = sig;
-      onChange({ paths, mode: m, quality: value.quality, iface: commonExit(paths) ? value.iface : undefined });
+      onChange({ paths, mode: m, quality: value.quality, iface: commonExit(paths) ? value.iface : undefined, expand: value.expand ?? (m && hasBare(paths) ? loneRef.current : undefined) });
     }
-  }, [items, mode, onChange, value.quality, value.iface]);
+  }, [items, mode, onChange, value.quality, value.iface, value.expand]);
 
   const updateItem = useCallback((id: number, val: string) => {
     setItems((prev) => prev.map((it) => it.id === id ? { ...it, value: val } : it));
@@ -172,23 +225,32 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
   const selfId = useNodeStore((s) => s.node?.node_id);
   const selfName = useNodeStore((s) => s.node?.name);
 
+  // one path that still offers several routes: a hop over several
+  // connections, or a bare node name with more routes to it
+  const offersMany = useCallback((path: string) => {
+    if (pathHasMultiConn(topology, path, selfId)) return true;
+    const p = path.trim();
+    return !!selfId && !!p && !p.includes('/') && routesTo(topology, p, selfId, selfName, 2).length > 1;
+  }, [topology, selfId, selfName]);
+
   const removePath = useCallback((id: number) => {
     setItems((prev) => {
       const next = prev.filter((it) => it.id !== id);
       const rest = next.filter((it) => it.value);
-      const keep = rest.length > 1 || (rest.length === 1 && pathHasMultiConn(topology, rest[0].value, selfId));
+      const keep = rest.length > 1 || (rest.length === 1 && offersMany(rest[0].value));
       pendingModeOverrideRef.current = keep ? mode : '';
       return next;
     });
-  }, [mode, topology, selfId]);
+  }, [mode, offersMany]);
 
   const handleReorder = useCallback((newItems: PathItem[]) => {
     setItems(newItems);
   }, []);
 
   const setMode = useCallback((m: '' | 'quality' | 'aggregate') => {
-    onChange({ paths: items.map((it) => it.value), mode: m, quality: value.quality, iface: value.iface });
-  }, [items, onChange, value.quality, value.iface]);
+    const paths = items.map((it) => it.value);
+    onChange({ paths, mode: m, quality: value.quality, iface: value.iface, expand: value.expand ?? (m && hasBare(paths) ? loneRef.current : undefined) });
+  }, [items, onChange, value.quality, value.iface, value.expand]);
 
   const filledItems = items.filter((it) => it.value);
   // every path ends at one node: the interface of that node it leaves
@@ -210,24 +272,48 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
   const hasMultiple = filledItems.length > 1;
   // one path whose route has several connections somewhere still offers
   // quality / aggregate
-  const singleMultiConn = filledItems.length === 1 && pathHasMultiConn(topology, filledItems[0].value, selfId);
+  const singleMultiConn = filledItems.length === 1 && offersMany(filledItems[0].value);
   const singleOnly = !hasMultiple && !singleMultiConn;
 
-  // One bare node entered and the topology knows more routes to it (the
-  // routes the topology's path panel steps through): offer them all.
+  // Every path ends at one node and the topology knows more routes to it,
+  // direct or through one other node (what a bare name expands to): offer
+  // to add the missing ones.
   const completion = (() => {
-    if (filledItems.length !== 1 || !selfId) return null;
-    const name = filledItems[0].value.trim();
-    if (!name || name.includes('/') || name === selfId || name === selfName) return null;
-    const routes = findPaths(topology, name, selfId, selfName).map((r) => r.segs.join('/'));
-    const all = Array.from(new Set(routes));
-    return all.length > 1 || (all.length === 1 && all[0] !== name) ? all : null;
+    if (!exitName || !selfId || exitName === selfId || exitName === selfName) return null;
+    const have = new Set(filledItems.map((it) => {
+      const segs = it.value.trim().split('/').filter(Boolean);
+      return (segs.length > 1 && (segs[0] === selfId || segs[0] === selfName) ? segs.slice(1) : segs).join('/');
+    }));
+    const missing = routesTo(topology, exitName, selfId, selfName, 2).map((r) => r.path).filter((p) => !have.has(p));
+    return missing.length ? missing : null;
   })();
   const completePaths = () => {
     if (!completion) return;
-    pendingModeOverrideRef.current = completion.length > 1 ? (mode || 'quality') : mode;
-    setItems(toItems(completion));
+    const kept = items.filter((it) => it.value.trim());
+    pendingModeOverrideRef.current = kept.length + completion.length > 1 ? (mode || 'quality') : mode;
+    setItems([...kept, ...toItems(completion)]);
   };
+  // a bare node name in quality / aggregate: whether it takes its routes
+  // through one other node too
+  const showExpand = tuning && !!mode && hasBare(filledItems.map((it) => it.value));
+  const expand = value.expand ?? loneRef.current;
+  const setExpand = (on: boolean) =>
+    onChange({ paths: items.map((it) => it.value), mode, quality: value.quality, iface: value.iface, expand: on });
+  const bareDirect = !!mode && tuning && !expand;
+  // the backend's status of the filled paths (the rules routing applies),
+  // refreshed as they change and with the topology
+  const [statuses, setStatuses] = useState<Map<string, PathStatus>>(new Map());
+  const statusKey = Array.from(new Set(filledItems.map((it) => it.value.trim()).filter(Boolean))).join('\n');
+  useEffect(() => {
+    if (!statusKey) return;
+    let live = true;
+    const tm = setTimeout(() => {
+      getPathStatusOf(statusKey.split('\n'))
+        .then((list) => { if (live) setStatuses(new Map(list.map((p) => [p.path, p]))); })
+        .catch(() => { /* keep the last answer */ });
+    }, 300);
+    return () => { live = false; clearTimeout(tm); };
+  }, [statusKey, topology]);
 
   // Aggregate requires all paths to reach the same final exit node
   let aggregateDisabled = singleOnly;
@@ -252,11 +338,21 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
           <input type="radio" name={radioName} checked={mode === 'aggregate'} onChange={() => setMode('aggregate')} disabled={aggregateDisabled} />
           {t('exit.modeSpeed')}
         </label>
-        {completion && (
-          <button type="button" className="exit-mode-fill" onClick={completePaths} data-testid="exit-complete-paths"
-            title={t('exit.completePathsHint', { count: completion.length })}>
-            {t('exit.completePaths')}
-          </button>
+        {(completion || showExpand) && (
+          <span className="exit-mode-tools">
+            {showExpand && (
+              <label className="exit-expand" title={t('exit.expandHint')}>
+                <input type="checkbox" checked={expand} onChange={(e) => setExpand(e.target.checked)} data-testid="exit-expand" />
+                {t('exit.expand')}
+              </label>
+            )}
+            {completion && (
+              <button type="button" className="exit-mode-fill" onClick={completePaths} data-testid="exit-complete-paths"
+                title={t('exit.completePathsHint', { count: completion.length })}>
+                {t('exit.completePaths')}
+              </button>
+            )}
+          </span>
         )}
       </div>
 
@@ -270,14 +366,21 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
         onRemove={(item) => removePath(item.id)}
         addLabel={t('exit.addPath')}
         onAdd={addPath}
-        renderItem={(item) => (
-          <Autocomplete
-            options={exitPaths}
-            value={item.value}
-            onChange={(val) => updateItem(item.id, val)}
-            placeholder={placeholder ?? t('users.exitViaHint')}
-          />
-        )}
+        renderItem={(item) => {
+          const p = item.value.trim();
+          const issue = p ? pathIssue(statuses.get(p), p, topology, selfId, selfName, bareDirect) : null;
+          const note = issue ? t(issue.key, { node: issue.node }) : '';
+          return (
+            <div className={issue ? 'exit-path-row warn' : 'exit-path-row'} title={note || undefined} data-testid={issue ? 'exit-path-warn' : undefined}>
+              <Autocomplete
+                options={exitPaths}
+                value={item.value}
+                onChange={(val) => updateItem(item.id, val)}
+                placeholder={placeholder ?? t('users.exitViaHint')}
+              />
+            </div>
+          );
+        }}
       />
       {tuning && exitName && exitName !== selfId && exitName !== selfName && (
         <div className="exit-iface" data-testid="exit-iface">
@@ -314,11 +417,12 @@ export function exitPathToApi(val: ExitPathValue) {
     exit_mode: val.mode || undefined,
     exit_quality: tuningFor(val.mode, val.quality),
     exit_iface: commonExit(val.paths) ? val.iface || '' : '',
+    exit_expand: val.mode && hasBare(filtered) ? val.expand : undefined,
   };
 }
 
 /** Parse API response into ExitPathValue */
-export function apiToExitPath(exitVia?: string, exitPaths?: string[], exitMode?: string, quality?: QualityTuning, iface?: string): ExitPathValue {
+export function apiToExitPath(exitVia?: string, exitPaths?: string[], exitMode?: string, quality?: QualityTuning, iface?: string, expand?: boolean): ExitPathValue {
   const paths = exitPaths && exitPaths.length > 0 ? exitPaths : (exitVia ? [exitVia] : ['']);
-  return { paths, mode: (exitMode as ExitPathValue['mode']) || '', quality, iface: iface || undefined };
+  return { paths, mode: (exitMode as ExitPathValue['mode']) || '', quality, iface: iface || undefined, expand: expand ?? undefined };
 }

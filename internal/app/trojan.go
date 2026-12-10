@@ -246,6 +246,12 @@ func (a *App) handleTrojan(ctx context.Context, conn *tls.Conn, fallback string)
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
+	release, ok := a.admitConn(u, "trojan", conn)
+	if !ok {
+		auditRefused(audit.InTrojan, u.Username, conn, errDeviceLimit)
+		return
+	}
+	defer release()
 	tc := &trojanConn{Conn: conn, r: br}
 	switch cmd {
 	case 0x01:

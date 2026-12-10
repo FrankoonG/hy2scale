@@ -103,7 +103,7 @@ func (e *Engine) rerouteOne(ls *liveSession) (int, string) {
 		if mode == modeDirect || len(paths) == 0 {
 			paths = []string{rt.Exit}
 		}
-		carriers := e.rerouteCarriers(paths, mode, ls.conn.Exit(), ls.restrict)
+		carriers := e.rerouteCarriers(paths, mode, ls.conn.Exit(), ls.restrict, rt.Expand)
 		switch ls.conn.Retarget(carriers, msm, TuningOf(rt.Quality)) {
 		case msess.RetargetNoExit:
 			why = "its exit is not in the new path group"
@@ -128,7 +128,7 @@ func (e *Engine) rerouteOne(ls *liveSession) (int, string) {
 		o = *rt.Owner
 	}
 	ls.iface = rt.Iface
-	key := groupKey(o, mode, paths)
+	key := groupKey(o, mode, paths, rt.Expand)
 	if key == ls.key {
 		return rerouteSame, ""
 	}
@@ -166,7 +166,8 @@ func modeName(m msess.Mode, want string) string {
 // rerouteCarriers: the carriers of specs that end at exit (as msessPaths
 // builds them, without its rule for a legacy first exit — the session's
 // exit already speaks msess). Direct mode: the one chain, no alternatives.
-func (e *Engine) rerouteCarriers(specs []string, mode, exit string, r proto.Restrict) []msess.Path {
+func (e *Engine) rerouteCarriers(specs []string, mode, exit string, r proto.Restrict, expand *bool) []msess.Path {
+	alts := mode != modeDirect && expands(expand, specs)
 	var out []msess.Path
 	seen := map[string]bool{}
 	add := func(parts []string) {
@@ -186,7 +187,7 @@ func (e *Engine) rerouteCarriers(specs []string, mode, exit string, r proto.Rest
 			continue
 		}
 		add(parts)
-		if mode != modeDirect && len(specs) <= 1 && len(parts) == 1 {
+		if alts && len(parts) == 1 {
 			for _, alt := range e.msessAltPaths(parts[0]) {
 				add(alt)
 			}

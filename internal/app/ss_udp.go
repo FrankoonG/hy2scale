@@ -68,6 +68,14 @@ type ssUDPFlow struct {
 	lastUsed   time.Time
 	dead       bool        // upstream gone: the next datagram builds a new flow
 	af         *audit.Flow // audit record (nil = not recorded)
+	release    func()      // its device's sign-in (device_limit.go)
+}
+
+// drop: the flow left the table; its device sign-in ends.
+func (f *ssUDPFlow) drop() {
+	if f.release != nil {
+		f.release()
+	}
 }
 
 func (a *App) runSSUDP(ctx context.Context, listenAddr, method string) {
@@ -129,6 +137,7 @@ func (a *App) runSSUDP(ctx context.Context, listenAddr, method string) {
 							f.upstream.Close()
 						}
 						delete(flows, k)
+						f.drop()
 					}
 				}
 				flowsMu.Unlock()
@@ -190,6 +199,7 @@ func (a *App) handleSSUDPPacket(
 			flowsMu.Lock()
 			if flows[clientKey] == existing {
 				delete(flows, clientKey)
+				existing.drop()
 			}
 			flowsMu.Unlock()
 			existing = nil
@@ -249,6 +259,23 @@ func (a *App) handleSSUDPPacket(
 					dstPort:    port,
 					lastUsed:   time.Now(),
 				}
+				// the client's device signs in (device_limit.go); its cut
+				// ends the flow
+				f := flow
+				rel, admitted := a.DevLimits.Admit(&u, src.IP.String(), "ss-udp:"+src.String(), func() {
+					f.mu.Lock()
+					f.dead = true
+					up := f.upstream
+					f.mu.Unlock()
+					if up != nil {
+						up.Close()
+					}
+				})
+				if !admitted {
+					flowsMu.Unlock()
+					return
+				}
+				flow.release = rel
 				flows[clientKey] = flow
 			}
 			flowsMu.Unlock()
@@ -266,6 +293,7 @@ func (a *App) handleSSUDPPacket(
 					flowsMu.Lock()
 					if cur, ok := flows[clientKey]; ok && cur == flow {
 						delete(flows, clientKey)
+						flow.drop()
 					}
 					flowsMu.Unlock()
 					return

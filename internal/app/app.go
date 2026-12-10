@@ -285,6 +285,8 @@ type proxyHandle struct {
 
 type App struct {
 	reroute rerouteState // configuration changes reaching live connections (reroute.go)
+	// DevLimits: the users' signed-in devices and their limits (device_limit.go)
+	DevLimits *deviceGate
 	persisters   sync.WaitGroup // shutdown-time flushers (see WaitPersisted)
 	store        *ConfigStore
 	node         *relay.Node
@@ -378,6 +380,7 @@ func New(dataDir string) (*App, error) {
 	a.installChildListen()
 	a.exit = exit.New(a.node, exitHost{a})
 	a.store.onChange = a.rerouteSoon
+	a.DevLimits = newDeviceGate(a)
 	a.node.SetAddrBook(addrBook{a})
 	a.pol = policy.NewEngine()
 	a.initPolicy()
@@ -474,6 +477,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.ApplyIIDAttr()
 	go a.node.RunAttrs(ctx)
 	go a.runExitIfacesAttr(ctx)
+	go a.DevLimits.run(ctx)
 	a.node.SetAttr(proto.AttrEcho, []byte("true")) // this node sends the pings of echo flows (icmp_echo.go)
 	a.ApplyMDNS()
 	go func() { <-ctx.Done(); stopMDNS() }()
@@ -2130,6 +2134,13 @@ func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig) {
 			conn.Write([]byte{0x01, 0x01}) // auth failed
 			return
 		}
+		release, ok := a.admitConn(user, "socks5", conn)
+		if !ok {
+			auditRefused(audit.InSOCKS5, username, conn, errDeviceLimit)
+			conn.Write([]byte{0x01, 0x01})
+			return
+		}
+		defer release()
 		conn.Write([]byte{0x01, 0x00}) // auth success
 	} else {
 		// No users configured — no auth required (backward compat)
@@ -2351,6 +2362,13 @@ func (a *App) handleHTTP(conn net.Conn, pc *ProxyConfig) {
 			conn.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\"\r\n\r\n"))
 			return
 		}
+		release, ok := a.admitConn(u, "http", conn)
+		if !ok {
+			auditRefused(audit.InHTTP, creds[0], conn, errDeviceLimit)
+			conn.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+			return
+		}
+		defer release()
 		user = u
 		username, userRow = u.Username, row
 	}
@@ -2507,7 +2525,7 @@ func (o *nodeOutbound) TCP(_ context.Context, authID, peerAddr, actualAddr strin
 	}
 	actualAddr = t.addr
 	af := beginUserFlowStr(audit.InHy2, "tcp", strings.TrimPrefix(authID, "user:"), peerAddr, actualAddr)
-	if err := o.app.hy2UserUsable(authID); err != nil {
+	if err := errors.Join(o.app.hy2UserUsable(authID), o.app.hy2DeviceOK(authID, peerAddr)); err != nil {
 		af.Fail(audit.ResultRefused, err)
 		af.End(err)
 		return nil, err
@@ -2548,7 +2566,7 @@ func (o *nodeOutbound) UDP(_ context.Context, authID, peerAddr, reqAddr string) 
 		nw = "icmp"
 	}
 	af := beginUserFlowStr(audit.InHy2, nw, strings.TrimPrefix(authID, "user:"), peerAddr, t.addr)
-	if err := o.app.hy2UserUsable(authID); err != nil {
+	if err := errors.Join(o.app.hy2UserUsable(authID), o.app.hy2DeviceOK(authID, peerAddr)); err != nil {
 		af.Fail(audit.ResultRefused, err)
 		af.End(err)
 		return nil, err
@@ -2615,6 +2633,27 @@ func (a *App) hy2UserUsable(authID string) error {
 	return nil
 }
 
+// hy2DeviceOK: the hy2 connection peerAddr of user authID is a device
+// within the user's limit (device_limit.go).
+func (a *App) hy2DeviceOK(authID, peerAddr string) error {
+	name, _ := hy2Ident(authID)
+	a.usersMu.RLock()
+	u := a.userIndex[name]
+	a.usersMu.RUnlock()
+	if u == nil || a.DevLimits.Allowed(u, hostPart(peerAddr), "hy2:"+peerAddr) {
+		return nil
+	}
+	return fmt.Errorf("user %s: device over its limit", name)
+}
+
+// hostPart: the host of "host:port" (s itself when it has no port).
+func hostPart(s string) string {
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		return h
+	}
+	return s
+}
+
 // hy2Route is the routing of an hy2-authenticated user's ("user:<name>")
 // flow to addr.
 func (a *App) hy2Route(authID, peerAddr, network, addr string) *routed {
@@ -2637,8 +2676,9 @@ func (a *App) hy2Route(authID, peerAddr, network, addr string) *routed {
 // - User password → accept as user proxy client (identified by username)
 // - System password → must be hy2scale relay (verified after connect via relay protocol)
 type hy2Auth struct {
-	app          *App
-	sysPassword  string
+	app         *App
+	sysPassword string
+	devs        sync.Map // connection address → its device's release (device_limit.go)
 }
 
 func (a *hy2Auth) Authenticate(addr net.Addr, auth string, tx uint64) (bool, string) {
@@ -2669,6 +2709,14 @@ func (a *hy2Auth) Authenticate(addr net.Addr, auth string, tx uint64) (bool, str
 			// Check traffic limit
 			if u.OverLimit() {
 				return false, ""
+			}
+			// Device limit: this connection's device signs in
+			rel, ok := a.app.DevLimits.Admit(u, hostOf(addr), "hy2:"+addr.String(), nil)
+			if !ok {
+				return false, ""
+			}
+			if old, loaded := a.devs.Swap(addr.String(), rel); loaded {
+				old.(func())()
 			}
 			return true, "user:" + Ident(u.Username, row)
 		}

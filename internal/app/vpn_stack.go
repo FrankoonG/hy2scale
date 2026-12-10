@@ -44,10 +44,11 @@ type vpnRoute struct {
 	exitMode  string
 	quality   *policy.Quality
 	iface     string
+	expand    *bool
 }
 
 func (r vpnRoute) sel() exitSel {
-	return selOf(r.policy, r.exitVia, r.exitPaths, r.exitMode, r.quality, r.iface)
+	return selOf(r.policy, r.exitVia, r.exitPaths, r.exitMode, r.quality, r.iface).expanding(r.expand)
 }
 
 func (r vpnRoute) src(kind, addr string) flowSrc {
@@ -70,6 +71,9 @@ type vpnNet struct {
 	peers map[netip.Addr]netip.AddrPort
 	// echo answers the clients' pings (icmp_echo.go); set before serving
 	echo *echoer
+	// onSession: told of each session change after the tables (the device
+	// limit, device_limit.go); set before serving
+	onSession func(up bool, user string, addr netip.Addr, peer netip.AddrPort)
 }
 
 func newVPNNet(parent context.Context, proto string, gateways []netip.Addr, mtu int) (*vpnNet, error) {
@@ -139,6 +143,9 @@ func (n *vpnNet) session(up bool, user string, addr netip.Addr, peer netip.AddrP
 		log.Printf("[%s] client %q up at %s%s", n.proto, name, addr, from)
 	} else {
 		log.Printf("[%s] client %q at %s gone", n.proto, name, addr)
+	}
+	if n.onSession != nil {
+		n.onSession(up, user, addr, peer)
 	}
 }
 

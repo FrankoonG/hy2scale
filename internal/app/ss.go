@@ -189,8 +189,15 @@ func (a *App) handleSS(conn net.Conn, method string) {
 				return
 			}
 
-			// User identified! Route along their selection
+			// User identified! Its device signs in, then the flow routes
+			// along its selection
 			username := u.Username
+			release, ok := a.admitConn(&u, "ss", conn)
+			if !ok {
+				auditRefused(audit.InSS, username, conn, errDeviceLimit)
+				return
+			}
+			defer release()
 			rt := a.route(userSelRow(&u, cred.Row), a.userSrc(policy.KindSS, &u, conn.RemoteAddr()), "tcp", addr)
 
 			af := beginUserFlow(audit.InSS, "tcp", Ident(username, cred.Row), conn.RemoteAddr(), addr)
