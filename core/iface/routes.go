@@ -1,6 +1,8 @@
 package iface
 
 import (
+	"github.com/FrankoonG/hy2scale/core/sockmark"
+
 	"net"
 	"net/netip"
 	"sync"
@@ -73,7 +75,7 @@ func DefaultRouteIface(fam int) string {
 }
 
 func lookupDefaultIface(fam int) string {
-	c, err := net.Dial(FamilyNet("udp", fam), probeTargets[fam])
+	c, err := sockmark.Dialer(net.Dialer{}).Dial(FamilyNet("udp", fam), probeTargets[fam])
 	if err != nil {
 		return ""
 	}

@@ -19,10 +19,9 @@ var denied atomic.Bool
 
 var deniedOnce sync.Once
 
-// Control is a net.Dialer / net.ListenConfig Control hook setting SO_MARK.
-// It never fails the dial: without the privilege the socket stays
-// unmarked.
-func Control(_, _ string, c syscall.RawConn) error {
+// mark sets SO_MARK. It never fails the dial: without the privilege the
+// socket stays unmarked.
+func mark(_, _ string, c syscall.RawConn) error {
 	if denied.Load() {
 		return nil
 	}
@@ -39,8 +38,8 @@ func set(fd int) {
 	}
 }
 
-// Conn marks an existing socket (anything with SyscallConn).
-func Conn(c any) {
+// markConn marks an existing socket (anything with SyscallConn).
+func markConn(c any) {
 	sc, ok := c.(syscall.Conn)
 	if !ok || denied.Load() {
 		return

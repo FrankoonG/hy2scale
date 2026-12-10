@@ -9,6 +9,8 @@
 package client
 
 import (
+	"github.com/FrankoonG/hy2scale/core/sockmark"
+
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -110,9 +112,10 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		rx = 125000000
 	}
 	c, _, err := hyclient.NewClient(&hyclient.Config{
-		ServerAddr: addr,
-		Auth:       cfg.Password,
-		TLSConfig:  tc,
+		ConnFactory: markedConns{},
+		ServerAddr:  addr,
+		Auth:        cfg.Password,
+		TLSConfig:   tc,
 		QUICConfig: hyclient.QUICConfig{
 			InitialStreamReceiveWindow: 8 << 20, MaxStreamReceiveWindow: 8 << 20,
 			InitialConnectionReceiveWindow: 16 << 20, MaxConnectionReceiveWindow: 16 << 20,
@@ -129,6 +132,12 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	return &Session{cfg: cfg, c: c, Gateway: rep}, nil
 }
+
+// markedConns opens the QUIC socket through sockmark (the application's
+// hook applies to it).
+type markedConns struct{}
+
+func (markedConns) New(net.Addr) (net.PacketConn, error) { return sockmark.ListenUDP("udp", nil) }
 
 // Close ends the session.
 func (s *Session) Close() error { return s.c.Close() }
@@ -282,7 +291,7 @@ func prober() *msess.Prober {
 
 // udpConn carries one UDP flow over the hy2 UDP session.
 type udpConn struct {
-	uc   interface {
+	uc interface {
 		Send([]byte, string) error
 		Receive() ([]byte, string, error)
 		Close() error
