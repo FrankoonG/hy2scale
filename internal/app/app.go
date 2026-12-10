@@ -222,6 +222,9 @@ type Config struct {
 	// PunchNoPortMap: hole punching never asks the router to forward a port
 	// (UPnP IGD / NAT-PMP / PCP).
 	PunchNoPortMap bool `yaml:"punch_no_portmap,omitempty" json:"punch_no_portmap,omitempty"`
+	// PunchNoBirthday: this node never takes part in the birthday method
+	// (many sockets or random ports when a NAT is hard).
+	PunchNoBirthday bool `yaml:"punch_no_birthday,omitempty" json:"punch_no_birthday,omitempty"`
 
 	// DNSResolver routes hy2scale's own internal name lookups (rules-engine
 	// `applyDomainRule`, future call sites) through a clean upstream DNS
@@ -454,6 +457,7 @@ func (a *App) PersistNodeID(id string) {
 
 func (a *App) Run(ctx context.Context) error {
 	a.appCtx = ctx
+	go a.punch.watch(ctx)
 	cfg := a.store.Get()
 	fmt.Println(`
  _   ___   ______   _____ _____ ___  _     _____

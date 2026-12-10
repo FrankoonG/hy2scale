@@ -126,6 +126,8 @@ export interface PunchConfig {
   binds?: string[];
   // address families tried; absent = IPv4 and IPv6 at once
   family?: 'ipv4' | 'ipv6';
+  // never the birthday method with this node
+  no_birthday?: boolean;
 }
 
 export interface PeerAdvanced {
@@ -133,6 +135,9 @@ export interface PeerAdvanced {
   punch_retry_max?: number;
   probe_timeout?: number;
   punch_window?: number;
+  birthday_sockets?: number;
+  birthday_rate?: number;
+  birthday_secs?: number;
 }
 
 export interface PunchStatus {
@@ -462,6 +467,8 @@ export interface UISettings {
   // local password / token check. Trust boundary becomes the relay handshake.
   relay_admin_passthrough: boolean;
   accept_punch?: boolean;
+  punch_portmap?: boolean;
+  punch_birthday?: boolean;
   accept_shared_users?: boolean;
   // DNS resolver (relay-routed) — reroutes hy2scale's own internal name
   // lookups (rules-engine domain rules etc.) through a clean upstream

@@ -45,6 +45,9 @@ type PunchConfig struct {
 	// Family: the address families tried: "" = IPv4 and IPv6 at once (the
 	// first that works is used), "ipv4" or "ipv6" = only that one.
 	Family string `yaml:"family,omitempty" json:"family,omitempty"`
+	// NoBirthday: never the birthday method with this node (many sockets
+	// or random ports when one side's NAT is hard).
+	NoBirthday bool `yaml:"no_birthday,omitempty" json:"no_birthday,omitempty"`
 }
 
 const (
@@ -61,6 +64,20 @@ type PeerAdvanced struct {
 	PunchRetryMax int `yaml:"punch_retry_max,omitempty" json:"punch_retry_max,omitempty"` // seconds, default 300
 	ProbeTimeout  int `yaml:"probe_timeout,omitempty" json:"probe_timeout,omitempty"`     // seconds, default 5
 	PunchWindow   int `yaml:"punch_window,omitempty" json:"punch_window,omitempty"`       // seconds, default 5
+	// the birthday method (0 = default): sockets on a hard side (256),
+	// packets per second on an easy side (100), seconds (20)
+	BirthdaySockets int `yaml:"birthday_sockets,omitempty" json:"birthday_sockets,omitempty"`
+	BirthdayRate    int `yaml:"birthday_rate,omitempty" json:"birthday_rate,omitempty"`
+	BirthdaySecs    int `yaml:"birthday_secs,omitempty" json:"birthday_secs,omitempty"`
+}
+
+// birthday: the birthday method's limits for an entry (adv may be nil).
+func (p *PeerAdvanced) birthday() punch.Birthday {
+	if p == nil {
+		return punch.Birthday{}
+	}
+	return punch.Birthday{Sockets: p.BirthdaySockets, Rate: p.BirthdayRate,
+		Duration: time.Duration(p.BirthdaySecs) * time.Second}
 }
 
 func (p *PeerAdvanced) retryMin() time.Duration {
@@ -120,6 +137,10 @@ type PunchStatus struct {
 	State   string `json:"state"` // "punching" | "connected" | "failed" | "waiting"
 	Reason  string `json:"reason,omitempty"`
 	Mapping string `json:"mapping,omitempty"` // the target's address the route uses
+	// Kind: how the address was found (host / srflx / map / manual /
+	// predict / birthday; "" = from the target's packets); Family: ipv4 / ipv6
+	Kind   string `json:"kind,omitempty"`
+	Family string `json:"family,omitempty"`
 	Since   int64  `json:"since"`             // unix seconds
 	Retries int    `json:"retries,omitempty"`
 }
@@ -262,6 +283,7 @@ func (m *punchManager) serve(stream net.Conn) {
 		Ctx:      m.a.appCtx,
 		Reflect:  &m.refl,
 		Creds:    true,
+		Birthday: punch.Birthday{Disable: cfg.PunchNoBirthday},
 		Accept: func(req punch.Msg) string {
 			if !cfg.AcceptPunch {
 				log.Printf("[punch] request from %q refused: accept_punch is off", req.From)
@@ -649,13 +671,20 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 	// our own mappings: the signalling paths' first hops first, then other
 	// outbound peers
 	in := &punch.Initiator{Name: m.a.node.Name(),
-		Gatherer: m.gatherer(bind, m.reflectorsFor(first, cl.Name), cl.Advanced.probeTimeout())}
+		Gatherer: m.gatherer(bind, m.reflectorsFor(first, cl.Name), cl.Advanced.probeTimeout()),
+		Birthday: cl.Advanced.birthday()}
+	in.Birthday.Disable = cl.Punch.NoBirthday || m.a.store.Get().PunchNoBirthday
 	res, err := in.Punch(ctx, punch.Request{Target: cl.Name, Signal: signal,
 		TargetReflectors: cl.Punch.Reflectors, Family: family, Window: cl.Advanced.window()})
 	if err != nil {
 		return nil, m.fail(addr, cl.Advanced, err)
 	}
 	m.setStatus(addr, "punching", "", res.Addr.String())
+	m.mu.Lock()
+	if st := m.status[addr]; st != nil {
+		st.Kind, st.Family = res.Kind, res.Family
+	}
+	m.mu.Unlock()
 	// log in with this entry's credentials when the target takes them (the
 	// link is then a full peer or node access, adaptively); else with the
 	// one-time token (a full peer)
@@ -664,6 +693,39 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 		pw = cl.Password
 	}
 	return &punchDial{addr: res.Addr, factory: res.Factory(), password: pw, res: res}, nil
+}
+
+// watch notices this node's addresses changing and lets every punched
+// route try again at once (no backoff). It runs while some entry punches.
+func (m *punchManager) watch(ctx context.Context) {
+	for {
+		has := false
+		for _, c := range m.a.store.Get().Clients {
+			if !c.Disabled && len(c.punchAddrs()) > 0 {
+				has = true
+			}
+		}
+		if has {
+			w := &punch.Watch{Gatherer: m.gatherer(addrBind{}, nil, 5*time.Second),
+				ReflectorsFor: func() []punch.Reflector { return m.reflectorsFor(nil) },
+				OnChange: func(what string) {
+					m.mu.Lock()
+					n := len(m.next)
+					clear(m.next)
+					m.mu.Unlock()
+					log.Printf("[punch] addresses changed (%s): %d punched route(s) retry now", what, n)
+				}}
+			w.PortMap = nil
+			wctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // re-read the config now and then
+			w.Run(wctx)
+			cancel()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
 }
 
 // PunchStatuses lists the punched routes this node is working on.

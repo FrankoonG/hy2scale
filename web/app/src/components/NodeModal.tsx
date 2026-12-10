@@ -146,6 +146,10 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
   const [retryMax, setRetryMax] = useState('');
   const [probeTimeout, setProbeTimeout] = useState('');
   const [punchWindow, setPunchWindow] = useState('');
+  const [punchBirthday, setPunchBirthday] = useState(true);
+  const [bdSockets, setBdSockets] = useState('');
+  const [bdRate, setBdRate] = useState('');
+  const [bdSecs, setBdSecs] = useState('');
   const exitPaths = useNodeStore((s) => s.exitPaths);
 
   // Live topology lookup — drives the disabled state of the name field.
@@ -252,6 +256,7 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
         setPunchRefl(toListItems(c.punch.reflectors || []));
         setPunchBinds(c.punch.binds && c.punch.binds.length ? c.punch.binds : ['']);
         setPunchFamily(c.punch.family === 'ipv6' || c.punch.family === 'ipv4' ? c.punch.family : '');
+        setPunchBirthday(!c.punch.no_birthday);
         if (!manual.length) setAddrTab('punch');
       }
       const adv = c.advanced || {};
@@ -259,7 +264,11 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
       setRetryMax(adv.punch_retry_max ? String(adv.punch_retry_max) : '');
       setProbeTimeout(adv.probe_timeout ? String(adv.probe_timeout) : '');
       setPunchWindow(adv.punch_window ? String(adv.punch_window) : '');
-      const hasAdv = !!(adv.punch_retry_min || adv.punch_retry_max || adv.probe_timeout || adv.punch_window);
+      setBdSockets(adv.birthday_sockets ? String(adv.birthday_sockets) : '');
+      setBdRate(adv.birthday_rate ? String(adv.birthday_rate) : '');
+      setBdSecs(adv.birthday_secs ? String(adv.birthday_secs) : '');
+      const hasAdv = !!(adv.punch_retry_min || adv.punch_retry_max || adv.probe_timeout || adv.punch_window ||
+        adv.birthday_sockets || adv.birthday_rate || adv.birthday_secs);
       setAddrItems(addrs.map(a => { const p = parseAddr(a); return { id: addrNextId++, host: p.host, port: p.port, bind: p.bind }; }));
       setPassword(c.password || '');
       setFastOpen(c.fast_open || false);
@@ -426,6 +435,7 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
     const advanced = {
       punch_retry_min: num(retryMin), punch_retry_max: num(retryMax),
       probe_timeout: num(probeTimeout), punch_window: num(punchWindow),
+      birthday_sockets: num(bdSockets), birthday_rate: num(bdRate), birthday_secs: num(bdSecs),
     };
 
     // Determine CA value
@@ -446,6 +456,7 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
         signal, reflectors,
         binds: punchBinds.filter((b, i, a) => a.indexOf(b) === i && bindFits(b, famNum(punchFamily))),
         family: punchFamily || undefined,
+        no_birthday: punchBirthday ? undefined : true,
       } : undefined,
       advanced: Object.values(advanced).some((v) => v) ? advanced : undefined,
       sni: sni.trim() || undefined,
@@ -599,6 +610,8 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
                   value={punchBinds.filter((b) => b)}
                   onChange={(next) => setPunchBinds(next.length ? next : [''])}
                   placeholder={t('nodes.ifaceAuto')} />
+                <div className="punch-sub">{t('nodes.punchBirthday')}</div>
+                <Toggle checked={punchBirthday} onChange={(e) => setPunchBirthday(e.target.checked)} data-testid="punch-birthday" />
               </div>
             ) : (
             <>
@@ -740,6 +753,15 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
             </FormGroup>
             <FormGroup label={t('nodes.punchWindow')}>
               <Input type="number" value={punchWindow} onChange={(e) => setPunchWindow(e.target.value)} placeholder="5" suffix="s" />
+            </FormGroup>
+            <FormGroup label={t('nodes.birthdaySockets')}>
+              <Input type="number" min={1} max={1024} value={bdSockets} onChange={(e) => setBdSockets(e.target.value)} placeholder="256" data-testid="birthday-sockets" />
+            </FormGroup>
+            <FormGroup label={t('nodes.birthdayRate')}>
+              <Input type="number" min={1} max={1000} value={bdRate} onChange={(e) => setBdRate(e.target.value)} placeholder="100" suffix="/s" />
+            </FormGroup>
+            <FormGroup label={t('nodes.birthdaySecs')}>
+              <Input type="number" min={1} max={60} value={bdSecs} onChange={(e) => setBdSecs(e.target.value)} placeholder="20" suffix="s" />
             </FormGroup>
           </FormGrid>
           <div className="punch-sub" style={{ margin: '10px 0 6px' }}>{t('nodes.advQuic')}</div>

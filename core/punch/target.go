@@ -3,6 +3,7 @@ package punch
 import (
 	"context"
 	"net"
+	"net/netip"
 	"time"
 )
 
@@ -26,6 +27,8 @@ type Target struct {
 	Serve func(socks []net.PacketConn, token string, req Msg, window time.Duration) (done <-chan struct{}, err error)
 	// Creds: Serve also takes the initiator's own credentials.
 	Creds bool
+	// Birthday: this side's part in the birthday method.
+	Birthday Birthday
 }
 
 // Handle serves one punch stream.
@@ -123,7 +126,58 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 		gt.logf("[punch] request from %q: no candidates: %v", req.From, gErr)
 		return Reply{Reason: gErr.Error()}
 	}
+	reply := Reply{OK: true, V: Version, Cands: cands, Creds: t.Creds, Addr: legacyAddr,
+		Symmetric: sym, NoReflector: noRefl && !sym}
+	for _, g := range kept {
+		if len(g.Mapped) > 0 {
+			nat := g.NAT
+			reply.NAT = &nat
+			break
+		}
+	}
+	famOf := func(f string) *Gathered {
+		for _, g := range kept {
+			if g.Family == f {
+				return g
+			}
+		}
+		return nil
+	}
+	bd := t.Birthday
+	dur := bd.duration()
+	pkt := CheckPacket(req.Nonce)
+	// the birthday method, when one side is hard and both take part
+	var sprayTo net.IP
+	var spraySock net.PacketConn
+	var hardFam *Gathered
+	if req.Birthday && !bd.Disable {
+		switch {
+		case req.Hard != nil:
+			// the initiator listens on many sockets: random ports of its address
+			if a, err := netip.ParseAddr(req.Hard.IP); err == nil {
+				if g := famOf(FamilyOf(a)); g != nil && !g.NAT.Hard() {
+					sprayTo, spraySock = net.ParseIP(req.Hard.IP), g.Sock
+					reply.Spray = true
+				}
+			}
+		case req.NAT == nil || !req.NAT.Hard():
+			// we are hard, the initiator is not: many sockets of ours
+			for _, g := range kept {
+				if g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 && len(candAddrs(req.Cands, g.Family)) > 0 {
+					if host, _, err := net.SplitHostPort(g.Mapped[0]); err == nil {
+						hardFam = g
+						reply.Hard = &Hard{IP: host}
+					}
+					break
+				}
+			}
+		}
+	}
+	if reply.Spray || reply.Hard != nil {
+		window = max(window, dur+2*time.Second)
+	}
 	token := RandToken()
+	reply.Token = token
 	done, err := t.Serve(socks, token, req, window)
 	if err != nil {
 		for _, g := range kept {
@@ -132,7 +186,6 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 		gt.logf("[punch] request from %q: listener: %v", req.From, err)
 		return Reply{Reason: "server"}
 	}
-	pkt := CheckPacket(req.Nonce)
 	for _, g := range kept {
 		go Spray(g.Sock, candAddrs(req.Cands, g.Family), pkt, window, done)
 	}
@@ -142,9 +195,53 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 			g.Release()
 		}
 	}()
+	if spraySock != nil {
+		go SprayRandom(spraySock, sprayTo, pkt, bd.rate(), dur, done)
+		gt.logf("[punch] %q is behind a hard NAT: spraying %s", req.From, sprayTo)
+	}
+	if hardFam != nil {
+		t.hardListen(gt, hardFam, req, token, pkt, window)
+	}
 	gt.logf("[punch] %q → us: ours %v, theirs %v", req.From, cands, req.Cands)
-	return Reply{OK: true, V: Version, Cands: cands, Token: token, Creds: t.Creds, Addr: legacyAddr,
-		Symmetric: sym, NoReflector: noRefl && !sym}
+	return reply
+}
+
+// hardListen opens the birthday sockets of a hard target: each keeps its
+// filter open towards the initiator's candidates; the first that receives
+// the initiator's random-port spray is served and answers with check
+// packets, so the initiator learns its mapping.
+func (t *Target) hardListen(gt *Gatherer, g *Gathered, req Msg, token string, pkt []byte, window time.Duration) {
+	listen := gt.Listen
+	if listen == nil {
+		listen = DefaultListen
+	}
+	bd := t.Birthday
+	dur := bd.duration()
+	hard := openHard(listen, Network(g.Family), bd.sockets())
+	gt.logf("[punch] %q: behind a hard NAT: %d sockets for the birthday method", req.From, len(hard))
+	stop := make(chan struct{})
+	go keepHard(hard, candAddrs(req.Cands, g.Family), pkt, dur, stop)
+	base := t.Ctx
+	if base == nil {
+		base = context.Background()
+	}
+	go func() {
+		i, from, err := Await(base, hard, req.Nonce, dur+2*time.Second)
+		close(stop)
+		if err != nil {
+			closeAllConns(hard, nil)
+			return
+		}
+		sock := hard[i]
+		closeAllConns(hard, sock)
+		done, err := t.Serve([]net.PacketConn{sock}, token, req, window)
+		if err != nil {
+			sock.Close()
+			return
+		}
+		gt.logf("[punch] %q: birthday hit from %s", req.From, from)
+		Spray(sock, []*net.UDPAddr{from}, pkt, 5*time.Second, done)
+	}()
 }
 
 // answerLegacy answers an initiator of the one-mapping protocol.

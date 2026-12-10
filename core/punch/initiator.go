@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +87,7 @@ func (r *Result) Close() {
 type Initiator struct {
 	Name string // sent as From
 	Gatherer
+	Birthday Birthday
 }
 
 // Punch gathers this side's candidates, signals the target along the
@@ -114,9 +116,21 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 	// this side's state for the reason when nothing answers: a mapping
 	// depending on the destination, or no family told its mapping
 	sym, noRefl := false, true
+	msg.Birthday = !in.Birthday.Disable
 	for _, g := range gs {
 		msg.Families = append(msg.Families, g.Family)
 		msg.Cands = append(msg.Cands, g.Cands...)
+		if msg.NAT == nil && len(g.Mapped) > 0 {
+			nat := g.NAT
+			msg.NAT = &nat
+		}
+		// behind a hard, unpredictable NAT: offer the birthday method
+		// (never behind a carrier-grade NAT: its port quota)
+		if msg.Birthday && msg.Hard == nil && g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 {
+			if host, _, err := net.SplitHostPort(g.Mapped[0]); err == nil {
+				msg.Hard = &Hard{IP: host}
+			}
+		}
 		// an older target: one family, its reflector mappings
 		if msg.Family == "" && len(g.Mapped) > 0 && !g.Symmetric {
 			msg.Mappings, msg.Family = g.Mapped, g.Family
@@ -159,7 +173,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 		}
 		var res *Result
 		if rep.V >= 2 {
-			res, err = in.check(ctx, gs, msg.Nonce, rep, window)
+			res, err = in.check(ctx, gs, msg, rep, window)
 			if err != nil {
 				// the status code names the likely cause: a symmetric NAT
 				// (the target's, then ours), then a missing reflector
@@ -196,10 +210,11 @@ func orKind(k string) string {
 	return k
 }
 
-// check runs the candidate checks with a v2 target.
-func (in *Initiator) check(ctx context.Context, gs []*Gathered, nonce string, rep Reply, window time.Duration) (*Result, error) {
+// check runs the candidate checks with a v2 target, and the birthday
+// method when one side is hard.
+func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Reply, window time.Duration) (*Result, error) {
 	stop := make(chan struct{})
-	pkt := CheckPacket(nonce)
+	pkt := CheckPacket(msg.Nonce)
 	var socks []net.PacketConn
 	var fams []*Gathered
 	for _, g := range gs {
@@ -211,6 +226,45 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, nonce string, re
 		fams = append(fams, g)
 		go Spray(g.Sock, to, pkt, window, stop)
 	}
+	famOf := func(ip string) *Gathered {
+		a, err := netip.ParseAddr(ip)
+		if err != nil {
+			return nil
+		}
+		for _, g := range fams {
+			if g.Family == FamilyOf(a) {
+				return g
+			}
+		}
+		return nil
+	}
+	dur := in.Birthday.duration()
+	var hard []net.PacketConn
+	var hardFam *Gathered
+	switch {
+	case in.Birthday.Disable:
+	case rep.Hard != nil:
+		// the target listens on many sockets: random ports of its address
+		if g := famOf(rep.Hard.IP); g != nil {
+			go SprayRandom(g.Sock, net.ParseIP(rep.Hard.IP), pkt, in.Birthday.rate(), dur, stop)
+			window = max(window, dur+2*time.Second)
+			in.logf("[punch] the target is behind a hard NAT: spraying %s", rep.Hard.IP)
+		}
+	case rep.Spray && msg.Hard != nil:
+		// we are hard and the target sprays our address: many sockets,
+		// each opening its filter towards the target
+		if g := famOf(msg.Hard.IP); g != nil {
+			listen := in.Listen
+			if listen == nil {
+				listen = DefaultListen
+			}
+			hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
+			hardFam = g
+			go keepHard(hard, candAddrs(rep.Cands, g.Family), pkt, dur, stop)
+			window = max(window, dur+2*time.Second)
+			in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
+		}
+	}
 	if len(socks) == 0 {
 		for _, g := range gs {
 			g.Close()
@@ -218,23 +272,40 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, nonce string, re
 		close(stop)
 		return nil, fmt.Errorf("%w: no common family", ErrNoRoute)
 	}
-	i, from, err := Await(ctx, socks, nonce, window+time.Second)
+	all := append(append([]net.PacketConn(nil), socks...), hard...)
+	i, from, err := Await(ctx, all, msg.Nonce, window+time.Second)
 	if err != nil {
 		close(stop)
+		closeAllConns(hard, nil)
 		for _, g := range gs {
 			g.Close()
 		}
 		return nil, err
 	}
+	if i >= len(socks) {
+		// one of the birthday sockets
+		sock := all[i]
+		closeAllConns(hard, sock)
+		for _, g := range gs {
+			g.Close()
+		}
+		return &Result{Sock: sock, Addr: from, Family: hardFam.Family, Kind: KindBirthday,
+			Ours: hardFam.Cands, Theirs: rep.Cands, stop: stop}, nil
+	}
+	closeAllConns(hard, nil)
 	win := fams[i]
 	for _, g := range gs {
 		if g != win {
 			g.Close()
 		}
 	}
+	kind := kindOf(rep.Cands, from)
+	if kind == "" && rep.Hard != nil && from.IP.Equal(net.ParseIP(rep.Hard.IP)) {
+		kind = KindBirthday
+	}
 	// the other families' check packets stop with stop: they go to
 	// sockets now closed
-	return &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kindOf(rep.Cands, from),
+	return &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kind,
 		Ours: win.Cands, Theirs: rep.Cands, stop: stop, release: win.Release}, nil
 }
 

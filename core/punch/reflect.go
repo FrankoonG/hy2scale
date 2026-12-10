@@ -13,6 +13,8 @@ import (
 	"time"
 
 	hyclient "github.com/apernet/hysteria/core/v2/client"
+
+	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
 // ---------------------------------------------------------------- signalling
@@ -88,6 +90,9 @@ func RandToken() string {
 type Reflect struct {
 	mu     sync.Mutex
 	probes map[string]*probeWait
+	// seen: addresses probes came from lately (probe_back answers only
+	// those: never a packet to an address someone merely names)
+	seen map[string]time.Time
 }
 
 type probeWait struct {
@@ -130,8 +135,56 @@ func (r *Reflect) Observe(auth string, addr net.Addr) bool {
 		case p.addr <- addr.String():
 		default:
 		}
+		r.mu.Lock()
+		if r.seen == nil {
+			r.seen = map[string]time.Time{}
+		}
+		now := time.Now()
+		for k, at := range r.seen {
+			if now.Sub(at) > 30*time.Second {
+				delete(r.seen, k)
+			}
+		}
+		if len(r.seen) < 1024 {
+			r.seen[addr.String()] = now
+		}
+		r.mu.Unlock()
 	}
 	return true
+}
+
+// probeBack sends three check packets with nonce to addr from a socket of
+// its own (another port than the hy2 one the probe went to): whether they
+// arrive tells the prober its NAT's filtering. Only to an address a probe
+// came from within 30 s.
+func (r *Reflect) probeBack(addr, nonce string) Reply {
+	r.mu.Lock()
+	at, ok := r.seen[addr]
+	r.mu.Unlock()
+	if !ok || time.Since(at) > 30*time.Second || nonce == "" {
+		return Reply{Reason: "not_seen"}
+	}
+	ua, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return Reply{Reason: "bad_request"}
+	}
+	network := "udp4"
+	if ua.IP.To4() == nil {
+		network = "udp6"
+	}
+	sock, err := sockmark.ListenUDP(network, nil)
+	if err != nil {
+		return Reply{Reason: "socket"}
+	}
+	go func() {
+		defer sock.Close()
+		pkt := CheckPacket(nonce)
+		for i := 0; i < 3; i++ {
+			sock.WriteTo(pkt, ua)
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	return Reply{OK: true}
 }
 
 // Wait returns the address the token's login came from.
@@ -166,6 +219,8 @@ func (r *Reflect) Serve(req Msg) (Reply, bool) {
 			return Reply{OK: true, Addr: addr}, true
 		}
 		return Reply{Reason: "no_probe"}, true
+	case "probe_back":
+		return r.probeBack(req.Addr, req.Nonce), true
 	}
 	return Reply{}, false
 }
@@ -196,12 +251,18 @@ func (rf Reflector) addrIn(family string) *net.UDPAddr {
 // raddr hints where it will send (it may steer the source address).
 type ListenFunc func(network string, raddr net.IP, port int) (net.PacketConn, error)
 
+// hit is one reflector's answer: the mapping it saw.
+type hit struct {
+	rf   Reflector
+	addr string
+}
+
 // probe learns the mapping of local port `port` (0 = pick one) from up to
-// MaxReflectors reflectors. It returns the mappings seen and the port; err
-// is ErrNoReflector without any. Every probe opens the port anew (the
-// hysteria client closes its socket).
-func probe(ctx context.Context, call Caller, listen ListenFunc, refl []Reflector, family string, port int, timeout time.Duration, logf func(string, ...any)) ([]string, int, error) {
-	var mapped []string
+// MaxReflectors reflectors, in order (each a new destination). It returns
+// the answers and the port; err is ErrNoReflector without any. Every probe
+// opens the port anew (the hysteria client closes its socket).
+func probe(ctx context.Context, call Caller, listen ListenFunc, refl []Reflector, family string, port int, timeout time.Duration, logf func(string, ...any)) ([]hit, int, error) {
+	var mapped []hit
 	tried := 0
 	for _, rf := range refl {
 		if tried == MaxReflectors {
@@ -232,22 +293,12 @@ func probe(ctx context.Context, call Caller, listen ListenFunc, refl []Reflector
 			logf("[punch] probe result from %s: %s is not %s", rf.Name, res.Addr, family)
 			continue
 		}
-		mapped = append(mapped, res.Addr)
+		mapped = append(mapped, hit{rf, res.Addr})
 	}
 	if len(mapped) == 0 {
 		return nil, port, ErrNoReflector
 	}
 	return mapped, port, nil
-}
-
-// symmetric: the mappings seen differ in port.
-func symmetric(mapped []string) bool {
-	for _, a := range mapped[1:] {
-		if portOf(a) != portOf(mapped[0]) {
-			return true
-		}
-	}
-	return false
 }
 
 // QuicProbe runs one hy2 login with the probe token from sock and closes

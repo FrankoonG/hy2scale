@@ -20,6 +20,12 @@ export default function NetworkTab({ sys, settings }: { sys: SystemForm; setting
         <FormGroup label={t('settings.acceptPunch')} hint={t('settings.acceptPunchDesc')}>
           <Toggle checked={v.accept_punch} onChange={(e) => set('accept_punch', e.target.checked)} data-testid="accept-punch" />
         </FormGroup>
+        <FormGroup label={t('settings.punchPortmap')} hint={t('settings.punchPortmapDesc')}>
+          <Toggle checked={v.punch_portmap} onChange={(e) => set('punch_portmap', e.target.checked)} data-testid="punch-portmap" />
+        </FormGroup>
+        <FormGroup label={t('settings.punchBirthday')} hint={t('settings.punchBirthdayDesc')}>
+          <Toggle checked={v.punch_birthday} onChange={(e) => set('punch_birthday', e.target.checked)} data-testid="punch-birthday-node" />
+        </FormGroup>
         <FormGroup label={t('settings.acceptSharedUsers')} hint={t('settings.acceptSharedUsersDesc')}>
           <Toggle checked={v.accept_shared_users} onChange={(e) => set('accept_shared_users', e.target.checked)} data-testid="accept-shared-users" />
         </FormGroup>

@@ -35,6 +35,8 @@ export interface SystemValues extends Record<NumKey, string> {
   dns: string;
   relay_admin_passthrough: boolean;
   accept_punch: boolean;
+  punch_portmap: boolean;
+  punch_birthday: boolean;
   accept_shared_users: boolean;
   dns_resolver_enabled: boolean;
   public_method: 'public' | 'peer+public';
@@ -62,6 +64,8 @@ function systemFrom(s?: UISettings): SystemValues {
     dns: s?.dns || '',
     relay_admin_passthrough: !!s?.relay_admin_passthrough,
     accept_punch: !!s?.accept_punch,
+    punch_portmap: s?.punch_portmap !== false,
+    punch_birthday: s?.punch_birthday !== false,
     accept_shared_users: !!s?.accept_shared_users,
     dns_resolver_enabled: !!s?.dns_resolver_enabled,
     public_method: pip?.method === 'peer+public' ? 'peer+public' : 'public',
@@ -79,7 +83,7 @@ function systemFrom(s?: UISettings): SystemValues {
 /** System sub-pages, each saving only its own fields. */
 export type SystemSection = 'network' | 'dns' | 'nested' | 'update';
 const SECTION_KEYS: Record<SystemSection, (keyof SystemValues)[]> = {
-  network: ['relay_admin_passthrough', 'accept_punch', 'accept_shared_users', 'path_loss_grace_s', 'public_method', 'public_interval', 'public_servers',
+  network: ['relay_admin_passthrough', 'accept_punch', 'punch_portmap', 'punch_birthday', 'accept_shared_users', 'path_loss_grace_s', 'public_method', 'public_interval', 'public_servers',
     'public_host', 'mdns_enabled', 'mdns_name'],
   dns: ['dns', 'dns_resolver_enabled', 'dns_resolver_cache_ttl', 'dns_resolver_negative_ttl', 'dns_resolver_cache_size', 'dns_resolver_query_timeout_ms'],
   nested: NESTED_KEYS,
@@ -135,6 +139,8 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
         mdns_name: mdnsName,
         relay_admin_passthrough: v.relay_admin_passthrough,
         accept_punch: v.accept_punch,
+        punch_portmap: v.punch_portmap,
+        punch_birthday: v.punch_birthday,
         accept_shared_users: v.accept_shared_users,
         path_loss_grace_s: intOr(v.path_loss_grace_s, 'path_loss_grace_s'),
         public_ip: { method: v.public_method, interval, servers },

@@ -42,9 +42,11 @@ type Gathered struct {
 	Family string
 	Sock   net.PacketConn
 	Cands  []Cand
-	// Mapped: the mappings reflectors saw; Symmetric: they differ in port.
+	// Mapped: the mappings reflectors saw, in probing order; Symmetric:
+	// they differ in port (random or sequential, see NAT).
 	Mapped    []string
 	Symmetric bool
+	NAT       NAT
 	// Err: why no reflector mapping was learnt (the other candidates may
 	// still work).
 	Err error
@@ -106,14 +108,17 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 			break
 		}
 	}
-	mapped, port, err := probe(ctx, gt.Call, listen, gt.Reflectors, family, 0, timeout, gt.logf)
+	hits, port, err := probe(ctx, gt.Call, listen, gt.Reflectors, family, 0, timeout, gt.logf)
 	if err != nil && port == 0 && err != ErrNoReflector {
 		return nil, err
 	}
-	g.Mapped, g.Err = mapped, err
-	if len(mapped) > 1 && symmetric(mapped) {
-		g.Symmetric = true
+	var mapped []string
+	for _, h := range hits {
+		mapped = append(mapped, h.addr)
 	}
+	g.Mapped, g.Err = mapped, err
+	g.NAT.Mapping, g.NAT.Delta = Classify(mapped)
+	g.Symmetric = g.NAT.Mapping == MapRandom || g.NAT.Mapping == MapSequential
 	sock, err := listen(network, raddr, port)
 	if err != nil {
 		return nil, err
@@ -127,7 +132,8 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 			g.Cands = append(g.Cands, Cand{Addr: addr, Kind: kind})
 		}
 	}
-	for _, ip := range hostIPs(sock, family) {
+	host := hostIPs(sock, family)
+	for _, ip := range host {
 		add(netip.AddrPortFrom(ip, uint16(port)).String(), KindHost)
 	}
 	if !g.Symmetric {
@@ -135,6 +141,19 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 			add(m, KindSrflx)
 		}
 	}
+	if g.NAT.Mapping == MapSequential {
+		for _, a := range Predict(mapped[len(mapped)-1], g.NAT.Delta) {
+			add(a, KindPredict)
+		}
+	}
+	// the filtering, while the router is asked for a port
+	filt := make(chan string, 1)
+	if len(hits) > 0 && !g.Symmetric {
+		go func() { filt <- filtering(ctx, gt.Call, sock, hits[0], timeout) }()
+	} else {
+		filt <- FilterUnknown
+	}
+	var routerExt netip.Addr
 	if gt.PortMap != nil {
 		local := netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(port))
 		if family == IPv6 {
@@ -154,6 +173,7 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 		case ext.IsValid() && FamilyOf(ext.Addr()) == family:
 			add(ext.String(), KindMap)
 			g.release = append(g.release, release)
+			routerExt = ext.Addr()
 		default:
 			release()
 		}
@@ -173,7 +193,26 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 		}
 		add(netip.AddrPortFrom(ip.Unmap(), uint16(pn)).String(), KindManual)
 	}
+	g.NAT.Filtering = <-filt
+	g.NAT.PortMap = g.Has(KindMap)
+	g.NAT.CGNAT = BehindCGNAT(host, routerExt)
 	return g, nil
+}
+
+// filtering asks the reflector that saw h to send check packets to the
+// mapping from another port: whether they reach sock tells whether the
+// NAT filters by port. Unknown when the reflector does not take the
+// request (an older node).
+func filtering(ctx context.Context, call Caller, sock net.PacketConn, h hit, timeout time.Duration) string {
+	nonce := RandToken()
+	rep, err := call(ctx, h.rf.Path, Msg{Op: "probe_back", Addr: h.addr, Nonce: nonce}, timeout)
+	if err != nil || !rep.OK {
+		return FilterUnknown
+	}
+	if _, _, err := Await(ctx, []net.PacketConn{sock}, nonce, time.Second); err == nil {
+		return FilterOpen
+	}
+	return FilterPort
 }
 
 // GatherAll gathers every family concurrently; families whose socket fails
@@ -207,8 +246,7 @@ func (gt *Gatherer) GatherAll(ctx context.Context, families []string) []*Gathere
 const maxHost = 8
 
 // hostIPs: the socket's own address when it is bound to one, else the
-// usable addresses of the system's interfaces in family (no loopback,
-// link-local or point-to-point tunnels).
+// usable addresses of the system's interfaces in family (at most maxHost).
 func hostIPs(sock net.PacketConn, family string) []netip.Addr {
 	if la, ok := sock.LocalAddr().(*net.UDPAddr); ok {
 		if ip, ok := netip.AddrFromSlice(la.IP); ok && !ip.Unmap().IsUnspecified() {
@@ -219,34 +257,9 @@ func hostIPs(sock net.PacketConn, family string) []netip.Addr {
 			return nil
 		}
 	}
-	ifs, err := net.Interfaces()
-	if err != nil {
-		return nil
+	ips := systemIPs(family)
+	if len(ips) > maxHost {
+		ips = ips[:maxHost]
 	}
-	var out []netip.Addr
-	for _, ifi := range ifs {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || ifi.Flags&net.FlagPointToPoint != 0 {
-			continue
-		}
-		addrs, _ := ifi.Addrs()
-		for _, a := range addrs {
-			pfx, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(pfx.IP)
-			if !ok {
-				continue
-			}
-			ip = ip.Unmap()
-			if FamilyOf(ip) != family || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
-				continue
-			}
-			out = append(out, ip)
-			if len(out) == maxHost {
-				return out
-			}
-		}
-	}
-	return out
+	return ips
 }

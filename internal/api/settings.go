@@ -70,6 +70,8 @@ func (s *Server) nodeSettings(cfg app.Config) map[string]any {
 		"max_response_bytes": lim.MaxResponseBytes,
 		"max_fetch_fan_out":  lim.MaxFetchFanOut,
 		"accept_punch":       cfg.AcceptPunch,
+		"punch_portmap":      !cfg.PunchNoPortMap,
+		"punch_birthday":     !cfg.PunchNoBirthday,
 		"accept_shared_users": cfg.AcceptSharedUsers,
 		// automatic update (autoupdate.go)
 		"auto_update_enabled":    cfg.AutoUpdate.Enabled,
@@ -152,6 +154,8 @@ type settingsBody struct {
 	MaxFetchFanOut        *int    `json:"max_fetch_fan_out"`
 	RelayAdminPassthrough *bool   `json:"relay_admin_passthrough"`
 	AcceptPunch           *bool   `json:"accept_punch"`
+	PunchPortmap          *bool   `json:"punch_portmap"`
+	PunchBirthday         *bool   `json:"punch_birthday"`
 	AcceptSharedUsers     *bool   `json:"accept_shared_users"`
 	AutoUpdateEnabled     *bool   `json:"auto_update_enabled"`
 	AutoUpdateTime        *string `json:"auto_update_time"`
@@ -222,6 +226,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	if own&ownNode == 0 {
 		body.DNS, body.PathLossGraceS, body.AcceptPunch, body.RelayAdminPassthrough = nil, nil, nil, nil
 		body.AcceptSharedUsers = nil
+		body.PunchPortmap, body.PunchBirthday = nil, nil
 		body.AutoUpdateEnabled, body.AutoUpdateTime, body.AutoUpdateFromPeers = nil, nil, nil
 		body.MaxNestedDepth, body.MaxResponseNodes, body.MaxCacheEntries, body.MaxResponseBytes, body.MaxFetchFanOut = nil, nil, nil, nil, nil
 		body.DNSResolverEnabled, body.DNSResolverCacheTTL, body.DNSResolverNegativeTTL = nil, nil, nil
@@ -304,6 +309,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		if body.AcceptPunch != nil {
 			c.AcceptPunch = *body.AcceptPunch
+		}
+		if body.PunchPortmap != nil {
+			c.PunchNoPortMap = !*body.PunchPortmap
+		}
+		if body.PunchBirthday != nil {
+			c.PunchNoBirthday = !*body.PunchBirthday
 		}
 		if body.AcceptSharedUsers != nil {
 			c.AcceptSharedUsers = *body.AcceptSharedUsers

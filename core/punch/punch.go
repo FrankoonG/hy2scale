@@ -88,8 +88,10 @@ func inFamily(ip net.IP, family string) bool {
 // after recording the source address.
 const ProbeAuthPrefix = "h2s-probe:"
 
-// MaxReflectors: reflectors probed per socket.
-const MaxReflectors = 2
+// MaxReflectors: reflectors probed per socket (two tell whether the
+// mapping depends on the destination, three whether its ports are
+// allocated in sequence).
+const MaxReflectors = 3
 
 // Failure reasons: stable strings (UIs translate them).
 var (
@@ -124,6 +126,20 @@ type Msg struct {
 	Families []string `json:"families,omitempty"` // v2: families the initiator punches
 	Cands    []Cand   `json:"cands,omitempty"`    // v2: the initiator's candidates
 	Nonce    string   `json:"nonce,omitempty"`    // v2: marks the target's check packets
+	// v2: the initiator's NAT; Birthday: it takes part in the birthday
+	// method; Hard: it is behind a hard NAT and opens many sockets (the
+	// target sprays random ports of Hard.IP)
+	NAT      *NAT  `json:"nat,omitempty"`
+	Birthday bool  `json:"birthday,omitempty"`
+	Hard     *Hard `json:"hard,omitempty"`
+	// probe_back: send check packets with Nonce to Addr (an address this
+	// reflector saw a probe from) from another port
+	Addr string `json:"addr,omitempty"`
+}
+
+// Hard: a side behind a hard NAT taking part in the birthday method.
+type Hard struct {
+	IP string `json:"ip"` // its public address (the reflectors saw it)
 }
 
 // Reply answers a Msg (one JSON line).
@@ -147,6 +163,13 @@ type Reply struct {
 	// mapping (and no port mapping replaces them)
 	Symmetric   bool `json:"symmetric,omitempty"`
 	NoReflector bool `json:"no_reflector,omitempty"`
+	// v2: the target's NAT; Hard: the target is behind a hard NAT and
+	// listens on many sockets (the initiator sprays random ports of
+	// Hard.IP); Spray: the target sprays random ports of the initiator's
+	// Hard.IP
+	NAT   *NAT  `json:"nat,omitempty"`
+	Hard  *Hard `json:"hard,omitempty"`
+	Spray bool  `json:"spray,omitempty"`
 }
 
 // Version is the protocol version this package speaks.
@@ -158,6 +181,12 @@ const (
 	KindSrflx  = "srflx"
 	KindMap    = "map"
 	KindManual = "manual"
+	// KindPredict: an address a NAT allocating ports in sequence is
+	// expected to give the socket's next mapping
+	KindPredict = "predict"
+	// KindBirthday (a Result's, not a candidate's): found by the birthday
+	// method
+	KindBirthday = "birthday"
 )
 
 // Cand is one address a side may be reached at.
