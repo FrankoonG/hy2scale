@@ -728,7 +728,7 @@
   "rules.exitRequired": "Exit Via is required",
   "rules.add": "Add",
   "rules.priority": "Priority",
-  "exit.modeNone": "Direct",
+  "exit.modeNone": "Single",
   "exit.modeStability": "Quality",
   "exit.iface": "Exit interface",
   "exit.ifaceAuto": "Auto",

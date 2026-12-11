@@ -728,7 +728,7 @@
   "rules.exitRequired": "출구 경로는 필수입니다",
   "rules.add": "추가",
   "rules.priority": "우선순위",
-  "exit.modeNone": "직접 연결",
+  "exit.modeNone": "단일",
   "exit.modeStability": "품질 우선",
   "exit.iface": "출구 인터페이스",
   "exit.ifaceAuto": "자동",

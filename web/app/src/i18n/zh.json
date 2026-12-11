@@ -728,7 +728,7 @@
   "rules.exitRequired": "出口路径为必填项",
   "rules.add": "添加",
   "rules.priority": "优先级",
-  "exit.modeNone": "直连",
+  "exit.modeNone": "单路",
   "exit.modeStability": "质量优先",
   "exit.iface": "出口接口",
   "exit.ifaceAuto": "自动",
