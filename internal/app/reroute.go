@@ -112,7 +112,7 @@ func (a *App) currentSel(orig exitSel, src flowSrc, inbound string) (exitSel, bo
 			}
 		}
 		return exitSel{}, false
-	case policy.KindRelay, policy.KindLocal, policy.KindForward, policy.KindAccess, "":
+	case policy.KindRelay, policy.KindLocal, policy.KindForward, policy.KindAccess, policy.KindOverlay, "":
 		return orig, true // no selection of their own: the policy decides
 	}
 	if inbound != "" {

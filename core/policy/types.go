@@ -28,13 +28,14 @@ const (
 	KindL2TP      = "l2tp"
 	KindOpenVPN   = "openvpn"
 	KindWireGuard = "wireguard"
-	KindAccess    = "access" // node-access users
-	KindRelay     = "relay"  // other nodes leaving through this one
+	KindAccess    = "access"  // node-access users
+	KindRelay     = "relay"   // other nodes leaving through this one
+	KindOverlay   = "overlay" // members of a member network (core/mesh)
 )
 
 // Kinds lists every source kind.
 var Kinds = []string{KindLocal, KindForward, KindSOCKS5, KindHTTP, KindSS, KindTrojan, KindHy2, KindIKEv2,
-	KindL2TP, KindOpenVPN, KindWireGuard, KindAccess, KindRelay}
+	KindL2TP, KindOpenVPN, KindWireGuard, KindAccess, KindRelay, KindOverlay}
 
 // Condition fields (Condition.Field).
 const (

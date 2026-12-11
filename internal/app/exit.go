@@ -161,7 +161,7 @@ func (a *App) MsessLive(user, set, wgPeer string, direct bool) []exit.LiveGroup 
 	case direct:
 		match = func(o exit.Owner) bool {
 			switch o.Kind {
-			case policy.KindLocal, policy.KindForward, policy.KindRelay, policy.KindAccess, "":
+			case policy.KindLocal, policy.KindForward, policy.KindRelay, policy.KindAccess, policy.KindOverlay, "":
 				return true
 			}
 			return false

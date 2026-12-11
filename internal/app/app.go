@@ -314,6 +314,8 @@ type App struct {
 
 	acc   *accessState
 
+	mesh *meshNode // member networks (mesh_node.go)
+
 	// Track last successful exit path per primary exit_via (for UI display)
 	proxyHandles map[string]*proxyHandle
 	srvCancel    context.CancelFunc
@@ -587,6 +589,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	// System traffic capture (policy_capture.go)
 	a.startPolicyCapture()
+	a.startMesh(ctx)
 	defer a.policyCaptureRecover()
 
 	// Start clients (block disabled ones from inbound too)

@@ -608,7 +608,7 @@ func (a *App) PolicyTest(ctx context.Context, start string, src PolicyTestSource
 				}
 			}
 		} else if user != nil && c.SrcKind != policy.KindRelay && c.SrcKind != policy.KindLocal &&
-			c.SrcKind != policy.KindForward && c.SrcKind != policy.KindAccess {
+			c.SrcKind != policy.KindForward && c.SrcKind != policy.KindAccess && c.SrcKind != policy.KindOverlay {
 			sel = userSel(user)
 		}
 		s = sel.start()
