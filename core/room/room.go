@@ -13,8 +13,13 @@
 //	big endian), payload.
 //
 // A client sends KindData frames whose tag is the recipient (0 = every other
-// member). The node sends KindData with the sender's tag, KindJoin and
-// KindLeave with the member's tag and no payload.
+// member), and KindLeave (tag 0) before it closes. The node sends KindData
+// with the sender's tag, KindJoin and KindLeave with the member's tag and no
+// payload, and KindPing (tag 0) to a member that heard nothing for a while.
+//
+// Relay hops do not pass a one-sided close on, so a member reached through
+// a via chain leaves by KindLeave; the pings make a chain whose client died
+// fail at its first hop, which tears the chain down to the node.
 package room
 
 import (
@@ -87,6 +92,7 @@ const (
 	KindData  byte = 0
 	KindJoin  byte = 1
 	KindLeave byte = 2
+	KindPing  byte = 3 // node → client only; Conn.Recv never returns it
 )
 
 // MaxPayload is the largest frame payload.

@@ -18,6 +18,9 @@ type Limits struct {
 	// does not fit is dropped for that member: a slow member never holds
 	// up a room. The clients' own protocol recovers losses.
 	Queue int
+	// Keepalive: a member that was sent nothing for this long gets a
+	// KindPing (default 25 s).
+	Keepalive time.Duration
 }
 
 func (l Limits) withDefaults() Limits {
@@ -29,6 +32,9 @@ func (l Limits) withDefaults() Limits {
 	}
 	if l.Queue <= 0 {
 		l.Queue = 1 << 20
+	}
+	if l.Keepalive <= 0 {
+		l.Keepalive = 25 * time.Second
 	}
 	return l
 }
@@ -126,7 +132,7 @@ func (h *Hub) Serve(ctx context.Context, c net.Conn) {
 		return
 	}
 	c.SetDeadline(time.Time{})
-	go m.writeLoop()
+	go m.writeLoop(h.lim.Keepalive)
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	for {
@@ -135,10 +141,13 @@ func (h *Hub) Serve(ctx context.Context, c net.Conn) {
 			m.close()
 			return
 		}
-		if kind != KindData {
-			continue // nothing else is sent by a client
+		switch kind {
+		case KindData:
+			h.forward(id, m.tag, to, p)
+		case KindLeave:
+			m.close()
+			return
 		}
-		h.forward(id, m.tag, to, p)
 	}
 }
 
@@ -230,13 +239,23 @@ func (m *member) push(h *Hub, f outFrame) {
 	}
 }
 
-func (m *member) writeLoop() {
+func (m *member) writeLoop(keepalive time.Duration) {
+	t := time.NewTimer(keepalive)
+	defer t.Stop()
 	for {
 		select {
 		case <-m.done:
 			return
+		case <-t.C:
+			if writeFrame(m.c, KindPing, 0, nil) != nil {
+				m.close()
+				return
+			}
+			t.Reset(keepalive)
+			continue
 		case <-m.wake:
 		}
+		t.Reset(keepalive)
 		m.mu.Lock()
 		q := m.queue
 		m.queue, m.queued = nil, 0

@@ -70,18 +70,30 @@ func (c *Conn) Send(to Tag, p []byte) error {
 
 // Recv returns the next event (one reader at a time).
 func (c *Conn) Recv() (Event, error) {
-	kind, t, p, err := readFrame(c.c)
-	if err != nil {
-		if errors.Is(err, net.ErrClosed) {
-			err = ErrClosed
+	for {
+		kind, t, p, err := readFrame(c.c)
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				err = ErrClosed
+			}
+			return Event{}, err
 		}
-		return Event{}, err
+		if kind == KindPing {
+			continue
+		}
+		return Event{Kind: kind, From: t, Payload: p}, nil
 	}
-	return Event{Kind: kind, From: t, Payload: p}, nil
 }
 
 // SetReadDeadline bounds the next Recv.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.c.SetReadDeadline(t) }
 
-// Close leaves the room.
-func (c *Conn) Close() error { return c.c.Close() }
+// Close leaves the room: a leave frame first (a node behind relay hops
+// does not see the stream close), then the stream ends.
+func (c *Conn) Close() error {
+	c.wmu.Lock()
+	c.c.SetWriteDeadline(time.Now().Add(time.Second))
+	writeFrame(c.c, KindLeave, 0, nil)
+	c.wmu.Unlock()
+	return c.c.Close()
+}
