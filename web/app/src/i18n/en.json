@@ -329,6 +329,7 @@
   "nodes.listenUdp": "Listen (UDP)",
   "nodes.selfSignedAuto": "Self-signed (auto)",
   "nodes.nodeIdRequired": "Node ID is required",
+  "nodes.nodeIdInvalid": "A node name cannot start with @ or contain /, _ or #.",
   "nodes.settingsSaved": "Node settings saved.",
   "nodes.serverPasswordCollidesUser": "Hy2 server password collides with user '{{name}}' — pick a different one.",
   "users.passwordCollidesServer": "User password collides with the hy2 server password — pick a different one.",

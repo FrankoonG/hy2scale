@@ -329,6 +329,7 @@
   "nodes.listenUdp": "수신 (UDP)",
   "nodes.selfSignedAuto": "자체 서명 (자동)",
   "nodes.nodeIdRequired": "노드 ID는 필수입니다",
+  "nodes.nodeIdInvalid": "노드 이름은 @로 시작하거나 /, _, #를 포함할 수 없습니다.",
   "nodes.settingsSaved": "노드 설정 저장됨.",
   "nodes.serverPasswordCollidesUser": "Hy2 서버 비밀번호가 사용자 '{{name}}'과(와) 충돌합니다 — 다른 비밀번호를 사용하세요.",
   "users.passwordCollidesServer": "사용자 비밀번호가 hy2 서버 비밀번호와 충돌합니다 — 다른 비밀번호를 사용하세요.",

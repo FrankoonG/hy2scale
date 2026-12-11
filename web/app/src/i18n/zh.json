@@ -329,6 +329,7 @@
   "nodes.listenUdp": "监听 (UDP)",
   "nodes.selfSignedAuto": "自签名（自动）",
   "nodes.nodeIdRequired": "节点 ID 为必填项",
+  "nodes.nodeIdInvalid": "节点名不能以 @ 开头，也不能包含 /、_ 或 #。",
   "nodes.settingsSaved": "节点设置已保存。",
   "nodes.serverPasswordCollidesUser": "Hy2 服务密码与用户 '{{name}}' 冲突 — 请换一个。",
   "users.passwordCollidesServer": "用户密码与 hy2 服务密码冲突 — 请换一个。",

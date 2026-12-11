@@ -129,6 +129,12 @@ export default function EditSelfModal({ open, onClose, animateFrom }: Props) {
       toast.error(t('nodes.nodeIdRequired'));
       return;
     }
+    // paths carry node names: "/" "_" "#" separate them, a leading "@" is the clients'
+    const id = nodeId.trim();
+    if (id !== (node?.node_id || '') && (id.startsWith('@') || /[/_#]/.test(id))) {
+      toast.error(t('nodes.nodeIdInvalid'));
+      return;
+    }
     if (password) {
       const collide = (users || []).find((u) => u.password === password);
       if (collide) {

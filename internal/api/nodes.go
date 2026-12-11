@@ -166,6 +166,19 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	oldID := s.app.Store().Get().NodeID
+	// a new name must be one paths can carry (a name kept as it is stays)
+	newID := ""
+	if body.NodeID != nil && *body.NodeID != "" {
+		newID = *body.NodeID
+	} else if body.Name != nil && *body.Name != "" {
+		newID = *body.Name
+	}
+	if newID != "" && newID != oldID {
+		if err := proto.CheckNodeName(newID); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+	}
 
 	s.app.Store().Update(func(c *app.Config) {
 		// node_id is the single identity. Accept either body field for
