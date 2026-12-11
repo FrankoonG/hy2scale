@@ -1500,7 +1500,7 @@
   "nodes.remoteCredsFilled": "Filled from the node",
   "nodes.remoteCredsNone": "Not signed in to that node",
   "nodes.unlockedTitle": "Signed in (relay trust or a sign-in in the last 30 min)",
-  "nodes.restrictedTitle": "Invisible access, restricted use: traffic only",
+  "nodes.restrictedTitle": "Invisible access, restricted use: traffic and hole punching",
   "devices.hy2Node": "hy2 (node access)",
   "users.accessRestricted": "Restricted use",
   "users.accessFull": "Full use",

@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
+	"io"
 	"fmt"
 	"log"
 	"net"
@@ -64,8 +67,15 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	case full && addr == proto.StreamAPI:
 		// management of this node (the relay-trust setting applies)
 		return o.relayPipe(addr, peerAddr, AccessAuthID(user)), nil
-	case full && (addr == proto.StreamPunch || addr == proto.StreamSpeed):
+	case full && addr == proto.StreamSpeed:
 		return o.relayPipe(addr, peerAddr, ""), nil
+	case addr == proto.StreamPunch:
+		// any mode; restricted: the punch keeps to the user's own
+		// credentials (this node's target honours creds_only)
+		if full {
+			return o.relayPipe(addr, peerAddr, ""), nil
+		}
+		return credsOnly(o.relayPipe(addr, peerAddr, "")), nil
 	case addr == proto.StreamHello:
 		c1, c2 := net.Pipe()
 		go o.serveHello(authID, peerAddr, g, c1)
@@ -96,7 +106,10 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	}
 	if _, t, _ := proto.ParseVia(fwd); proto.IsRelayStream(t) && !proto.IsMsessAddr(t) &&
 		t != proto.StreamRoom && t != proto.StreamReflect {
-		return o.relayPipe(fwd, peerAddr, ""), nil // control stream (full mode): not metered
+		if t == proto.StreamPunch && g.Mode != proto.ModeFull {
+			return credsOnly(o.relayPipe(fwd, peerAddr, "")), nil
+		}
+		return o.relayPipe(fwd, peerAddr, ""), nil // control stream: not metered
 	}
 	return acc.Meter(authID, peerAddr, o.relayPipeAs(fwd, peerAddr, "", user)), nil
 }
@@ -242,6 +255,13 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 	case (base == proto.StreamRoom || base == proto.StreamReflect) && g.ClientChannel:
 		// the client channel, at a DERP node further away (which decides)
 		return proto.BuildViaAddr(chain, base), nil
+	case base == proto.StreamPunch && !full:
+		// restricted: only to a target that keeps the punch to the user's
+		// own credentials (no token, which would log in as a full node)
+		if p, _ := o.ex.NodeInfoAt(parts); p.Attrs == nil || p.Attrs[proto.AttrPunchCreds] == nil {
+			return "", fmt.Errorf("%s does not keep a punch to credentials: %w", strings.Join(parts, "/"), ErrAccessRefused)
+		}
+		return proto.BuildViaAddr(chain, base), nil
 	case full && (base == proto.StreamAPI || base == proto.StreamPunch || base == proto.StreamListPeer ||
 		base == proto.StreamSpeed):
 		return proto.BuildViaAddr(chain, base), nil
@@ -285,5 +305,33 @@ func refuseChannel(addr string) net.Conn {
 	} else {
 		go relay.RefuseReflect(c1, room.ReasonChannelOff)
 	}
+	return c2
+}
+
+// credsOnly hands a restricted user's punch stream on (up: the stream to
+// the target) with creds_only set in its request (core/punch.Msg; other
+// fields pass unchanged), then copies both ways.
+func credsOnly(up net.Conn) net.Conn {
+	c1, c2 := net.Pipe()
+	go func() {
+		defer c1.Close()
+		defer up.Close()
+		r := bufio.NewReader(io.LimitReader(c1, 64<<10))
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(line, &m) != nil {
+			return
+		}
+		m["creds_only"] = json.RawMessage("true")
+		out, _ := json.Marshal(m)
+		if _, err := up.Write(append(out, '\n')); err != nil {
+			return
+		}
+		go func() { io.Copy(up, c1); up.Close() }()
+		io.Copy(c1, up)
+	}()
 	return c2
 }

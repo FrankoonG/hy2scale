@@ -135,6 +135,11 @@ type Msg struct {
 	// probe_back: send check packets with Nonce to Addr (an address this
 	// reflector saw a probe from) from another port
 	Addr string `json:"addr,omitempty"`
+	// CredsOnly: punch: the target issues no one-time token; the
+	// initiator logs in with its own credentials only. Set by a gateway on
+	// a restricted access user's request (a token logs in as a full node),
+	// honoured by targets that publish proto.AttrPunchCreds.
+	CredsOnly bool `json:"creds_only,omitempty"`
 }
 
 // Hard: a side behind a hard NAT taking part in the birthday method.

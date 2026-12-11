@@ -22,7 +22,8 @@ type Target struct {
 	ReflectorsFor func(req Msg) []Reflector
 	// Serve starts the hy2 listener for the initiator on socks (each one
 	// family), accepting token once (or the initiator's own credentials
-	// when Creds). The returned channel closes when the listener is done
+	// when Creds). token "" (a CredsOnly request): no token at all, only
+	// the initiator's own credentials. The returned channel closes when the listener is done
 	// (used or abandoned); Serve owns the sockets from then on.
 	Serve func(socks []net.PacketConn, token string, req Msg, window time.Duration) (done <-chan struct{}, err error)
 	// Creds: Serve also takes the initiator's own credentials.
@@ -57,6 +58,9 @@ func (t *Target) Answer(req Msg) Reply {
 		if why := t.Accept(req); why != "" {
 			return Reply{Reason: ErrRefused.Error(), Why: why}
 		}
+	}
+	if req.CredsOnly && !t.Creds {
+		return Reply{Reason: ErrNoCreds.Error()}
 	}
 	window := time.Duration(req.WindowMS) * time.Millisecond
 	if window <= 0 || window > 30*time.Second {
@@ -176,7 +180,10 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 	if reply.Spray || reply.Hard != nil {
 		window = max(window, dur+2*time.Second)
 	}
-	token := RandToken()
+	token := ""
+	if !req.CredsOnly {
+		token = RandToken()
+	}
 	reply.Token = token
 	done, err := t.Serve(socks, token, req, window)
 	if err != nil {
@@ -276,7 +283,10 @@ func (t *Target) answerLegacy(ctx context.Context, gt *Gatherer, req Msg, window
 		g.Close()
 		return Reply{Reason: ErrNoReflector.Error()}
 	}
-	token := RandToken()
+	token := ""
+	if !req.CredsOnly {
+		token = RandToken()
+	}
 	done, err := t.Serve([]net.PacketConn{g.Sock}, token, req, window)
 	if err != nil {
 		g.Close()

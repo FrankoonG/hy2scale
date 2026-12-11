@@ -49,3 +49,8 @@ func DERPOf(a Attrs) (DERPInfo, bool) {
 	}
 	return d, true
 }
+
+// AttrPunchCreds: the node's punch target honours a request's creds_only
+// (core/punch Msg.CredsOnly): it then offers no one-time token. A gateway
+// forwards a restricted access user's punch request only to such a node.
+const AttrPunchCreds = "punch_creds"

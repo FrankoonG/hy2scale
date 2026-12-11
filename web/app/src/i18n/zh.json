@@ -1500,7 +1500,7 @@
   "nodes.remoteCredsFilled": "已从对方节点填入",
   "nodes.remoteCredsNone": "未登录对方节点",
   "nodes.unlockedTitle": "已可访问（relay 信任或 30 分钟内登录过）",
-  "nodes.restrictedTitle": "隐形接入（限制使用）：仅可走流量",
+  "nodes.restrictedTitle": "隐形接入（限制使用）：可走流量和打洞",
   "devices.hy2Node": "hy2（节点接入）",
   "users.accessRestricted": "限制使用",
   "users.accessFull": "完整使用",

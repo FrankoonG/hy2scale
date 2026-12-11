@@ -232,12 +232,10 @@ func (m *punchManager) peerProbeAddrs(name string) []string {
 	return out
 }
 
-// call sends one request along path over the mesh. A node reached by node
-// access by user (restricted) offers no punch stream.
+// call sends one request along path over the mesh. Through a gateway
+// reached by restricted node access the gateway keeps the punch to this
+// entry's own credentials (punch.Msg.CredsOnly).
 func (m *punchManager) call(ctx context.Context, path []string, req punch.Msg, timeout time.Duration) (punch.Reply, error) {
-	if len(path) > 0 && m.a.node.IsRestricted(path[0]) {
-		return punch.Reply{}, errors.New("punch: not available through node access by user")
-	}
 	return punch.DialCaller(func(ctx context.Context, path []string) (net.Conn, error) {
 		if len(path) == 1 {
 			return m.a.node.DialTCP(ctx, path[0], relay.StreamPunch)
@@ -328,7 +326,7 @@ func (p *punchListener) Authenticate(addr net.Addr, auth string, tx uint64) (boo
 	if p.m.refl.Observe(auth, addr) {
 		return false, ""
 	}
-	if auth == p.token && p.used.CompareAndSwap(false, true) {
+	if p.token != "" && auth == p.token && p.used.CompareAndSwap(false, true) {
 		log.Printf("[punch] %q connected directly from %s", p.from, addr)
 		p.m.mu.Lock()
 		p.m.inbound[p.from]++

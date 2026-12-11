@@ -6,6 +6,12 @@ import (
 	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
+// ApplyPunchAttr publishes that this node's punch target honours
+// creds_only (proto.AttrPunchCreds).
+func (a *App) ApplyPunchAttr() {
+	a.node.SetAttr(proto.AttrPunchCreds, []byte("true"))
+}
+
 // ApplyDERP publishes the DERP setting (core/node SetDERP). Reflection
 // needs the hy2 server, whose port the attribute names.
 func (a *App) ApplyDERP() {

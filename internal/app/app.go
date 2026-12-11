@@ -487,6 +487,7 @@ func (a *App) Run(ctx context.Context) error {
 	go a.ifaces.pub.Run(ctx, a.node)
 	a.ApplyIIDAttr()
 	a.ApplyDERP()
+	a.ApplyPunchAttr()
 	go a.node.RunAttrs(ctx)
 	go a.runExitIfacesAttr(ctx)
 	go a.DevLimits.run(ctx)
