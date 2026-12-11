@@ -554,6 +554,12 @@ type Node struct {
 
 	nestedMu sync.RWMutex
 	nested   map[string]bool
+	// nestedFn: the nested predicate of an installed Tree; when set it is
+	// the only source (SetNestedDiscovery stays for nodes without a Tree).
+	nestedFn atomic.Pointer[func(string) bool]
+	// treeOwned: a Tree writes the direct peers' peersOf entries; the
+	// latency prober then only drops them when nested is turned off.
+	treeOwned atomic.Bool
 
 	blockedMu sync.RWMutex
 	blocked   map[string]bool
@@ -958,7 +964,10 @@ func (n *Node) StartLatencyProber(ctx context.Context) {
 					}
 					// Cache nested sub-peers for both outbound AND inbound peers
 					if n.IsNestedEnabled(name) {
-						if subPeers, err := n.PeersOf(name); err == nil {
+						if n.treeOwned.Load() {
+							// the Tree writes it: filtered, one-hop
+							// latencies, offline children at -1
+						} else if subPeers, err := n.PeersOf(name); err == nil {
 							n.peerRateMu.Lock()
 							n.peersOfCache[name] = subPeers
 							delete(n.peersOfCacheSeen, name) // prober-owned: never expires
@@ -2359,7 +2368,8 @@ func (n *Node) PeersOfVia(ctx context.Context, path []string) ([]PeerInfo, error
 	return peers, nil
 }
 
-// SetNestedDiscovery enables/disables nested peer discovery for a peer.
+// SetNestedDiscovery enables/disables nested peer discovery for a peer on
+// a node without a Tree; with a Tree its configuration decides (NewTree).
 func (n *Node) SetNestedDiscovery(peerName string, enabled bool) {
 	n.nestedMu.Lock()
 	n.nested[peerName] = enabled
@@ -2368,6 +2378,9 @@ func (n *Node) SetNestedDiscovery(peerName string, enabled bool) {
 
 // IsNestedEnabled returns whether nested discovery is enabled for a peer.
 func (n *Node) IsNestedEnabled(peerName string) bool {
+	if f := n.nestedFn.Load(); f != nil {
+		return (*f)(peerName)
+	}
 	n.nestedMu.RLock()
 	defer n.nestedMu.RUnlock()
 	return n.nested[peerName]

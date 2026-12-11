@@ -440,10 +440,8 @@ func (s *Server) getTopology(w http.ResponseWriter, r *http.Request) {
 		if c.Nested {
 			ancestors := selfAncestors(cfg, c.Name)
 			children := filterAncestorPaths(s.app.Tree().Cached(c.Name), ancestors)
-			// parentCumLat=latencyCache[c.Name] is self→c. The cache
-			// holds the cumulative self→c→child for direct children, so
-			// the depth=0 branch in filterChildrenByNestedConfig leaves
-			// them alone; deeper levels (raw one-hop) get +parentCumLat.
+			// parentCumLat=latencyCache[c.Name] is self→c; the cache
+			// holds one-hop latencies, each level adds its parent's.
 			selfChildren[i].Children = s.filterChildrenByNestedConfig(children, c.Name, cfg, ancestors, pathRates, latencyCache[c.Name], 0)
 		}
 	}
@@ -641,9 +639,8 @@ func (s *Server) filterChildrenByNestedConfig(children []topoSubPeer, parentName
 			c.TxRate = pr.TxRate
 			c.RxRate = pr.RxRate
 		}
-		// Latencies cumulative from self: the tree caches direct children
-		// cumulative already, deeper levels one-hop.
-		if depth >= 1 && c.LatencyMs > 0 && parentCumLat > 0 {
+		// Latencies cumulative from self: the tree caches one-hop values.
+		if c.LatencyMs > 0 && parentCumLat > 0 {
 			c.LatencyMs += parentCumLat
 		}
 		childCumLat := c.LatencyMs

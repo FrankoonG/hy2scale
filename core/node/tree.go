@@ -43,6 +43,10 @@ type TreePeer struct {
 	Punched []string `json:"punched,omitempty"`
 	TxRate  uint64   `json:"tx_rate"`
 	RxRate  uint64   `json:"rx_rate"`
+	// OneHop (below the first level of a reply): LatencyMs is the parent's
+	// own distance to the node. Older senders leave it out and send the
+	// parent's distance plus that (1.4.7+).
+	OneHop bool `json:"one_hop,omitempty"`
 	// MaxRate is the configured peak of the link (bytes/sec), the larger of
 	// the dialer's max tx/rx; 0 = unknown.
 	MaxRate uint64 `json:"max_rate,omitempty"`
@@ -158,10 +162,18 @@ type Tree struct {
 }
 
 // NewTree serves list_peers for n from now on; Run keeps the cache fresh.
+// The configuration's nested settings become the node's (IsNestedEnabled),
+// and the tree writes the node's peersOf entries.
 func NewTree(n *Node, config func() TreeConfig) *Tree {
 	t := &Tree{n: n, config: config, cache: map[string][]TreePeer{}, kick: make(chan struct{}, 1)}
 	t.SetLimits(TreeLimits{})
 	n.SetListPeersFunc(t.listPeers)
+	nested := func(name string) bool {
+		c := config()
+		return c.nested(name)
+	}
+	n.nestedFn.Store(&nested)
+	n.treeOwned.Store(true)
 	return t
 }
 
@@ -255,6 +267,7 @@ func (t *Tree) assemble(cfg *TreeConfig, prefix string, depth int, count *int) [
 		}
 		*count++
 		c.Children = nil
+		c.OneHop = true
 		if cfg.nested(qkey) {
 			c.Children = t.assemble(cfg, qkey, depth+1, count)
 		}
@@ -337,10 +350,12 @@ func (t *Tree) refresh() {
 		}(name)
 	}
 	cache := make(map[string][]TreePeer)
+	var answered []string
 	for range names {
 		select {
 		case r := <-ch:
 			if r.children != nil {
+				answered = append(answered, r.name)
 				t.cacheTree(r.name, r.children, map[string]bool{cfg.SelfID: true, r.name: true}, 0, cache)
 			}
 		case <-time.After(6 * time.Second):
@@ -350,6 +365,13 @@ func (t *Tree) refresh() {
 	t.cache = cache
 	t.mu.Unlock()
 	t.feedPeersOf(&cfg, cache)
+	// A direct peer that answered with no children: its entry is emptied
+	// rather than left as it was.
+	for _, name := range answered {
+		if _, ok := cache[name]; !ok {
+			t.n.SetPeersOfCache(name, []PeerInfo{})
+		}
+	}
 }
 
 // feedPeersOf hands the authorised paths to the node's peersOf cache (path
@@ -392,7 +414,7 @@ func (t *Tree) feedPeersOf(cfg *TreeConfig, cache map[string][]TreePeer) {
 		}
 		if len(infos) > 0 {
 			t.n.SetPeersOfCache(path, infos)
-			// Direct peers' bare entries belong to the latency prober.
+			// A direct peer's bare entry is its own (path == bare).
 			if strings.Contains(path, "/") && !t.n.HasPeer(bare) {
 				t.n.SetPeersOfCache(bare, infos)
 			}
@@ -416,9 +438,24 @@ func (t *Tree) feedPeersOf(cfg *TreeConfig, cache map[string][]TreePeer) {
 	t.n.ExpirePeersOfCache(time.Hour)
 }
 
-// fetch asks direct peer name for its list_peers reply. Latencies become
-// cumulative from self; the first grandchild level drops self and name
-// (rule 1), deeper levels are left to cacheTree.
+// oneHop turns the latencies below a reply's first level into one-hop
+// values: an older sender gives each the parent's own distance plus it.
+// parentHop is the parent's one-hop latency.
+func oneHop(children []TreePeer, parentHop int) {
+	for i := range children {
+		c := &children[i]
+		if !c.OneHop && c.LatencyMs > 0 && parentHop > 0 {
+			c.LatencyMs = max(c.LatencyMs-parentHop, 1)
+		}
+		c.OneHop = false
+		oneHop(c.Children, c.LatencyMs)
+	}
+}
+
+// fetch asks direct peer name for its list_peers reply. Latencies are
+// one-hop at every level (the reader adds its distance to name); the first
+// grandchild level drops self and name (rule 1), deeper levels are left to
+// cacheTree.
 func (t *Tree) fetch(name, selfID string) []TreePeer {
 	data, err := t.n.PeersOfRaw(name)
 	if err != nil {
@@ -437,7 +474,6 @@ func (t *Tree) fetch(name, selfID string) []TreePeer {
 	if err := json.Unmarshal(data, &remote); err != nil {
 		return nil
 	}
-	parentLat := t.n.GetLatency(name)
 	// Everything a gateway reached by node access shows is restricted too.
 	viaAccess := t.n.IsRestricted(name)
 	children := make([]TreePeer, 0, len(remote))
@@ -445,9 +481,8 @@ func (t *Tree) fetch(name, selfID string) []TreePeer {
 		c := rp.TreePeer
 		c.Via = name
 		c.Nested, c.Disabled, c.Punched, c.TxRate, c.RxRate, c.EgressProbed = false, false, nil, 0, 0, false
-		if c.LatencyMs > 0 && parentLat > 0 {
-			c.LatencyMs += parentLat
-		}
+		c.OneHop = false
+		oneHop(c.Children, c.LatencyMs)
 		c.Connected = rp.Connected == nil || *rp.Connected
 		if len(c.Children) > 0 {
 			kept := make([]TreePeer, 0, len(c.Children))
