@@ -70,6 +70,7 @@ func (s *Server) nodeSettings(cfg app.Config) map[string]any {
 		"max_response_bytes": lim.MaxResponseBytes,
 		"max_fetch_fan_out":  lim.MaxFetchFanOut,
 		"accept_punch":       cfg.AcceptPunch,
+		"derp":               cfg.DERP,
 		"punch_portmap":      !cfg.PunchNoPortMap,
 		"punch_birthday":     !cfg.PunchNoBirthday,
 		"accept_shared_users": cfg.AcceptSharedUsers,
@@ -154,6 +155,7 @@ type settingsBody struct {
 	MaxFetchFanOut        *int    `json:"max_fetch_fan_out"`
 	RelayAdminPassthrough *bool   `json:"relay_admin_passthrough"`
 	AcceptPunch           *bool   `json:"accept_punch"`
+	DERP                  *bool   `json:"derp"`
 	PunchPortmap          *bool   `json:"punch_portmap"`
 	PunchBirthday         *bool   `json:"punch_birthday"`
 	AcceptSharedUsers     *bool   `json:"accept_shared_users"`
@@ -310,6 +312,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		if body.AcceptPunch != nil {
 			c.AcceptPunch = *body.AcceptPunch
 		}
+		if body.DERP != nil {
+			c.DERP = *body.DERP
+		}
 		if body.PunchPortmap != nil {
 			c.PunchNoPortMap = !*body.PunchPortmap
 		}
@@ -380,6 +385,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	}
 	if body.AcceptSharedUsers != nil {
 		s.app.ApplySharedAttr()
+	}
+	if body.DERP != nil {
+		s.app.ApplyDERP()
 	}
 	if body.MDNSEnabled != nil || body.MDNSName != nil {
 		go s.app.ApplyMDNS()

@@ -68,6 +68,10 @@ type UserConfig struct {
 	// (loopback, private, link-local, the exit's own networks) — here, and
 	// at 1.4.0+ exits further away.
 	DenyInternal bool `yaml:"deny_internal,omitempty" json:"deny_internal"`
+	// ClientChannel: with node access, this user's clients may meet in
+	// rooms here and at DERP nodes they reach through this node
+	// (core/proto/room.go); the traffic counts as this user's.
+	ClientChannel bool `yaml:"client_channel,omitempty" json:"client_channel"`
 
 	// TrafficReset: periodic reset of TrafficUsed at 00:00 local time, its
 	// unit — "" (never), "daily", "weekly" or "monthly" (traffic_reset.go).

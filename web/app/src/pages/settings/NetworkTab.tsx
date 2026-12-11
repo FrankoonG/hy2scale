@@ -26,6 +26,9 @@ export default function NetworkTab({ sys, settings }: { sys: SystemForm; setting
         <FormGroup label={t('settings.punchBirthday')} hint={t('settings.punchBirthdayDesc')}>
           <Toggle checked={v.punch_birthday} onChange={(e) => set('punch_birthday', e.target.checked)} data-testid="punch-birthday-node" />
         </FormGroup>
+        <FormGroup label={t('settings.derp')} hint={t('settings.derpDesc')}>
+          <Toggle checked={v.derp} onChange={(e) => set('derp', e.target.checked)} data-testid="derp" />
+        </FormGroup>
         <FormGroup label={t('settings.acceptSharedUsers')} hint={t('settings.acceptSharedUsersDesc')}>
           <Toggle checked={v.accept_shared_users} onChange={(e) => set('accept_shared_users', e.target.checked)} data-testid="accept-shared-users" />
         </FormGroup>

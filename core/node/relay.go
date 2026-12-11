@@ -613,6 +613,7 @@ type Node struct {
 	// If nil, falls back to flat n.Peers() JSON.
 	listPeersFunc func() []byte
 	attrs         attrStore // node attributes (attrs.go)
+	rooms         roomState // rooms and DERP (room.go)
 	msessHandler  func(stream net.Conn)
 	// instance id for node access by user (access.go)
 	instOnce sync.Once
@@ -1588,6 +1589,13 @@ func (n *Node) HandleStream(ctx context.Context, reqAddr string, stream net.Conn
 		} else {
 			stream.Close()
 		}
+
+	case proto.StreamRoom:
+		// reached through the mesh (a peer's stream): DERP decides
+		n.ServeRoomMesh(ctx, stream)
+
+	case proto.StreamReflect:
+		n.ServeReflect(stream)
 
 	default:
 		// IP tunnel streams (TUN rules, before 1.4.0): no longer served; we

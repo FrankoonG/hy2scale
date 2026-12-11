@@ -74,6 +74,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   // the access kind's level; internal destinations (new users: denied)
   const [accessMode, setAccessMode] = useState<'restricted' | 'full'>('restricted');
   const [allowInternal, setAllowInternal] = useState(false);
+  const [clientChannel, setClientChannel] = useState(false);
 
   // Seed on open / on switching to another user only — the users list
   // refetches every 5 s and a user with traffic is a new object each flush.
@@ -108,6 +109,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
     setSub({ enabled: !!editing.sub?.token, name: editing.sub?.name || '', lan: !editing.sub?.no_lan });
     setAccessMode(editing.node_access_mode === 'full' ? 'full' : 'restricted');
     setAllowInternal(!editing.deny_internal);
+    setClientChannel(!!editing.client_channel);
   });
 
   // the policy kind starts with one row: the current password
@@ -171,6 +173,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
       enabled: editing ? undefined : true,
       node_access_mode: kind === 'access' ? accessMode : undefined,
       deny_internal: !allowInternal,
+      client_channel: kind === 'access' ? clientChannel : false,
       // node access users have no subscription
       sub: kind === 'access' ? undefined : { enabled: sub.enabled, name: sub.name.trim(), no_lan: !sub.lan },
     };
@@ -331,6 +334,11 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
           <FormGroup label={t('users.allowInternal')} hint={t('users.allowInternalHint')}>
             <Toggle checked={allowInternal} onChange={(e) => setAllowInternal(e.target.checked)} data-testid="user-allow-internal" />
           </FormGroup>
+          {kind === 'access' && (
+            <FormGroup label={t('users.clientChannel')} hint={t('users.clientChannelHint')}>
+              <Toggle checked={clientChannel} onChange={(e) => setClientChannel(e.target.checked)} data-testid="user-client-channel" />
+            </FormGroup>
+          )}
         </FormGrid>
 
         {kind !== 'access' && (

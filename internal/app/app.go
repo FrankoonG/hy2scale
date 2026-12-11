@@ -225,6 +225,10 @@ type Config struct {
 	// PunchNoBirthday: this node never takes part in the birthday method
 	// (many sockets or random ports when a NAT is hard).
 	PunchNoBirthday bool `yaml:"punch_no_birthday,omitempty" json:"punch_no_birthday,omitempty"`
+	// DERP: this node serves rooms of access clients that reach it through
+	// the mesh, and reflects their probes (core/proto/room.go). Off by
+	// default.
+	DERP bool `yaml:"derp,omitempty" json:"derp,omitempty"`
 
 	// DNSResolver routes hy2scale's own internal name lookups (rules-engine
 	// `applyDomainRule`, future call sites) through a clean upstream DNS
@@ -482,6 +486,7 @@ func (a *App) Run(ctx context.Context) error {
 	go a.initEgress(ctx)
 	go a.ifaces.pub.Run(ctx, a.node)
 	a.ApplyIIDAttr()
+	a.ApplyDERP()
 	go a.node.RunAttrs(ctx)
 	go a.runExitIfacesAttr(ctx)
 	go a.DevLimits.run(ctx)

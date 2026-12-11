@@ -134,7 +134,7 @@ func (g accessGrants) Grant(authID string) (server.Grant, bool, error) {
 		return server.Grant{}, false, err
 	}
 	user := strings.TrimPrefix(authID, "user:")
-	return server.Grant{Mode: a.accessMode(user), Restrict: a.userRestrict(user)}, true, nil
+	return server.Grant{Mode: a.accessMode(user), Restrict: a.userRestrict(user), ClientChannel: a.userClientChannel(user)}, true, nil
 }
 
 func (g accessGrants) Seen(authID, peerAddr string, h *proto.Hello) {

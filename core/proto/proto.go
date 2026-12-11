@@ -66,7 +66,7 @@ func IsRelayStream(addr string) bool {
 	switch addr {
 	case StreamRegister, StreamCtrlS2C, StreamCtrlSlot, StreamListPeer, StreamPing, StreamLatency,
 		StreamAPI, StreamPunch, StreamEgress, StreamWhoami, StreamHello, StreamTree, StreamAttrs,
-		StreamSpeed:
+		StreamSpeed, StreamRoom, StreamReflect:
 		return true
 	}
 	return strings.HasPrefix(addr, ViaPrefix) ||

@@ -12,6 +12,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/exit"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/room"
 	hyserver "github.com/apernet/hysteria/core/v2/server"
 )
 
@@ -25,6 +26,10 @@ import (
 type Grant struct {
 	Mode     string         // proto.ModeRestricted / proto.ModeFull
 	Restrict proto.Restrict // applied to its flows
+	// ClientChannel: the user may open rooms (proto.StreamRoom) here and
+	// through chains to DERP nodes, and reach their reflectors
+	// (proto.StreamReflect); the traffic counts as the user's.
+	ClientChannel bool
 }
 
 // Access decides node access of user credentials (the users add-on).
@@ -65,6 +70,8 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 		c1, c2 := net.Pipe()
 		go o.serveHello(authID, peerAddr, g, c1)
 		return c2, nil
+	case addr == proto.StreamRoom || addr == proto.StreamReflect:
+		return o.accessRoom(authID, peerAddr, addr, g), nil
 	case addr == proto.StreamListPeer || addr == proto.StreamPing ||
 		addr == proto.StreamEgress || addr == proto.StreamWhoami || addr == proto.StreamAttrs:
 		return o.relayPipe(addr, peerAddr, ""), nil
@@ -79,12 +86,16 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	if !ok {
 		return nil, fmt.Errorf("%s: %w", addr, ErrAccessRefused)
 	}
+	if (target == proto.StreamRoom || target == proto.StreamReflect) && !g.ClientChannel {
+		return refuseChannel(target), nil
+	}
 	fwd, err := o.accessVia(peerAddr, chain, target, g)
 	if err != nil {
 		log.Printf("[access] %s: refused %q: %v", user, addr, err)
 		return nil, err
 	}
-	if _, t, _ := proto.ParseVia(fwd); proto.IsRelayStream(t) && !proto.IsMsessAddr(t) {
+	if _, t, _ := proto.ParseVia(fwd); proto.IsRelayStream(t) && !proto.IsMsessAddr(t) &&
+		t != proto.StreamRoom && t != proto.StreamReflect {
 		return o.relayPipe(fwd, peerAddr, ""), nil // control stream (full mode): not metered
 	}
 	return acc.Meter(authID, peerAddr, o.relayPipeAs(fwd, peerAddr, "", user)), nil
@@ -93,6 +104,9 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 // accessUDP serves a via-encoded UDP request of a user with node access.
 func (o *outbound) accessUDP(authID, peerAddr, chain, target string, g Grant) (hyserver.UDPConn, error) {
 	o.cfg.Access.Seen(authID, peerAddr, nil)
+	if target == proto.StreamRoom || target == proto.StreamReflect {
+		return nil, fmt.Errorf("%s over UDP: %w", target, ErrAccessRefused)
+	}
 	fwd, err := o.accessVia(peerAddr, chain, target, g)
 	if err != nil {
 		log.Printf("[access] %s: refused UDP via %s: %v", strings.TrimPrefix(authID, UserPrefix), chain, err)
@@ -225,6 +239,9 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 	}
 	switch {
 	case proto.IsMsessAddr(base), exit.IsBondStream(base):
+	case (base == proto.StreamRoom || base == proto.StreamReflect) && g.ClientChannel:
+		// the client channel, at a DERP node further away (which decides)
+		return proto.BuildViaAddr(chain, base), nil
 	case full && (base == proto.StreamAPI || base == proto.StreamPunch || base == proto.StreamListPeer ||
 		base == proto.StreamSpeed):
 		return proto.BuildViaAddr(chain, base), nil
@@ -240,4 +257,33 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 		tagged = proto.WithRestrict(tagged, r)
 	}
 	return proto.BuildViaAddr(chain, tagged), nil
+}
+
+// accessRoom serves a room or reflect stream opened directly at this node
+// by an access client: rooms need the client channel, the reflector also
+// DERP with reflection on (core/node room.go). Metered as the user's.
+func (o *outbound) accessRoom(authID, peerAddr, addr string, g Grant) net.Conn {
+	if !g.ClientChannel {
+		return refuseChannel(addr)
+	}
+	c1, c2 := net.Pipe()
+	pc := &PeerAddrConn{Conn: c1, Peer: peerAddr, Inbound: audit.InAccess, User: strings.TrimPrefix(authID, UserPrefix)}
+	if addr == proto.StreamRoom {
+		go o.n.ServeRoom(o.ctx, pc)
+	} else {
+		go o.n.ServeReflect(pc)
+	}
+	return o.cfg.Access.Meter(authID, peerAddr, c2)
+}
+
+// refuseChannel answers a room or reflect stream of a user without the
+// client channel.
+func refuseChannel(addr string) net.Conn {
+	c1, c2 := net.Pipe()
+	if addr == proto.StreamRoom {
+		go room.Refuse(c1, room.ReasonChannelOff)
+	} else {
+		go relay.RefuseReflect(c1, room.ReasonChannelOff)
+	}
+	return c2
 }

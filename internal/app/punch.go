@@ -176,6 +176,7 @@ type punchManager struct {
 func newPunchManager(a *App) *punchManager {
 	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
 	a.node.SetPunchHandler(m.serve)
+	a.node.SetReflectHandler(m.serveReflect)
 	return m
 }
 
@@ -763,4 +764,21 @@ func contains(ss []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// serveReflect answers StreamReflect at a DERP node: the reflector role
+// only (probe_token, probe_result, probe_back), for access clients and
+// streams through the mesh alike (core/node room.go admits them).
+func (m *punchManager) serveReflect(stream net.Conn) {
+	defer stream.Close()
+	stream.SetDeadline(time.Now().Add(15 * time.Second))
+	req, err := punch.ReadMsg(stream)
+	if err != nil {
+		return
+	}
+	r, ok := m.refl.Serve(req)
+	if !ok {
+		r = punch.Reply{Reason: "bad_request"}
+	}
+	punch.WriteReply(stream, r)
 }

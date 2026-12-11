@@ -436,6 +436,7 @@ func (s *Server) normalizeKind(w http.ResponseWriter, u *app.UserConfig, old *ap
 	u.NodeAccess = u.ExitKind == app.KindAccess
 	if !u.NodeAccess {
 		u.NodeAccessMode = ""
+		u.ClientChannel = false
 	}
 	if cur := s.app.Store().Get(); cur.Server != nil && cur.Server.Password != "" {
 		for _, c := range u.Creds() {

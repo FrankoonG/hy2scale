@@ -115,7 +115,7 @@ type SharedTomb struct {
 // sharedFields: the user fields kept in step (JSON names); the exit and the
 // counters stay per node.
 var sharedFields = []string{"username", "password", "proxy_disabled", "enabled",
-	"traffic_limit", "rate_up", "rate_down", "expiry_date", "node_access", "node_access_mode",
+	"traffic_limit", "rate_up", "rate_down", "expiry_date", "node_access", "node_access_mode", "client_channel",
 	"deny_internal", "traffic_reset", "traffic_reset_day", "traffic_reset_every", "traffic_reset_anchor",
 	"exit_kind", "rows", "sub", "max_devices", "device_mode"}
 

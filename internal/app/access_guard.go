@@ -10,6 +10,14 @@ import (
 // which a 1.4.0+ exit applies to its own dial.
 
 // userRestrict: the restrictions of a user's flows.
+// userClientChannel: the user's clients may use rooms (Grant.ClientChannel).
+func (a *App) userClientChannel(username string) bool {
+	a.usersMu.RLock()
+	u, ok := a.userIndex[username]
+	a.usersMu.RUnlock()
+	return ok && u.ClientChannel
+}
+
 func (a *App) userRestrict(username string) proto.Restrict {
 	a.usersMu.RLock()
 	u, ok := a.userIndex[username]

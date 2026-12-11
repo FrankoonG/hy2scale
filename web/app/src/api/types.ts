@@ -220,6 +220,8 @@ export interface UserConfig {
   node_access_mode?: 'restricted' | 'full';
   /** flows may not reach internal destinations */
   deny_internal?: boolean;
+  /** access kind: its clients may use rooms here and at DERP nodes */
+  client_channel?: boolean;
   /** Present for a user held by several nodes; traffic_used is then the total. */
   shared?: SharedInfo;
   /** The subscription: read as stored, sent as {enabled, name, no_lan}. */
@@ -469,6 +471,8 @@ export interface UISettings {
   // local password / token check. Trust boundary becomes the relay handshake.
   relay_admin_passthrough: boolean;
   accept_punch?: boolean;
+  /** rooms and reflection for access clients reaching this node through the mesh */
+  derp?: boolean;
   punch_portmap?: boolean;
   punch_birthday?: boolean;
   accept_shared_users?: boolean;

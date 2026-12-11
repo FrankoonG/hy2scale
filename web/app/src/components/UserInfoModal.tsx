@@ -205,6 +205,7 @@ function DetailsTab({ user, sessions, conflicts, onKick }: {
     )]);
   } else {
     fields.push([t('users.accessLevel'), user.node_access_mode === 'full' ? t('users.accessFull') : t('users.accessRestricted')]);
+    if (user.client_channel) fields.push([t('users.clientChannel'), <span data-testid="user-client-channel-info">✓</span>]);
   }
   if (hasReset) {
     const next = user.traffic_reset_next ? new Date(user.traffic_reset_next) : null;
