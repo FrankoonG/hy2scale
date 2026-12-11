@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   AppLayout, Sidebar, Topbar, useMediaQuery, useStoredState, boolCodec, type IconComponent,
   IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconServer, IconPlug,
-  IconShieldCheck, IconScrollText, IconSettings, IconList, IconNetwork, IconWrench, IconClipboardList, useConfirm,
+  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconList, IconNetwork, IconWrench, IconClipboardList, useConfirm,
 } from '@hy2scale/ui';
 import { useAuthStore } from '@/store/auth';
 import { useNodeStore } from '@/store/node';
@@ -20,6 +20,7 @@ import { useStoredFeatures } from '@/components/FeatureGate';
 const icons: Record<string, IconComponent> = {
   overview: IconLayoutDashboard,   // dashboard
   nodes: IconWaypoints,            // mesh peers
+  members: IconShare2,         // member networks
   interfaces: IconEthernetPort,    // network interfaces
   rules: IconSplit,                // traffic split by IP / domain
   users: IconUsers,
@@ -35,12 +36,12 @@ const icons: Record<string, IconComponent> = {
 // Sidebar groups. Tools, Audit, Logs and Settings are pinned to the bottom, above the collapse toggle.
 const navGroups: { key: string; label?: string; items: string[] }[] = [
   { key: 'main', items: ['overview'] },
-  { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'interfaces', 'rules'] },
+  { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'members', 'interfaces', 'rules'] },
   { key: 'access', label: 'nav.groupAccess', items: ['users', 'proxies', 'endpoints', 'tls'] },
 ];
 const bottomNav = ['tools', 'audit', 'logs', 'settings'];
 const navPaths: Record<string, string> = {
-  overview: '/overview', nodes: '/nodes', interfaces: '/interfaces', rules: '/rules',
+  overview: '/overview', nodes: '/nodes', members: '/members', interfaces: '/interfaces', rules: '/rules',
   users: '/users', proxies: '/proxies', endpoints: '/endpoints', tls: '/tls', tools: '/tools', audit: '/audit', logs: '/logs', settings: '/settings',
 };
 const navKeys = Object.keys(navPaths);

@@ -199,3 +199,12 @@
 /* Left-side actions of a modal footer: wrap onto their own row when narrow. */
 .hy-modal-footer:has(> .modal-footer-group){flex-wrap:wrap}
 .modal-footer-group{display:flex;flex-wrap:wrap;gap:8px}
+
+/* member networks (MembersPage) */
+.mesh-page-actions{display:flex;justify-content:flex-end}
+.mesh-net-meta{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:10px 16px;font-size:12px;color:var(--text-muted);border-bottom:1px solid var(--border)}
+.mesh-net-meta .mono{color:var(--text)}
+.mesh-admissions{display:flex;flex-direction:column;gap:6px;padding:10px 16px;border-bottom:1px solid var(--border)}
+.mesh-admission{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:12px;color:var(--text-muted)}
+.mesh-admission b{color:var(--text)}
+.mesh-admission code{font-size:14px;letter-spacing:1px;color:var(--text)}

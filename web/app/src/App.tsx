@@ -8,6 +8,7 @@ import { useNodeStore } from '@/store/node';
 import LoginPage from '@/pages/LoginPage';
 import MainLayout from '@/components/MainLayout';
 import OverviewPage from '@/pages/OverviewPage';
+import MembersPage from '@/pages/MembersPage';
 import NodesPage from '@/pages/NodesPage';
 import InterfacesPage from '@/pages/InterfacesPage';
 import UsersPage from '@/pages/UsersPage';
@@ -83,6 +84,7 @@ function AuthenticatedRoutes() {
       <Routes>
         <Route path="/overview" element={<OverviewPage />} />
         <Route path="/nodes" element={<NodesPage />} />
+        <Route path="/members" element={<MembersPage />} />
         <Route path="/interfaces" element={<InterfacesPage />} />
         <Route path="/users" element={<UsersPage />} />
         <Route path="/proxies" element={<ProxiesPage />} />
