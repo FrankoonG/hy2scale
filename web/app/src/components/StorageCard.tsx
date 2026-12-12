@@ -8,8 +8,11 @@ import type { StoredFeature } from './FeatureGate';
 
 const useStorage = () => useQuery({ queryKey: ['storageSettings'], queryFn: getStorageSettings });
 
-/** Whether, how long and how much this node keeps of logs or audit records. */
-function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) {
+/**
+ * Whether, how long and how much this node keeps of logs or audit records:
+ * the fields, and the actions (Save applies them all, the switch included).
+ */
+function useStorageForm(kind: StoredFeature, cur?: StorageKind) {
   const { t } = useTranslation();
   const toast = useToast();
   const confirm = useConfirm();
@@ -28,7 +31,6 @@ function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) 
     setMb(String(cur.max_mb));
   }, [seed]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // everything, the switch included, takes effect on Save
   const save = async () => {
     setSaving(true);
     try {
@@ -50,7 +52,7 @@ function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) 
     } catch (e: any) { toast.error(String(e.message || e)); }
   };
 
-  return (
+  const fields = (
     <FormStack maxWidth={520}>
       <Hint>{t(`storage.${kind}Hint`)}</Hint>
       <FormGroup label={t('storage.keep')}>
@@ -65,12 +67,11 @@ function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) 
         </FormGroup>
       </FormGrid>
       {kind === 'audit' && !!cur?.dropped && <div className="storage-warn">{t('storage.dropped', { n: cur.dropped })}</div>}
-      <div className="button-row">
-        <Button variant="primary" onClick={save} loading={saving} data-testid={`storage-${kind}-save`}>{t('app.save')}</Button>
-        <Button variant="danger" onClick={wipe} disabled={!cur?.used_bytes} data-testid={`storage-${kind}-wipe`}>{t('storage.wipe')}</Button>
-      </div>
     </FormStack>
   );
+  const saveButton = <Button variant="primary" onClick={save} loading={saving} data-testid={`storage-${kind}-save`}>{t('app.save')}</Button>;
+  const wipeButton = <Button variant="danger" onClick={wipe} disabled={!cur?.used_bytes} data-testid={`storage-${kind}-wipe`}>{t('storage.wipe')}</Button>;
+  return { fields, saveButton, wipeButton };
 }
 
 function Used({ cur }: { cur?: StorageKind }) {
@@ -82,9 +83,14 @@ function Used({ cur }: { cur?: StorageKind }) {
 export function StorageCard({ kind }: { kind: StoredFeature }) {
   const { t } = useTranslation();
   const cur = useStorage().data?.[kind];
+  const f = useStorageForm(kind, cur);
   return (
     <Card title={t(`storage.${kind}`)} actions={<Used cur={cur} />}>
-      <StorageForm kind={kind} cur={cur} />
+      {f.fields}
+      <div className="button-row storage-actions">
+        {f.saveButton}
+        {f.wipeButton}
+      </div>
     </Card>
   );
 }
@@ -93,15 +99,31 @@ export function StorageCard({ kind }: { kind: StoredFeature }) {
 export function StorageButton({ kind }: { kind: StoredFeature }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const cur = useStorage().data?.[kind];
+  // a new form for every opening, seeded from the server (unsaved edits go)
+  const [opening, setOpening] = useState(0);
   return (
     <>
-      <Button onClick={() => setOpen(true)} data-testid={`storage-${kind}-open`}>{t('storage.openSettings')}</Button>
-      <Modal open={open} onClose={() => setOpen(false)}
-        title={<>{t('storage.openSettings')} <Used cur={cur} /></>}
-        footer={<Button onClick={() => setOpen(false)}>{t('app.close')}</Button>}>
-        <StorageForm kind={kind} cur={cur} />
-      </Modal>
+      <Button onClick={() => { setOpening((n) => n + 1); setOpen(true); }} data-testid={`storage-${kind}-open`}>{t('storage.openSettings')}</Button>
+      <StorageDialog key={opening} kind={kind} open={open} onClose={() => setOpen(false)} />
     </>
+  );
+}
+
+/** The same settings in a dialog, the actions in its footer. */
+function StorageDialog({ kind, open, onClose }: { kind: StoredFeature; open: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  const cur = useStorage().data?.[kind];
+  const f = useStorageForm(kind, cur);
+  return (
+    <Modal open={open} onClose={onClose}
+      title={<>{t('storage.openSettings')} <Used cur={cur} /></>}
+      footer={<>
+        {f.wipeButton}
+        <span className="spacer" />
+        <Button onClick={onClose}>{t('app.close')}</Button>
+        {f.saveButton}
+      </>}>
+      {f.fields}
+    </Modal>
   );
 }

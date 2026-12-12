@@ -1671,6 +1671,11 @@
   "pub.offSummary": "Members meet through gateways only.",
   "pub.onSummary": "Used only when members share no gateway.",
   "pub.checkFailed": "Last check failed",
+  "pub.services": "Services",
+  "pub.kind.dht": "DHT",
+  "pub.kind.nostr": "Nostr",
+  "pub.kind.mqtt": "MQTT",
+  "pub.needsPermission": "Needs permission",
   "pub.title": "Public rendezvous",
   "pub.unavailable": "Public rendezvous is unavailable.",
   "pub.use": "Use public services"

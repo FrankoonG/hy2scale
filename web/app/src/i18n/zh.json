@@ -1671,6 +1671,11 @@
   "pub.offSummary": "成员只经网关相会。",
   "pub.onSummary": "仅在成员之间没有共同网关时使用。",
   "pub.checkFailed": "上次检查失败",
+  "pub.services": "服务",
+  "pub.kind.dht": "DHT",
+  "pub.kind.nostr": "Nostr",
+  "pub.kind.mqtt": "MQTT",
+  "pub.needsPermission": "待许可",
   "pub.title": "公共相会",
   "pub.unavailable": "公共相会不可用。",
   "pub.use": "使用公共服务"

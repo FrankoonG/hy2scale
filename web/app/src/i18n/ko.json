@@ -1671,6 +1671,11 @@
   "pub.offSummary": "멤버는 게이트웨이를 통해서만 만납니다.",
   "pub.onSummary": "멤버 간 공통 게이트웨이가 없을 때만 사용합니다.",
   "pub.checkFailed": "마지막 확인 실패",
+  "pub.services": "서비스",
+  "pub.kind.dht": "DHT",
+  "pub.kind.nostr": "Nostr",
+  "pub.kind.mqtt": "MQTT",
+  "pub.needsPermission": "허가 필요",
   "pub.title": "공용 랑데부",
   "pub.unavailable": "공용 랑데부를 사용할 수 없습니다.",
   "pub.use": "공용 서비스 사용"

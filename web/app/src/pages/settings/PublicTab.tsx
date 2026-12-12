@@ -4,7 +4,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, FormGroup, FormStack, Input, Select, Toggle, useToast } from '@hy2scale/ui';
 import type { SystemForm } from './forms';
 import GeoIPCard from './GeoIPCard';
-import { getRendezvous, refreshPublicList, setMeshPublic, setNeverPublic, type Rendezvous } from '@/api/mesh';
+import {
+  getRendezvous, refreshPublicList, setMeshPublic, setNeverPublic, setRendezvousKind, type Rendezvous, type RendezvousKind,
+} from '@/api/mesh';
+
+/** The kinds of service with a switch of their own (STUN and GitHub are not shown). */
+const KINDS: RendezvousKind[] = ['dht', 'nostr', 'mqtt'];
 
 /**
  * Settings → Public services: what this node takes from outside services.
@@ -69,6 +74,18 @@ function Rendezvous() {
           onChange={(e) => run(setNeverPublic(!e.target.checked))} /></label>
     }>
       <div className="pub-summary">{t(data.never_public ? 'pub.offSummary' : 'pub.onSummary')}</div>
+      <div className="pub-networks" data-testid="pub-kinds">
+        <span className="text-muted">{t('pub.services')}</span>
+        {KINDS.map((k) => {
+          const v = data.kinds?.find((x) => x.kind === k);
+          if (!v || v.count === 0) return null;
+          return (
+            <label key={k} className="pub-switch" title={v.locked ? t('pub.needsPermission') : undefined}>{t(`pub.kind.${k}`)}
+              <Toggle size="sm" checked={v.enabled} disabled={v.locked || data.never_public} aria-label={t(`pub.kind.${k}`)} data-testid={`pub-kind-${k}`}
+                onChange={(e) => run(setRendezvousKind(k, e.target.checked))} /></label>
+          );
+        })}
+      </div>
       {data.networks.length > 0 && (
         <div className="pub-networks">
           <span className="text-muted">{t('pub.networks')}</span>
