@@ -68,12 +68,11 @@ stun.l.google.com:19302
 [deny]
 
 [ip]
-# global first; a failure moves on to the next
+# in order; a failure moves on to the next
 stun:stun.cloudflare.com:3478
 stun:stun.l.google.com:19302
 https://www.cloudflare.com/cdn-cgi/trace
 https://api64.ipify.org
-# mainland China
 stun:stun.miwifi.com:3478
 stun:stun.hitv.com:3478
 https://ipv4.ddnspod.com

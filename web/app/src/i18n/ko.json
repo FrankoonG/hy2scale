@@ -1699,7 +1699,7 @@
   "pub.kind.stun": "STUN",
   "pub.kindHint.dht": "BitTorrent 메인라인 DHT: 느린 서명 레코드.",
   "pub.kindHint.mqtt": "빠른 시그널링.",
-  "pub.kindHint.nostr": "중국 본토 외 지역의 빠른 시그널링.",
+  "pub.kindHint.nostr": "공용 릴레이를 통한 시그널링.",
   "pub.kindHint.stun": "이 기기의 공인 주소를 찾습니다.",
   "pub.lastOk": "최근 성공",
   "pub.mqttHint": "TLS 또는 WSS로 접속하는 MQTT 브로커입니다.",

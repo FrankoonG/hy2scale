@@ -205,9 +205,6 @@ func (catalog *PublicCatalog) customPublicEndpoint(entry PublicEndpointConfig) P
 	endpoint := PublicEndpoint{ID: fmt.Sprintf("custom-%x", digest[:16]), Kind: entry.Kind,
 		Address: entry.Address, Custom: true, Status: "allowed", Enabled: entry.Enabled}
 	host := publicEndpointHost(endpoint)
-	if host == "broker-cn.emqx.io" {
-		endpoint.Status = "needs_permission"
-	}
 	for _, listed := range catalog.listed {
 		if listed.Status == "needs_permission" && publicEndpointHost(listed) == host {
 			endpoint.Status = "needs_permission"

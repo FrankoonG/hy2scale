@@ -1699,7 +1699,7 @@
   "pub.kind.stun": "STUN",
   "pub.kindHint.dht": "BitTorrent mainline DHT: slow, signed records.",
   "pub.kindHint.mqtt": "Fast signalling.",
-  "pub.kindHint.nostr": "Fast signalling outside mainland China.",
+  "pub.kindHint.nostr": "Signalling through public relays.",
   "pub.kindHint.stun": "Finds this device's public address.",
   "pub.lastOk": "Last success",
   "pub.mqttHint": "An MQTT broker over TLS or WSS.",

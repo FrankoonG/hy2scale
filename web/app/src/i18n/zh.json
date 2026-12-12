@@ -1699,7 +1699,7 @@
   "pub.kind.stun": "STUN",
   "pub.kindHint.dht": "BT 主线 DHT：慢速的签名记录。",
   "pub.kindHint.mqtt": "快速信令。",
-  "pub.kindHint.nostr": "中国大陆以外的快速信令。",
+  "pub.kindHint.nostr": "经公共中继传递信令。",
   "pub.kindHint.stun": "获取本机的公网地址。",
   "pub.lastOk": "最近成功",
   "pub.mqttHint": "经 TLS 或 WSS 的 MQTT broker。",
