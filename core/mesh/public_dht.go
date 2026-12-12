@@ -37,7 +37,6 @@ type DHTNode struct {
 
 type DHTOptions struct {
 	Bootstrap         []netip.AddrPort
-	UseDefaultRouters bool
 	AllowPrivate      bool
 	// Routing callbacks must be safe across directory instances. Replacing a
 	// runtime can overlap an old instance's final save with a new load. A
@@ -45,17 +44,6 @@ type DHTOptions struct {
 	LoadRoutingTable func() ([]DHTNode, error)
 	SaveRoutingTable func([]DHTNode) error
 	Now              func() time.Time
-}
-
-// DefaultDHTRouters returns the release's numeric IPv4 bootstrap snapshot.
-func DefaultDHTRouters() []netip.AddrPort {
-	return []netip.AddrPort{
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte{212, 129, 33, 59}), 6881),
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte{87, 98, 162, 88}), 6881),
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte{185, 157, 221, 247}), 25401),
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte{52, 72, 53, 129}), 6881),
-		netip.AddrPortFrom(netip.AddrFrom4([4]byte{52, 72, 45, 48}), 6881),
-	}
 }
 
 type dhtTransaction struct {
@@ -116,9 +104,6 @@ func NewDHTDirectory(options DHTOptions) (*DHTDirectory, error) {
 	}
 	rand.Read(directory.id[:])
 	directory.AddBootstrap(options.Bootstrap...)
-	if options.UseDefaultRouters {
-		directory.AddBootstrap(DefaultDHTRouters()...)
-	}
 	if options.LoadRoutingTable != nil {
 		nodes, err := options.LoadRoutingTable()
 		if err != nil {

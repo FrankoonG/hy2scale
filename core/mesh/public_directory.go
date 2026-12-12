@@ -3,7 +3,6 @@ package mesh
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"net/netip"
@@ -83,23 +82,14 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 		go manager.watchPublicDirectory(probeCtx, stop, changed, loaded)
 		start := time.Now()
 		var err error
-		var list SignedPublicDenyList
-		readDenyList := len(public.catalog.options.DenyListKey) == ed25519.PublicKeySize
 		if directory == nil && probeCtx.Err() == nil {
 			directory, err = NewDHTDirectory(options)
 			public.directory.Store(directory)
 		}
 		if directory != nil && probeCtx.Err() == nil {
+			directory.AddBootstrap(public.catalog.DHTRouters()...)
 			directory.AddBootstrap(manager.inviteDHTBootstrap()...)
-			if readDenyList {
-				list, err = public.fetchDenyList(probeCtx, directory)
-				if errors.Is(err, ErrDHTNotFound) {
-					readDenyList = false
-					err = nil
-				}
-			} else {
-				err = directory.Refresh(probeCtx)
-			}
+			err = directory.Refresh(probeCtx)
 		}
 		close(loaded)
 		active := !errors.Is(probeCtx.Err(), context.Canceled) && manager.publicLanes.Load() == public && manager.needsPublicDirectory()
@@ -110,14 +100,11 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 		}
 		stop()
 		if active && ctx.Err() == nil {
-			if err == nil && readDenyList {
-				err = public.catalog.ApplyDenyList(list)
-			}
-			if err == nil || errors.Is(err, ErrPublicDenyStale) {
+			if err == nil {
 				stamp, latency := time.Now(), time.Since(start).Milliseconds()
 				public.catalog.SetHealth(id, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
 			} else {
-				public.catalog.SetHealth(id, &PublicHealth{Error: "directory unavailable or invalid signed list"})
+				public.catalog.SetHealth(id, &PublicHealth{Error: "directory unavailable"})
 			}
 		}
 		if active && directory != nil && public.dhtEndpoint() != "" {
@@ -213,14 +200,4 @@ func (manager *Manager) watchPublicDirectory(ctx context.Context, stop context.C
 			}
 		}
 	}
-}
-
-func (public *publicTransport) fetchDenyList(ctx context.Context, directory *DHTDirectory) (SignedPublicDenyList, error) {
-	var list SignedPublicDenyList
-	record, err := directory.GetMutable(ctx, DHTLocator(public.catalog.options.DenyListKey), nil)
-	if err != nil {
-		return list, err
-	}
-	err = json.Unmarshal(record.Value, &list)
-	return list, err
 }

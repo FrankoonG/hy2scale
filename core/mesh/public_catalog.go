@@ -1,12 +1,14 @@
 package mesh
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -56,12 +58,10 @@ type PublicCatalogConfig struct {
 	NeverPublic bool                   `yaml:"never_public,omitempty"`
 	Enabled     map[string]bool        `yaml:"enabled,omitempty"`
 	Custom      []PublicEndpointConfig `yaml:"custom,omitempty"`
-	DenyList    *SignedPublicDenyList  `yaml:"deny_list,omitempty"`
 }
 
 type PublicCatalogOptions struct {
-	Dev         bool
-	DenyListKey ed25519.PublicKey
+	Dev bool
 	// Save commits a complete config or returns an error. It must not call back into the catalog.
 	Save func(PublicCatalogConfig) error
 }
@@ -78,37 +78,37 @@ type PublicCatalog struct {
 	options PublicCatalogOptions
 	health  map[string]*PublicHealth
 	changed chan struct{}
+	// From the public-services list (SetList); nothing is built in.
+	listed  []PublicEndpoint
+	routers []netip.AddrPort
+	deny    map[string]bool
 }
 
-var shippedPublicEndpoints = []PublicEndpoint{
-	{ID: "dht-mainline", Kind: PublicDHT, Address: "Mainline DHT (shipped router IPs and routing cache)", Status: "allowed", Enabled: true},
-	{ID: "nostr-nos-lol", Kind: PublicNostr, Address: "wss://nos.lol/", Status: "allowed", Enabled: true},
-	{ID: "nostr-primal", Kind: PublicNostr, Address: "wss://relay.primal.net/", Status: "allowed", Enabled: true},
-	{ID: "nostr-snort", Kind: PublicNostr, Address: "wss://relay.snort.social/", Status: "allowed", Enabled: true},
-	{ID: "nostr-mom", Kind: PublicNostr, Address: "wss://nostr.mom/", Status: "allowed", Enabled: true},
-	{ID: "nostr-damus", Kind: PublicNostr, Address: "wss://relay.damus.io/", Status: "allowed", Enabled: true},
-	{ID: "mqtt-emqx", Kind: PublicMQTT, Address: "mqtts://broker.emqx.io:8883", Status: "needs_permission"},
-	{ID: "mqtt-hivemq", Kind: PublicMQTT, Address: "mqtts://broker.hivemq.com:8883", Status: "needs_permission"},
-	{ID: "mqtt-mosquitto", Kind: PublicMQTT, Address: "mqtts://test.mosquitto.org:8883", Status: "needs_permission"},
-	{ID: "stun-cloudflare", Kind: PublicSTUN, Address: "stun.cloudflare.com:3478", Status: "allowed", Enabled: true},
-	{ID: "stun-google", Kind: PublicSTUN, Address: "stun.l.google.com:19302", Status: "allowed", Enabled: true},
+// PublicListEntry is a relay, broker or STUN server from the list.
+type PublicListEntry struct {
+	Kind            PublicKind
+	Address         string
+	NeedsPermission bool
 }
+
+// PublicList is what the public-services list supplies: the endpoints, the
+// Mainline DHT routers (the DHT endpoint exists only with routers) and hosts
+// that may not be used, custom endpoints included.
+type PublicList struct {
+	Entries    []PublicListEntry
+	DHTRouters []netip.AddrPort
+	DenyHosts  []string
+}
+
+// PublicDHTID is the catalog id of the Mainline DHT.
+const PublicDHTID = "dht-mainline"
 
 func NewPublicCatalog(config PublicCatalogConfig, options PublicCatalogOptions) (*PublicCatalog, error) {
-	if config.DenyList != nil {
-		if err := config.DenyList.Verify(options.DenyListKey); err != nil {
-			return nil, err
-		}
-	}
 	if len(config.Custom) > maxCustomEndpoints {
 		return nil, ErrPublicLimit
 	}
 	config = config.clone()
-	options.DenyListKey = slices.Clone(options.DenyListKey)
 	seen := make(map[string]bool)
-	for _, endpoint := range shippedPublicEndpoints {
-		seen[publicKey(endpoint.Kind, endpoint.Address)] = true
-	}
 	for index, entry := range config.Custom {
 		address, err := normalizePublicAddress(entry.Kind, entry.Address)
 		if err != nil {
@@ -124,19 +124,83 @@ func NewPublicCatalog(config PublicCatalogConfig, options PublicCatalogOptions) 
 	return &PublicCatalog{config: config, options: options, health: make(map[string]*PublicHealth), changed: make(chan struct{})}, nil
 }
 
+// SetList replaces the endpoints from the public-services list. Invalid
+// entries are skipped; an entry equal to a custom endpoint stays custom.
+// User choices (enabled or not) are kept by id across lists.
+func (catalog *PublicCatalog) SetList(list PublicList) {
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
+	custom := make(map[string]bool)
+	for _, entry := range catalog.config.Custom {
+		custom[publicKey(entry.Kind, entry.Address)] = true
+	}
+	var listed []PublicEndpoint
+	routers := slices.DeleteFunc(slices.Clone(list.DHTRouters), func(addr netip.AddrPort) bool { return !addr.IsValid() || addr.Port() == 0 })
+	if len(routers) > 0 {
+		listed = append(listed, PublicEndpoint{ID: PublicDHTID, Kind: PublicDHT,
+			Address: "Mainline DHT (" + strconv.Itoa(len(routers)) + " routers)", Status: "allowed", Enabled: true})
+	}
+	seen := make(map[string]bool)
+	for _, entry := range list.Entries {
+		address, err := normalizeListedAddress(entry.Kind, entry.Address)
+		if err != nil {
+			continue
+		}
+		key := publicKey(entry.Kind, address)
+		if seen[key] || custom[key] {
+			continue
+		}
+		seen[key] = true
+		digest := sha256.Sum256([]byte(key))
+		endpoint := PublicEndpoint{ID: fmt.Sprintf("%s-%x", entry.Kind, digest[:6]), Kind: entry.Kind, Address: address, Status: "allowed", Enabled: true}
+		if entry.NeedsPermission {
+			endpoint.Status, endpoint.Enabled = "needs_permission", false
+		}
+		listed = append(listed, endpoint)
+	}
+	deny := make(map[string]bool)
+	for _, host := range list.DenyHosts {
+		if host = canonicalPublicHost(host); host != "" {
+			deny[host] = true
+		}
+	}
+	catalog.listed, catalog.routers, catalog.deny = listed, routers, deny
+	close(catalog.changed)
+	catalog.changed = make(chan struct{})
+}
+
+// DHTRouters are the Mainline DHT bootstrap routers from the list.
+func (catalog *PublicCatalog) DHTRouters() []netip.AddrPort {
+	catalog.mu.RLock()
+	defer catalog.mu.RUnlock()
+	return slices.Clone(catalog.routers)
+}
+
+func normalizeListedAddress(kind PublicKind, address string) (string, error) {
+	if kind != PublicSTUN {
+		return normalizePublicAddress(kind, address)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", ErrPublicInvalid
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	host = canonicalPublicHost(host)
+	if err != nil || number == 0 || host == "" {
+		return "", ErrPublicInvalid
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(number, 10)), nil
+}
+
 func (config PublicCatalogConfig) clone() PublicCatalogConfig {
 	config.Enabled = maps.Clone(config.Enabled)
 	config.Custom = slices.Clone(config.Custom)
-	if config.DenyList != nil {
-		list := config.DenyList.clone()
-		config.DenyList = &list
-	}
 	return config
 }
 
 func publicKey(kind PublicKind, address string) string { return string(kind) + "\x00" + address }
 
-func customPublicEndpoint(entry PublicEndpointConfig) PublicEndpoint {
+func (catalog *PublicCatalog) customPublicEndpoint(entry PublicEndpointConfig) PublicEndpoint {
 	digest := sha256.Sum256([]byte(publicKey(entry.Kind, entry.Address)))
 	endpoint := PublicEndpoint{ID: fmt.Sprintf("custom-%x", digest[:16]), Kind: entry.Kind,
 		Address: entry.Address, Custom: true, Status: "allowed", Enabled: entry.Enabled}
@@ -144,8 +208,8 @@ func customPublicEndpoint(entry PublicEndpointConfig) PublicEndpoint {
 	if host == "broker-cn.emqx.io" {
 		endpoint.Status = "needs_permission"
 	}
-	for _, shipped := range shippedPublicEndpoints {
-		if shipped.Status == "needs_permission" && publicEndpointHost(shipped) == host {
+	for _, listed := range catalog.listed {
+		if listed.Status == "needs_permission" && publicEndpointHost(listed) == host {
 			endpoint.Status = "needs_permission"
 			break
 		}
@@ -158,9 +222,7 @@ func (catalog *PublicCatalog) locked(endpoint PublicEndpoint) bool {
 }
 
 func (catalog *PublicCatalog) describe(endpoint PublicEndpoint) PublicEndpoint {
-	if catalog.config.DenyList != nil {
-		endpoint.Denied = catalog.config.DenyList.denies(endpoint)
-	}
+	endpoint.Denied = catalog.deny[publicEndpointHost(endpoint)]
 	if catalog.locked(endpoint) {
 		endpoint.Enabled = false
 	}
@@ -169,15 +231,15 @@ func (catalog *PublicCatalog) describe(endpoint PublicEndpoint) PublicEndpoint {
 }
 
 func (catalog *PublicCatalog) endpoints() []PublicEndpoint {
-	endpoints := make([]PublicEndpoint, 0, len(shippedPublicEndpoints)+len(catalog.config.Custom))
-	for _, endpoint := range shippedPublicEndpoints {
+	endpoints := make([]PublicEndpoint, 0, len(catalog.listed)+len(catalog.config.Custom))
+	for _, endpoint := range catalog.listed {
 		if enabled, found := catalog.config.Enabled[endpoint.ID]; found {
 			endpoint.Enabled = enabled
 		}
 		endpoints = append(endpoints, catalog.describe(endpoint))
 	}
 	for _, entry := range catalog.config.Custom {
-		endpoints = append(endpoints, catalog.describe(customPublicEndpoint(entry)))
+		endpoints = append(endpoints, catalog.describe(catalog.customPublicEndpoint(entry)))
 	}
 	return endpoints
 }
@@ -236,7 +298,7 @@ func (catalog *PublicCatalog) SetEndpointEnabled(id string, enabled bool) error 
 	catalog.mu.Lock()
 	defer catalog.mu.Unlock()
 	next := catalog.config.clone()
-	for _, endpoint := range shippedPublicEndpoints {
+	for _, endpoint := range catalog.listed {
 		if endpoint.ID != id {
 			continue
 		}
@@ -253,7 +315,7 @@ func (catalog *PublicCatalog) SetEndpointEnabled(id string, enabled bool) error 
 		return catalog.commit(next)
 	}
 	for index, entry := range next.Custom {
-		endpoint := customPublicEndpoint(entry)
+		endpoint := catalog.customPublicEndpoint(entry)
 		if endpoint.ID != id {
 			continue
 		}
@@ -285,7 +347,7 @@ func (catalog *PublicCatalog) AddEndpoint(kind PublicKind, raw string) (PublicEn
 		return PublicEndpoint{}, ErrPublicLimit
 	}
 	entry := PublicEndpointConfig{Kind: kind, Address: address, Enabled: true}
-	endpoint := catalog.describe(customPublicEndpoint(entry))
+	endpoint := catalog.describe(catalog.customPublicEndpoint(entry))
 	entry.Enabled = endpoint.Enabled
 	next := catalog.config.clone()
 	next.Custom = append(next.Custom, entry)
@@ -298,13 +360,13 @@ func (catalog *PublicCatalog) AddEndpoint(kind PublicKind, raw string) (PublicEn
 func (catalog *PublicCatalog) RemoveEndpoint(id string) error {
 	catalog.mu.Lock()
 	defer catalog.mu.Unlock()
-	for _, endpoint := range shippedPublicEndpoints {
+	for _, endpoint := range catalog.listed {
 		if endpoint.ID == id {
 			return ErrPublicLocked
 		}
 	}
 	for index, entry := range catalog.config.Custom {
-		if customPublicEndpoint(entry).ID != id {
+		if catalog.customPublicEndpoint(entry).ID != id {
 			continue
 		}
 		next := catalog.config.clone()

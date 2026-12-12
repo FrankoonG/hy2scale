@@ -62,16 +62,19 @@ func (plane *relay) memberReflectionService(ctx context.Context, public *publicT
 
 func (plane *relay) openReflectionService(request context.Context, public *publicTransport, ipv4 bool) *MemberReflector {
 	changed := public.catalog.Changed()
+	// two listed STUN servers run by different operators, in list order
 	var addresses [2]string
+	var first string
 	for _, endpoint := range public.catalog.ActiveEndpoints() {
 		if endpoint.Kind != PublicSTUN || endpoint.Custom {
 			continue
 		}
-		switch endpoint.ID {
-		case "stun-cloudflare":
-			addresses[0] = endpoint.Address
-		case "stun-google":
+		operator := publicOperator(publicEndpointHost(endpoint))
+		if addresses[0] == "" {
+			addresses[0], first = endpoint.Address, operator
+		} else if operator != first {
 			addresses[1] = endpoint.Address
+			break
 		}
 	}
 	if addresses[0] == "" || addresses[1] == "" {

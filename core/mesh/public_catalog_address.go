@@ -91,3 +91,16 @@ func publicEndpointHost(endpoint PublicEndpoint) string {
 	}
 	return ""
 }
+
+// publicOperator approximates who runs a host: its last two labels
+// (stun.l.google.com and stun1.l.google.com are one operator).
+func publicOperator(host string) string {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return host
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) > 2 {
+		labels = labels[len(labels)-2:]
+	}
+	return strings.Join(labels, ".")
+}

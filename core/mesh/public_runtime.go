@@ -22,7 +22,7 @@ type publicTransport struct {
 // SetPublicLanes sets the device policy and the factories for live lanes.
 // A nil factory supplies MQTT; Nostr requires an injected BIP340 provider.
 func (manager *Manager) SetPublicLanes(catalog *PublicCatalog, factory func(PublicEndpoint) (Lane, error)) {
-	manager.SetPublicRendezvous(catalog, factory, DHTOptions{UseDefaultRouters: true})
+	manager.SetPublicRendezvous(catalog, factory, DHTOptions{})
 }
 
 // SetPublicRendezvous also supplies directory routing-table persistence.
