@@ -6,6 +6,7 @@ import {
 } from '@hy2scale/ui';
 import { OrderedList } from '@/components/OrderedList';
 import type { SystemForm } from './forms';
+import GeoIPCard from './GeoIPCard';
 import {
   addRendezvousEndpoint, getRendezvous, refreshPublicList, removeRendezvousEndpoint, setMeshPublic, setNeverPublic, setRendezvousEndpoint,
   type GitHubAddress, type Rendezvous, type RendezvousEndpoint, type RendezvousKind,
@@ -18,6 +19,7 @@ export default function PublicTab({ sys }: { sys: SystemForm }) {
   return (
     <>
       <PublicIPCard sys={sys} />
+      <GeoIPCard />
       <Rendezvous />
     </>
   );
@@ -27,6 +29,8 @@ export default function PublicTab({ sys }: { sys: SystemForm }) {
 function PublicIPCard({ sys }: { sys: SystemForm }) {
   const { t } = useTranslation();
   const { v, set } = sys;
+  const { data } = useQuery<Rendezvous>({ queryKey: ['rendezvous'], queryFn: getRendezvous, retry: false });
+  const listed = data?.ip_servers ?? [];
   return (
     <Card title={t('settings.publicIp')}>
       <FormStack maxWidth={400}>
@@ -47,6 +51,12 @@ function PublicIPCard({ sys }: { sys: SystemForm }) {
           <OrderedList items={v.public_servers} onChange={(items) => set('public_servers', items)} options={[]}
             placeholder="stun:host:3478 / https://..." addLabel={t('settings.publicIpAddServer')}
             deleteTitle={t('app.delete')} testId="public-ip-servers" />
+          {listed.length > 0 && (
+            <div className="pub-defaults" data-testid="public-ip-defaults">
+              <span className="text-muted">{t('pub.listDefaults')}</span>
+              {listed.map((x) => <code key={x}>{x}</code>)}
+            </div>
+          )}
         </FormGroup>
         <Button variant="primary" className="align-start" onClick={() => sys.save('public')} loading={sys.saving === 'public'} data-testid="public-ip-save">{t('app.save')}</Button>
       </FormStack>
@@ -202,9 +212,9 @@ function GitHubCard({ data, onRefresh }: { data: Rendezvous; onRefresh: () => Pr
       actions={<Button size="sm" loading={busy} data-testid="pub-list-check"
         onClick={async () => { setBusy(true); try { await onRefresh(); } finally { setBusy(false); } }}>{t('pub.checkNow')}</Button>}>
       <div className="pub-hint" data-testid="pub-list-state">
-        {gh.sequence > 0
-          ? t('pub.listState', { sequence: gh.sequence, expires: when(gh.expires) })
-          : t('pub.noList')}
+        {t(`pub.source.${gh.source}`)}
+        {gh.sequence > 0 && <> · {t('pub.listState', { sequence: gh.sequence, expires: when(gh.expires) })}</>}
+        {gh.local_error && <> · <span className="pub-error" title={gh.local_error}>{t('pub.localInvalid')}</span></>}
         {gh.last_check && <> · {t('pub.lastCheck', { time: when(gh.last_check) })}</>}
         {gh.error && <> · <span className="pub-error" title={gh.error}>{t('pub.health.failing')}</span></>}
       </div>

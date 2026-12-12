@@ -115,7 +115,11 @@ export interface GitHubAddress {
 export interface PublicGitHub {
   raw: GitHubAddress[];
   release: GitHubAddress[];
-  /** 0: no list accepted yet */
+  /** the list in use: the user's own file, the signed one, or the built-in copy */
+  source: 'local' | 'signed' | 'builtin';
+  /** the local file exists but is not a valid list */
+  local_error: string;
+  /** the newest accepted signed list (0: none yet) */
   sequence: number;
   expires: string | null;
   last_check: string | null;
@@ -126,6 +130,8 @@ export interface Rendezvous {
   /** this node never uses public services */
   never_public: boolean;
   github: PublicGitHub;
+  /** the list's public-IP lookup servers */
+  ip_servers: string[];
   /** release builds cannot enable endpoints that need permission */
   permission_mode: 'release' | 'dev';
   endpoints: RendezvousEndpoint[];
