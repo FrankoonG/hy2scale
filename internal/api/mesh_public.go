@@ -22,9 +22,9 @@ func (s *Server) meshPublicRoutes(m *http.ServeMux) {
 			http.Error(w, "public-services list unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		if err := u.Refresh(ctx); err != nil {
+		if err := u.CheckAll(ctx); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}

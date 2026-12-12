@@ -19,6 +19,9 @@ type Health struct {
 	LastOK    *time.Time `json:"last_ok"`
 	LatencyMS *int64     `json:"latency_ms"`
 	Error     string     `json:"error"`
+	// Checked: when the address was last tried, success or failure. An
+	// error older than another address's success is from an earlier check.
+	Checked *time.Time `json:"checked"`
 }
 
 // Status is what the updater knows.
@@ -258,11 +261,13 @@ func (u *Updater) Report(use, address string, latency time.Duration, err error) 
 		h = &Health{}
 		u.health[key] = h
 	}
+	t := u.now().UTC()
+	h.Checked = &t
 	if err != nil {
 		h.Error = err.Error()
 		return
 	}
-	t, ms := u.now().UTC(), latency.Milliseconds()
+	ms := latency.Milliseconds()
 	h.LastOK, h.LatencyMS, h.Error = &t, &ms, ""
 }
 
@@ -317,45 +322,120 @@ func (u *Updater) Refresh(ctx context.Context) error {
 	u.publish()
 	var errs []error
 	for _, a := range u.RawAddresses() {
-		start := time.Now()
-		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		text, err := u.FetchRaw(actx, a, FileName, MaxList)
-		var sig []byte
-		if err == nil {
-			sig, err = u.FetchRaw(actx, a, FileName+".sig", MaxSig)
-		}
-		cancel()
-		var l *List
-		if err == nil {
-			cur := u.Signed()
-			l, err = Accept(text, sig, cur, u.now())
-			if errors.Is(err, ErrStale) && cur != nil && l.Sequence == cur.Sequence {
-				err, l = nil, nil // up to date
-			}
-		}
-		u.Report("raw", a, time.Since(start), err)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", a, err))
+		r := u.tryRaw(ctx, a)
+		if r.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", a, r.err))
 			if ctx.Err() != nil {
 				break
 			}
 			continue
 		}
-		if l != nil {
-			if u.Save != nil {
-				if serr := u.Save(text, sig); serr != nil {
-					log.Printf("[publist] keep list: %v", serr)
-				}
-			}
-			u.mu.Lock()
-			u.signed = l
-			u.mu.Unlock()
-			log.Printf("[publist] list %d accepted via %s", l.Sequence, a)
-			u.publish()
-		}
+		u.adopt(r)
 		u.finish(nil)
 		return nil
 	}
+	return u.failed(errs)
+}
+
+// CheckAll tries every raw address at once, records each one's health and
+// takes the newest valid list among them (the manual "check now"; Refresh,
+// on schedule, stops at the first address that works).
+func (u *Updater) CheckAll(ctx context.Context) error {
+	u.Restore()
+	u.readLocal()
+	u.publish()
+	addrs := u.RawAddresses()
+	results := make([]rawResult, len(addrs))
+	var wg sync.WaitGroup
+	for i, a := range addrs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = u.tryRaw(ctx, a)
+		}()
+	}
+	wg.Wait()
+	var best *rawResult
+	var errs []error
+	ok := false
+	for i := range results {
+		r := &results[i]
+		if r.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", r.address, r.err))
+			continue
+		}
+		ok = true
+		if r.list != nil && (best == nil || r.list.Sequence > best.list.Sequence) {
+			best = r
+		}
+	}
+	if !ok {
+		return u.failed(errs)
+	}
+	if best != nil {
+		u.adopt(*best)
+	}
+	u.finish(nil)
+	return nil
+}
+
+// rawResult: one address tried. list is nil when the address answered with
+// the list already accepted.
+type rawResult struct {
+	address   string
+	text, sig []byte
+	list      *List
+	err       error
+}
+
+// tryRaw fetches the list and its signature through one raw address and
+// records the address's health. A list that does not verify, has expired
+// or is older than the accepted one is an error.
+func (u *Updater) tryRaw(ctx context.Context, a string) rawResult {
+	r := rawResult{address: a}
+	start := time.Now()
+	actx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	r.text, r.err = u.FetchRaw(actx, a, FileName, MaxList)
+	if r.err == nil {
+		r.sig, r.err = u.FetchRaw(actx, a, FileName+".sig", MaxSig)
+	}
+	cancel()
+	if r.err == nil {
+		cur := u.Signed()
+		r.list, r.err = Accept(r.text, r.sig, cur, u.now())
+		if errors.Is(r.err, ErrStale) && cur != nil && r.list.Sequence == cur.Sequence {
+			r.err, r.list = nil, nil // up to date
+		}
+		if r.err != nil {
+			r.list = nil
+		}
+	}
+	u.Report("raw", a, time.Since(start), r.err)
+	return r
+}
+
+// adopt keeps and applies a newly accepted signed list (a nil list: none).
+func (u *Updater) adopt(r rawResult) {
+	if r.list == nil {
+		return
+	}
+	u.mu.Lock()
+	if u.signed != nil && r.list.Sequence <= u.signed.Sequence {
+		u.mu.Unlock()
+		return
+	}
+	u.signed = r.list
+	u.mu.Unlock()
+	if u.Save != nil {
+		if err := u.Save(r.text, r.sig); err != nil {
+			log.Printf("[publist] keep list: %v", err)
+		}
+	}
+	log.Printf("[publist] list %d accepted via %s", r.list.Sequence, r.address)
+	u.publish()
+}
+
+func (u *Updater) failed(errs []error) error {
 	err := errors.Join(errs...)
 	if err == nil {
 		err = errors.New("no GitHub address")
