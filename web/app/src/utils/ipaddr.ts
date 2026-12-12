@@ -81,24 +81,6 @@ export function isHostname(s: string): boolean {
   return s.split('.').every((l) => /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l));
 }
 
-/** Public-IP detection server entry: "stun:host:port" or "http(s)://...". */
-export function isPublicIPServer(s: string): boolean {
-  const v = s.trim();
-  const stun = v.match(/^stun:(\[[0-9a-fA-F:.]+\]|[^\s:/[\]]+):(\d{1,5})$/);
-  if (stun) {
-    const port = parseInt(stun[2], 10);
-    const host = stun[1];
-    if (port < 1 || port > 65535) return false;
-    return host.startsWith('[') ? isIPv6(host.slice(1, -1)) : true;
-  }
-  if (!/^https?:\/\/\S+$/.test(v)) return false;
-  try {
-    const u = new URL(v);
-    return !!u.hostname;
-  } catch {
-    return false;
-  }
-}
 
 /** A string that sorts addresses numerically: IPv4 before IPv6, prefix length ignored. */
 export function ipSortKey(addr?: string): string | null {

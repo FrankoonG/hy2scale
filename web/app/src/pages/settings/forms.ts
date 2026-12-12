@@ -9,7 +9,6 @@ import { useServerFormInit } from '@/hooks/useFormInit';
 import { signOut } from '@/hooks/authTransition';
 import { sha256 } from '@/hooks/useAuth';
 import { toListItems, fromListItems, type ListItem } from '@/components/OrderedList';
-import { isPublicIPServer } from '@/utils/ipaddr';
 
 // Form state lives in the page (not in each tab) so switching tabs keeps
 // unsaved edits; each card seeds its own fields and re-seeds only after its
@@ -120,13 +119,9 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
         toast.error(t('settings.publicIpIntervalInvalid'));
         return null;
       }
-      const servers = fromListItems(v.public_servers);
-      const badServer = servers.find((x) => !isPublicIPServer(x));
-      if (badServer !== undefined) {
-        toast.error(t('settings.publicIpServerInvalid', { v: badServer }));
-        return null;
-      }
-      return { public_ip: { method: v.public_method, interval, servers } };
+      // the servers come from the project's list unless the node names its
+      // own (API only, kept as they are)
+      return { public_ip: { method: v.public_method, interval, servers: fromListItems(v.public_servers) } };
     }
     if (sec === 'network') {
       const host = v.public_host.trim();
