@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/FrankoonG/hy2scale/core v0.0.0-00010101000000-000000000000
 	github.com/apernet/hysteria/core/v2 v2.14.0
+	github.com/btcsuite/btcd/btcec/v2 v2.5.1
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/xen0bit/veepin v0.0.0-00010101000000-000000000000
 	golang.org/x/crypto v0.57.0
@@ -19,6 +20,9 @@ require (
 require (
 	github.com/andybalholm/brotli v1.1.0 // indirect
 	github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a // indirect
+	github.com/btcsuite/btcd/chainhash/v2 v2.0.0 // indirect
+	github.com/decred/dcrd/crypto/blake256 v1.1.0 // indirect
+	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/klauspost/compress v1.17.9 // indirect
 	github.com/oschwald/maxminddb-golang/v2 v2.8.0 // indirect

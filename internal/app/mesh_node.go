@@ -34,6 +34,7 @@ type meshNode struct {
 	cfg  mesh.Config
 	mgr  *mesh.Manager
 	ctrl *mesh.Controller
+	pub  *meshPublic
 
 	runsMu sync.Mutex
 	runs   map[string]*meshRun // network id → its data plane
@@ -79,6 +80,8 @@ func (a *App) startMesh(ctx context.Context) {
 	}
 	m.mgr = mesh.NewManager(nodeMeshRoom{ctx: ctx, hub: a.node.Rooms()}, m.saveMembers)
 	m.mgr.SetMembershipSaver(m.saveMembership)
+	m.pub = newMeshPublic(a.dataDir)
+	m.mgr.SetPublicRendezvous(m.pub.catalog, newMeshPublicLane, m.pub.dhtOptions())
 	m.cfg.DeviceName = a.store.Get().NodeID
 	if err := m.mgr.Apply(m.cfg.Clone()); err != nil {
 		log.Printf("[mesh] apply: %v", err)
@@ -95,6 +98,9 @@ func (a *App) startMesh(ctx context.Context) {
 
 // Mesh is the member-network state (nil before Run).
 func (a *App) Mesh() *meshNode { return a.mesh }
+
+// Public is the public-rendezvous catalog (error if its settings failed to load).
+func (m *meshNode) Public() (*mesh.PublicCatalog, error) { return m.pub.Catalog() }
 
 // Controller manages the member networks.
 func (m *meshNode) Controller() *mesh.Controller { return m.ctrl }

@@ -141,6 +141,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.remoteAccessDialRoutes(authed)
 	s.remoteAccessTargetRoutes(authed)
 	s.meshRoutes(authed)
+	s.meshPublicRoutes(authed)
 
 	apiMux.Handle("/api/", s.authMiddleware(s.rerouteAfter(authed)))
 	// Remote access, web mode: the visitor is admitted by a cookie the
