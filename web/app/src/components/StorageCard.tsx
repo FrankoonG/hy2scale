@@ -28,10 +28,11 @@ function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) 
     setMb(String(cur.max_mb));
   }, [seed]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = async (next = enabled) => {
+  // everything, the switch included, takes effect on Save
+  const save = async () => {
     setSaving(true);
     try {
-      await updateStorageSettings({ [kind]: { enabled: next, retention_days: Number(days) || 1, max_mb: Number(mb) || 1 } });
+      await updateStorageSettings({ [kind]: { enabled, retention_days: Number(days) || 1, max_mb: Number(mb) || 1 } });
       await qc.invalidateQueries({ queryKey: ['storageSettings'] });
       toast.success(t('storage.saved'));
     } catch (e: any) {
@@ -53,7 +54,7 @@ function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) 
     <FormStack maxWidth={520}>
       <Hint>{t(`storage.${kind}Hint`)}</Hint>
       <FormGroup label={t('storage.keep')}>
-        <Toggle checked={enabled} onChange={(e) => { setEnabled(e.target.checked); save(e.target.checked); }} data-testid={`storage-${kind}-enabled`} />
+        <Toggle checked={enabled} onChange={(e) => setEnabled(e.target.checked)} data-testid={`storage-${kind}-enabled`} />
       </FormGroup>
       <FormGrid>
         <FormGroup label={t('storage.retention')}>
@@ -65,7 +66,7 @@ function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) 
       </FormGrid>
       {kind === 'audit' && !!cur?.dropped && <div className="storage-warn">{t('storage.dropped', { n: cur.dropped })}</div>}
       <div className="button-row">
-        <Button variant="primary" onClick={() => save()} loading={saving}>{t('app.save')}</Button>
+        <Button variant="primary" onClick={save} loading={saving} data-testid={`storage-${kind}-save`}>{t('app.save')}</Button>
         <Button variant="danger" onClick={wipe} disabled={!cur?.used_bytes} data-testid={`storage-${kind}-wipe`}>{t('storage.wipe')}</Button>
       </div>
     </FormStack>
