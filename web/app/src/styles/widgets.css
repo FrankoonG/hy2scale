@@ -216,3 +216,4 @@
 .pub-endpoint code{font-family:var(--mono);font-size:12px}
 .pub-toggle{display:inline-flex;align-items:center;gap:8px}
 .pub-error{color:var(--red)}
+.pub-sub{padding:12px 20px 4px;font-size:12px;font-weight:600;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em}

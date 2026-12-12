@@ -7,8 +7,8 @@ import {
 import { OrderedList } from '@/components/OrderedList';
 import type { SystemForm } from './forms';
 import {
-  addRendezvousEndpoint, getRendezvous, removeRendezvousEndpoint, setMeshPublic, setNeverPublic, setRendezvousEndpoint,
-  type Rendezvous, type RendezvousEndpoint, type RendezvousKind,
+  addRendezvousEndpoint, getRendezvous, refreshPublicList, removeRendezvousEndpoint, setMeshPublic, setNeverPublic, setRendezvousEndpoint,
+  type GitHubAddress, type Rendezvous, type RendezvousEndpoint, type RendezvousKind,
 } from '@/api/mesh';
 
 const KINDS: RendezvousKind[] = ['dht', 'nostr', 'mqtt', 'stun'];
@@ -143,6 +143,10 @@ function Rendezvous() {
             )}
           </Card>
 
+          <GitHubCard data={data} onRefresh={async () => {
+            try { await refreshPublicList(); toast.success(t('pub.listChecked')); } catch (e) { fail(e); } finally { refresh(); }
+          }} />
+
           {KINDS.map((k) => {
             const rows = endpoints.filter((e) => e.kind === k);
             return (
@@ -173,5 +177,41 @@ function Rendezvous() {
         </FormStack>
       </Modal>
     </>
+  );
+}
+
+/** GitHub: where the public-services list and releases are fetched from. */
+function GitHubCard({ data, onRefresh }: { data: Rendezvous; onRefresh: () => Promise<void> }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const gh = data.github;
+  const when = (v: string | null) => (v ? new Date(v).toLocaleString() : '—');
+  const columns = (origin: string): Column<GitHubAddress>[] => [
+    { key: 'address', title: t('pub.endpoint'), render: (a) => (
+      <span className="pub-endpoint"><code>{a.origin ? origin : a.address}</code>{a.origin && <Badge variant="muted">{t('pub.origin')}</Badge>}</span>
+    ) },
+    { key: 'health', title: t('pub.health.title'), render: (a) => {
+      if (!a.health) return <span className="text-muted">{t('pub.health.unused')}</span>;
+      if (a.health.error) return <span className="pub-error" title={a.health.error}>{t('pub.health.failing')}</span>;
+      return <span className="mono">{a.health.latency_ms != null ? `${a.health.latency_ms} ms` : t('pub.health.ok')}</span>;
+    } },
+    { key: 'last', title: t('pub.lastOk'), render: (a) => (a.health?.last_ok ? <span className="mono">{new Date(a.health.last_ok).toLocaleTimeString()}</span> : '—') },
+  ];
+  return (
+    <Card title={t('pub.kind.github')} count={gh.raw.length + gh.release.length} noPadding
+      actions={<Button size="sm" loading={busy} data-testid="pub-list-check"
+        onClick={async () => { setBusy(true); try { await onRefresh(); } finally { setBusy(false); } }}>{t('pub.checkNow')}</Button>}>
+      <div className="pub-hint" data-testid="pub-list-state">
+        {gh.sequence > 0
+          ? t('pub.listState', { sequence: gh.sequence, expires: when(gh.expires) })
+          : t('pub.noList')}
+        {gh.last_check && <> · {t('pub.lastCheck', { time: when(gh.last_check) })}</>}
+        {gh.error && <> · <span className="pub-error" title={gh.error}>{t('pub.health.failing')}</span></>}
+      </div>
+      <div className="pub-sub">{t('pub.githubRaw')}</div>
+      <Table id="pub-github-raw" columns={columns('raw.githubusercontent.com')} paginate={false} rowKey={(a) => a.address} data={gh.raw} emptyText={t('pub.none')} />
+      <div className="pub-sub">{t('pub.githubRelease')}</div>
+      <Table id="pub-github-release" columns={columns('github.com')} paginate={false} rowKey={(a) => a.address} data={gh.release} emptyText={t('pub.none')} />
+    </Card>
   );
 }

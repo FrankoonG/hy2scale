@@ -104,9 +104,28 @@ export interface RendezvousEndpoint {
 
 export interface RendezvousNetwork { id: string; name: string; public: boolean }
 
+export interface GitHubAddress {
+  /** "origin" (GitHub itself) or a mirror template */
+  address: string;
+  origin: boolean;
+  health: RendezvousHealth | null;
+}
+
+/** The GitHub addresses (repository files, release downloads) and the list they brought. */
+export interface PublicGitHub {
+  raw: GitHubAddress[];
+  release: GitHubAddress[];
+  /** 0: no list accepted yet */
+  sequence: number;
+  expires: string | null;
+  last_check: string | null;
+  error: string;
+}
+
 export interface Rendezvous {
   /** this node never uses public services */
   never_public: boolean;
+  github: PublicGitHub;
   /** release builds cannot enable endpoints that need permission */
   permission_mode: 'release' | 'dev';
   endpoints: RendezvousEndpoint[];
@@ -115,6 +134,7 @@ export interface Rendezvous {
 
 const pub = '/mesh/public';
 export const getRendezvous = () => api<Rendezvous>(pub);
+export const refreshPublicList = () => api<void>(`${pub}/refresh`, { method: 'POST' });
 export const setNeverPublic = (never_public: boolean) =>
   api<void>(pub, { method: 'PATCH', body: JSON.stringify({ never_public }) });
 export const setRendezvousEndpoint = (id: string, enabled: boolean) =>
