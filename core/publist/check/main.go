@@ -25,8 +25,8 @@ func main() {
 			case len(l.Raw) == 0 || len(l.Release) == 0:
 				err = fmt.Errorf("[raw] and [release] need an address each")
 			default:
-				fmt.Printf("sequence %d, expires %s: raw %d, release %d, dht %d, nostr %d, mqtt %d, stun %d, deny %d\n",
-					l.Sequence, l.Expires.Format(time.RFC3339), len(l.Raw), len(l.Release), len(l.DHT), len(l.Nostr), len(l.MQTT), len(l.STUN), len(l.Deny))
+				fmt.Printf("sequence %d, expires %s: raw %d, release %d, ip %d, geoip %d, dht %d, nostr %d, mqtt %d, stun %d, deny %d\n",
+					l.Sequence, l.Expires.Format(time.RFC3339), len(l.Raw), len(l.Release), len(l.IP), len(l.GeoIP), len(l.DHT), len(l.Nostr), len(l.MQTT), len(l.STUN), len(l.Deny))
 			}
 		}
 	}

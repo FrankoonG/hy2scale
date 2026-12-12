@@ -1,11 +1,14 @@
 // Package publist is the list of public services: GitHub addresses (the
 // official origin and mirrors, for repository files and for release
-// downloads), Mainline DHT routers, Nostr relays, MQTT brokers, STUN servers
-// and denied hosts. The only addresses compiled in are GitHub's (BuiltinRaw,
-// BuiltinRelease); everything else, the GitHub addresses included, comes from
-// a list kept in the project's repository and published, signed, on the
-// branch Branch. Once a list has been accepted, its GitHub addresses decide
-// where later lists (and release downloads) come from.
+// downloads), Mainline DHT routers, Nostr relays, MQTT brokers, STUN servers,
+// public-IP lookups, GeoIP downloads and denied hosts.
+//
+// Three lists, in order of use: a local file of the user's own (unsigned;
+// the project is open source, nothing to hide), the newest signed list
+// accepted from the repository (published on the branch Branch), and the
+// built-in copy (default.txt, compiled in). Every service works from the
+// built-in list when no list can be fetched; an accepted list's GitHub
+// addresses decide where later lists (and release downloads) come from.
 //
 // The list is signed by the release workflow with the release signing key.
 // Mirrors are third parties: the signature keeps one from rewriting the list
@@ -19,6 +22,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/ed25519"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -59,25 +63,23 @@ const Origin = "origin"
 // use {url} (the official github.com URL) or {path} (the part after
 // github.com/).
 
-// BuiltinRaw are the addresses for repository files until a list has been
-// accepted (measured from mainland China, 2026-12-12).
-var BuiltinRaw = []string{
-	Origin,
-	"https://fastly.jsdelivr.net/gh/{repo}@{ref}/{path}",
-	"https://gcore.jsdelivr.net/gh/{repo}@{ref}/{path}",
-	"https://testingcf.jsdelivr.net/gh/{repo}@{ref}/{path}",
-	"https://gh-proxy.com/{url}",
-	"https://ghproxy.net/{url}",
+//go:embed default.txt
+var defaultText []byte
+
+// Default is the built-in list (default.txt, sequence 0).
+func Default() *List {
+	l, err := ParseSource(defaultText)
+	if err != nil {
+		panic("publist: built-in list: " + err.Error())
+	}
+	return l
 }
 
-// BuiltinRelease are the addresses for release downloads until a list has
-// been accepted.
-var BuiltinRelease = []string{
-	Origin,
-	"https://gh-proxy.com/{url}",
-	"https://gh.ddlc.top/{url}",
-	"https://ghfast.top/{url}",
-}
+// BuiltinRaw and BuiltinRelease are the built-in list's GitHub addresses.
+var (
+	BuiltinRaw     = Default().Raw
+	BuiltinRelease = Default().Release
+)
 
 // keys are the release signing keys by id (internal/buildsig carries the
 // same ones for binaries; keep both in step).
@@ -107,17 +109,23 @@ type Entry struct {
 
 // List is a parsed list.
 type List struct {
-	Sequence uint64     `json:"sequence"`
-	Expires  time.Time  `json:"expires"`
+	Sequence uint64    `json:"sequence"`
+	Expires  time.Time `json:"expires"`
 	// Raw: addresses for repository files; Release: for release downloads.
-	Raw      []string         `json:"raw"`
-	Release  []string         `json:"release"`
-	DHT      []netip.AddrPort `json:"dht"`
-	Nostr    []Entry          `json:"nostr"`
-	MQTT     []Entry          `json:"mqtt"`
-	STUN     []Entry          `json:"stun"`
+	Raw     []string         `json:"raw"`
+	Release []string         `json:"release"`
+	DHT     []netip.AddrPort `json:"dht"`
+	Nostr   []Entry          `json:"nostr"`
+	MQTT    []Entry          `json:"mqtt"`
+	STUN    []Entry          `json:"stun"`
 	// Deny are hosts that may not be used, custom endpoints included.
 	Deny []string `json:"deny"`
+	// IP are the public-IP lookup servers, in order ("stun:host:port" or
+	// an https URL whose answer holds the address).
+	IP []string `json:"ip"`
+	// GeoIP are the GeoIP database download URLs by name (dbip_city,
+	// dbip_asn, iplocate_country, iplocate_asn); {month} is YYYY-MM.
+	GeoIP map[string]string `json:"geoip"`
 }
 
 // SigFile is the signature asset.
@@ -130,8 +138,22 @@ type SigFile struct {
 // "expires RFC3339" at the top, then sections [github] [dht] [nostr] [mqtt]
 // [stun] [deny] with one item per line; "#" starts a comment. Unknown
 // sections and unknown flags are skipped so older clients read newer lists.
-// Sections: [raw] [release] [dht] [nostr] [mqtt] [stun] [deny].
+// Sections: [raw] [release] [dht] [nostr] [mqtt] [stun] [deny] [ip]
+// [geoip] ("name url" per line).
 func Parse(b []byte) (*List, error) {
+	l, err := ParseSource(b)
+	if err != nil {
+		return nil, err
+	}
+	if l.Sequence == 0 || l.Expires.IsZero() {
+		return nil, fmt.Errorf("%w: sequence and expires are required", ErrInvalid)
+	}
+	return l, nil
+}
+
+// ParseSource reads a list that may lack sequence and expires (the built-in
+// copy, a local file).
+func ParseSource(b []byte) (*List, error) {
 	if len(b) > MaxList {
 		return nil, fmt.Errorf("%w: too large", ErrInvalid)
 	}
@@ -224,6 +246,22 @@ func Parse(b []byte) (*List, error) {
 			default:
 				l.STUN = append(l.STUN, e)
 			}
+		case "ip":
+			if err := checkIP(item); err != nil {
+				return nil, bad(err.Error())
+			}
+			l.IP = append(l.IP, item)
+		case "geoip":
+			if len(fields) != 2 {
+				return nil, bad("geoip needs a name and a URL")
+			}
+			if u, err := url.Parse(fields[1]); err != nil || u.Scheme != "https" || u.Host == "" {
+				return nil, bad("geoip URL must be https")
+			}
+			if l.GeoIP == nil {
+				l.GeoIP = map[string]string{}
+			}
+			l.GeoIP[item] = fields[1]
 		case "deny":
 			h := strings.ToLower(strings.TrimSuffix(item, "."))
 			if h == "" || strings.ContainsAny(h, "/:@ ") && net.ParseIP(h) == nil {
@@ -235,10 +273,7 @@ func Parse(b []byte) (*List, error) {
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	if l.Sequence == 0 || l.Expires.IsZero() {
-		return nil, fmt.Errorf("%w: sequence and expires are required", ErrInvalid)
-	}
-	for _, c := range []int{len(l.Raw), len(l.Release), len(l.DHT), len(l.Nostr), len(l.MQTT), len(l.STUN), len(l.Deny)} {
+	for _, c := range []int{len(l.IP), len(l.GeoIP), len(l.Raw), len(l.Release), len(l.DHT), len(l.Nostr), len(l.MQTT), len(l.STUN), len(l.Deny)} {
 		if c > maxPerSection {
 			return nil, fmt.Errorf("%w: too many entries", ErrInvalid)
 		}
@@ -262,6 +297,21 @@ func checkGitHub(section, a string) error {
 	u, err := url.Parse(probe)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.ContainsAny(probe, "{}") {
 		return bad
+	}
+	return nil
+}
+
+func checkIP(a string) error {
+	if strings.HasPrefix(a, "stun:") {
+		host, port, err := net.SplitHostPort(strings.TrimPrefix(a, "stun:"))
+		if p, perr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || perr != nil || p == 0 {
+			return errors.New("ip server stun:host:port")
+		}
+		return nil
+	}
+	u, err := url.Parse(a)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return errors.New("ip server must be stun:host:port or https")
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package publist
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,25 +23,39 @@ type Health struct {
 
 // Status is what the updater knows.
 type Status struct {
-	// List is the accepted list (nil: none yet).
-	List *List `json:"list"`
+	// List is the list in use; Source says which: "local" (the user's own
+	// file), "signed" (accepted from the repository) or "builtin".
+	List   *List  `json:"list"`
+	Source string `json:"source"`
+	// Signed is the newest accepted signed list (nil: none yet).
+	Signed *List `json:"signed"`
+	// LocalError: the local file exists but cannot be read as a list.
+	LocalError string `json:"local_error"`
 	// Raw and Release are the GitHub addresses in use, in order.
 	Raw     []string `json:"raw"`
 	Release []string `json:"release"`
-	// Health by address (an address in both lists has one entry per use:
-	// "raw " or "release " + address).
+	// Health by use and address (HealthKey).
 	Health    map[string]*Health `json:"health"`
 	LastCheck *time.Time         `json:"last_check"`
 	Error     string             `json:"error"`
 }
 
-// Updater keeps the list current. Load and Save keep the last accepted list
-// (its exact bytes and signature); Apply receives every accepted list, the
-// saved one first. All callbacks are optional.
+// Sources of the list in use.
+const (
+	SourceLocal   = "local"
+	SourceSigned  = "signed"
+	SourceBuiltin = "builtin"
+)
+
+// Updater keeps the lists. Load and Save keep the last accepted signed list
+// (its exact bytes and signature); Local reads the user's own list (nil or
+// empty: none); Apply receives the list in use whenever it changes, first at
+// Restore. All callbacks are optional.
 type Updater struct {
 	Client *http.Client
 	Load   func() (text, sig []byte, err error)
 	Save   func(text, sig []byte) error
+	Local  func() ([]byte, error)
 	Apply  func(*List)
 	// Interval between checks (default 6h, with up to 10% jitter); Retry
 	// after a failed one (default 15m).
@@ -52,7 +67,12 @@ type Updater struct {
 	Active func() bool
 
 	mu        sync.Mutex
-	list      *List
+	builtin   *List
+	signed    *List
+	local     *List
+	localText []byte
+	localErr  string
+	applied   *List
 	health    map[string]*Health
 	lastCheck *time.Time
 	lastErr   string
@@ -74,7 +94,71 @@ func (u *Updater) client() *http.Client {
 	return http.DefaultClient
 }
 
-// Restore loads the kept list once (before Run or Refresh).
+// activeLocked: the list in use and its source.
+func (u *Updater) activeLocked() (*List, string) {
+	switch {
+	case u.local != nil:
+		return u.local, SourceLocal
+	case u.signed != nil:
+		return u.signed, SourceSigned
+	}
+	if u.builtin == nil {
+		u.builtin = Default()
+	}
+	return u.builtin, SourceBuiltin
+}
+
+// publish hands the list in use to Apply when it changed.
+func (u *Updater) publish() {
+	u.mu.Lock()
+	l, _ := u.activeLocked()
+	if l == u.applied {
+		u.mu.Unlock()
+		return
+	}
+	u.applied = l
+	u.mu.Unlock()
+	if u.Apply != nil {
+		u.Apply(l)
+	}
+}
+
+// readLocal (re)reads the user's own list; an unreadable one is not used.
+func (u *Updater) readLocal() {
+	if u.Local == nil {
+		return
+	}
+	text, err := u.Local()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if err != nil || len(bytes.TrimSpace(text)) == 0 {
+		u.local, u.localText, u.localErr = nil, nil, ""
+		return
+	}
+	if bytes.Equal(text, u.localText) {
+		return
+	}
+	u.localText = slices.Clone(text)
+	l, perr := ParseSource(text)
+	if perr != nil {
+		u.local, u.localErr = nil, perr.Error()
+		log.Printf("[publist] local list not used: %v", perr)
+		return
+	}
+	u.local, u.localErr = l, ""
+	log.Printf("[publist] using the local list")
+}
+
+// ReloadLocal re-reads the user's own list and applies the list in use if
+// it changed (cheap: a small file).
+func (u *Updater) ReloadLocal() {
+	u.Restore()
+	u.readLocal()
+	u.publish()
+}
+
+// Restore loads the kept signed list and the local one once (before Run
+// or Refresh) and applies the list in use.
 func (u *Updater) Restore() {
 	u.mu.Lock()
 	if u.loaded {
@@ -83,31 +167,34 @@ func (u *Updater) Restore() {
 	}
 	u.loaded = true
 	u.mu.Unlock()
-	if u.Load == nil {
-		return
+	if u.Load != nil {
+		if text, sig, err := u.Load(); err == nil && len(text) > 0 {
+			if l, err := Load(text, sig); err != nil {
+				log.Printf("[publist] kept list rejected: %v", err)
+			} else {
+				u.mu.Lock()
+				u.signed = l
+				u.mu.Unlock()
+			}
+		}
 	}
-	text, sig, err := u.Load()
-	if err != nil || len(text) == 0 {
-		return
-	}
-	l, err := Load(text, sig)
-	if err != nil {
-		log.Printf("[publist] kept list rejected: %v", err)
-		return
-	}
-	u.mu.Lock()
-	u.list = l
-	u.mu.Unlock()
-	if u.Apply != nil {
-		u.Apply(l)
-	}
+	u.readLocal()
+	u.publish()
 }
 
-// List is the accepted list (nil: none).
+// List is the list in use (never nil).
 func (u *Updater) List() *List {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.list
+	l, _ := u.activeLocked()
+	return l
+}
+
+// Signed is the newest accepted signed list (nil: none).
+func (u *Updater) Signed() *List {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.signed
 }
 
 // RawAddresses are the addresses for repository files, in order: the
@@ -127,15 +214,15 @@ func (u *Updater) ReleaseAddresses() []string {
 }
 
 func (u *Updater) rawLocked() []string {
-	if u.list != nil && len(u.list.Raw) > 0 {
-		return slices.Clone(u.list.Raw)
+	if l, _ := u.activeLocked(); len(l.Raw) > 0 {
+		return slices.Clone(l.Raw)
 	}
 	return slices.Clone(BuiltinRaw)
 }
 
 func (u *Updater) releaseLocked() []string {
-	if u.list != nil && len(u.list.Release) > 0 {
-		return slices.Clone(u.list.Release)
+	if l, _ := u.activeLocked(); len(l.Release) > 0 {
+		return slices.Clone(l.Release)
 	}
 	return slices.Clone(BuiltinRelease)
 }
@@ -144,7 +231,9 @@ func (u *Updater) releaseLocked() []string {
 func (u *Updater) Status() Status {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	s := Status{List: u.list, Raw: u.rawLocked(), Release: u.releaseLocked(), Health: map[string]*Health{}, LastCheck: u.lastCheck, Error: u.lastErr}
+	l, src := u.activeLocked()
+	s := Status{List: l, Source: src, Signed: u.signed, LocalError: u.localErr, Raw: u.rawLocked(), Release: u.releaseLocked(),
+		Health: map[string]*Health{}, LastCheck: u.lastCheck, Error: u.lastErr}
 	for k, h := range u.health {
 		c := *h
 		s.Health[k] = &c
@@ -224,6 +313,8 @@ func (u *Updater) Get(ctx context.Context, target string, limit int64) ([]byte, 
 // the accepted list stays.
 func (u *Updater) Refresh(ctx context.Context) error {
 	u.Restore()
+	u.readLocal()
+	u.publish()
 	var errs []error
 	for _, a := range u.RawAddresses() {
 		start := time.Now()
@@ -236,8 +327,9 @@ func (u *Updater) Refresh(ctx context.Context) error {
 		cancel()
 		var l *List
 		if err == nil {
-			l, err = Accept(text, sig, u.List(), u.now())
-			if errors.Is(err, ErrStale) && l.Sequence == u.List().Sequence {
+			cur := u.Signed()
+			l, err = Accept(text, sig, cur, u.now())
+			if errors.Is(err, ErrStale) && cur != nil && l.Sequence == cur.Sequence {
 				err, l = nil, nil // up to date
 			}
 		}
@@ -256,12 +348,10 @@ func (u *Updater) Refresh(ctx context.Context) error {
 				}
 			}
 			u.mu.Lock()
-			u.list = l
+			u.signed = l
 			u.mu.Unlock()
 			log.Printf("[publist] list %d accepted via %s", l.Sequence, a)
-			if u.Apply != nil {
-				u.Apply(l)
-			}
+			u.publish()
 		}
 		u.finish(nil)
 		return nil
@@ -291,7 +381,7 @@ func (u *Updater) finish(err error) {
 func (u *Updater) Stale(d time.Duration) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.list == nil || u.lastOK == nil || u.now().Sub(*u.lastOK) > d
+	return u.signed == nil || u.lastOK == nil || u.now().Sub(*u.lastOK) > d
 }
 
 // Run restores the kept list, then checks now and on schedule until ctx ends.
@@ -307,6 +397,8 @@ func (u *Updater) Run(ctx context.Context) {
 	for {
 		wait := interval + rand.N(interval/10+1)
 		if u.Active != nil && !u.Active() {
+			u.readLocal()
+			u.publish()
 			wait = time.Minute
 		} else if err := u.Refresh(ctx); err != nil {
 			wait = retry
