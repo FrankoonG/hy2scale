@@ -19,8 +19,9 @@ import (
 )
 
 // Automatic updates ("auto" mode): the databases are downloaded from the
-// official publishers, DB-IP Lite first (city + asn, monthly) and IPLocate
-// as the backup (country + asn, daily, no city). Checked shortly after the
+// publishers named by the public-services list ([geoip]), DB-IP Lite first
+// (city + asn, monthly) and IPLocate as the backup (country + asn, daily,
+// no city). Nothing is built in: without a list there is nothing to fetch. Checked shortly after the
 // start, then every 24 h; conditional requests skip unchanged files.
 
 // Modes.
@@ -38,27 +39,26 @@ type Sources struct {
 	IPLocateASN     string `json:"iplocate_asn"`
 }
 
-// DefaultSources are the official download locations.
-var DefaultSources = Sources{
-	DBIPCity:        "https://download.db-ip.com/free/dbip-city-lite-{month}.mmdb.gz",
-	DBIPASN:         "https://download.db-ip.com/free/dbip-asn-lite-{month}.mmdb.gz",
-	IPLocateCountry: "https://github.com/iplocate/ip-address-databases/raw/main/ip-to-country/ip-to-country.mmdb",
-	IPLocateASN:     "https://github.com/iplocate/ip-address-databases/raw/main/ip-to-asn/ip-to-asn.mmdb",
+// SourcesFromMap reads the public-services list's [geoip] section.
+func SourcesFromMap(m map[string]string) Sources {
+	return Sources{DBIPCity: m["dbip_city"], DBIPASN: m["dbip_asn"], IPLocateCountry: m["iplocate_country"], IPLocateASN: m["iplocate_asn"]}
 }
 
-// SourcesFromEnv is DefaultSources with HY2SCALE_GEOIP_SOURCES applied (for
-// tests only): a JSON object with any of the Sources keys, or the same as
-// "key=url,key=url". Keys left out keep their default.
-func SourcesFromEnv() Sources {
-	src := DefaultSources
+// Empty: no source at all.
+func (s Sources) Empty() bool { return s == Sources{} }
+
+// SourcesFromEnv is HY2SCALE_GEOIP_SOURCES (for tests only): a JSON object
+// with any of the Sources keys, or the same as "key=url,key=url"; ok false
+// when unset, and then the public-services list decides.
+func SourcesFromEnv() (src Sources, ok bool) {
 	v := strings.TrimSpace(os.Getenv("HY2SCALE_GEOIP_SOURCES"))
 	if v == "" {
-		return src
+		return src, false
 	}
 	if strings.HasPrefix(v, "{") {
 		if err := json.Unmarshal([]byte(v), &src); err != nil {
 			log.Printf("[geoip] HY2SCALE_GEOIP_SOURCES: %v", err)
-			return DefaultSources
+			return Sources{}, false
 		}
 	} else {
 		for _, kv := range strings.Split(v, ",") {
@@ -76,7 +76,7 @@ func SourcesFromEnv() Sources {
 		}
 	}
 	log.Printf("[geoip] sources overridden: %+v", src)
-	return src
+	return src, true
 }
 
 // AutoStatus is the "auto" block of GET /api/geoip/status. Times are RFC
@@ -116,7 +116,6 @@ type autoState struct {
 
 func (a *autoState) init() {
 	a.mode = ModeManual
-	a.sources = DefaultSources
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = http.ProxyFromEnvironment
 	t.DialContext = sockmark.Dialer(net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -124,11 +123,16 @@ func (a *autoState) init() {
 	a.now = time.Now
 }
 
-// SetSources replaces the download URLs.
+// SetSources replaces the download URLs; the first sources arriving in
+// auto mode start a check.
 func (s *Store) SetSources(src Sources) {
 	s.auto.mu.Lock()
+	first := s.auto.sources.Empty() && !src.Empty()
 	s.auto.sources = src
 	s.auto.mu.Unlock()
+	if first {
+		s.TriggerCheck()
+	}
 }
 
 // SetClock replaces the clock (tests: the month of the DB-IP files).
@@ -302,6 +306,13 @@ func (s *Store) check(ctx context.Context) {
 	a.mu.Lock()
 	src, now := a.sources, a.now().UTC()
 	a.mu.Unlock()
+	if src.Empty() {
+		s.updateAutoMeta(func(m *autoMeta) {
+			m.LastCheck = now.Format(time.RFC3339)
+			m.Error, m.Failed = "no public-services list yet", true
+		})
+		return
+	}
 	log.Printf("[geoip] checking for database updates")
 	updated := false
 	var errs []string

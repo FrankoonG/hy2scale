@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/sockmark"
@@ -52,30 +54,23 @@ const stunRetransmit = 1500 * time.Millisecond
 // maxAddrsPerServer limits how many resolved addresses of one host are tried.
 const maxAddrsPerServer = 2
 
-// DefaultServers is the built-in server list, tried in order. Global services
-// come first, China-oriented ones last; a failure moves on to the next entry.
-// Family-specific hosts are fine: an IPv4-only host simply fails (no AAAA)
-// for family 6 and is skipped.
-var DefaultServers = []string{
-	// Cloudflare anycast STUN; A + AAAA. Fastest answer in practice.
-	"stun:stun.cloudflare.com:3478",
-	// Google public STUN, a second operator for UDP; A + AAAA.
-	"stun:stun.l.google.com:19302",
-	// Cloudflare trace over HTTPS: TCP/443 fallback where UDP is filtered;
-	// A + AAAA; body is key=value lines with "ip=".
-	"https://www.cloudflare.com/cdn-cgi/trace",
-	// ipify (not Cloudflare-hosted, keeps HTTP from a single operator);
-	// api64 is the dual-stack name; plain-text body.
-	"https://api64.ipify.org",
-	// China-oriented entries last.
-	// Xiaomi STUN; IPv4 only (no AAAA, skipped for family 6).
-	"stun:stun.miwifi.com:3478",
-	// Mango TV (hitv.com) STUN; A + AAAA, a CN STUN with IPv6.
-	"stun:stun.hitv.com:3478",
-	// DNSPod (Tencent) per-family plain-text endpoints, as used by DDNS
-	// clients; ipv4.* has only A, ipv6.* only AAAA.
-	"https://ipv4.ddnspod.com",
-	"https://ipv6.ddnspod.com",
+// The default servers come from the public-services list ([ip]); nothing is
+// built in. Until a list has been accepted there are none, and detection
+// with no configured servers finds nothing.
+var defaults atomic.Pointer[[]string]
+
+// SetDefaults replaces the default servers (the list's, in order).
+func SetDefaults(servers []string) {
+	c := slices.Clone(servers)
+	defaults.Store(&c)
+}
+
+// Defaults are the default servers (nil before a list).
+func Defaults() []string {
+	if p := defaults.Load(); p != nil {
+		return slices.Clone(*p)
+	}
+	return nil
 }
 
 // Detect tries servers in order and returns the first valid address of the

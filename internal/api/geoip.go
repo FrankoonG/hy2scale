@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/FrankoonG/hy2scale/core/publist"
 	"github.com/FrankoonG/hy2scale/internal/app"
 	"github.com/FrankoonG/hy2scale/internal/geoip"
 )
@@ -33,7 +34,12 @@ func (s *Server) geoipRoutes(m *http.ServeMux) {
 		}
 		geoip.UserAgent = "hy2scale/" + Version
 		geoStore = geoip.New(dir)
-		geoStore.SetSources(geoip.SourcesFromEnv())
+		if src, ok := geoip.SourcesFromEnv(); ok {
+			geoStore.SetSources(src)
+		} else {
+			// the public-services list names the publishers
+			s.app.OnPublicList(func(l *publist.List) { geoStore.SetSources(geoip.SourcesFromMap(l.GeoIP)) })
+		}
 		geoStore.Load()
 		app.SetPolicyGeoIP(geoStore.PolicyGeoIP)
 		if s.app.Store().Get().GeoIPMode() == geoip.ModeAuto {

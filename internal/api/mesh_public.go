@@ -95,12 +95,17 @@ func (s *Server) meshPublic(h func(http.ResponseWriter, *http.Request, *mesh.Pub
 // meshPublicGitHub: the GitHub addresses in use (repository files, release
 // downloads) and the list they brought.
 type meshPublicGitHub struct {
-	Raw       []meshPublicAddress `json:"raw"`
-	Release   []meshPublicAddress `json:"release"`
-	Sequence  uint64              `json:"sequence"`
-	Expires   *time.Time          `json:"expires"`
-	LastCheck *time.Time          `json:"last_check"`
-	Error     string              `json:"error"`
+	Raw     []meshPublicAddress `json:"raw"`
+	Release []meshPublicAddress `json:"release"`
+	// Source of the list in use: local, signed or builtin; LocalError when
+	// the local file cannot be used.
+	Source     string `json:"source"`
+	LocalError string `json:"local_error"`
+	// Sequence and Expires of the newest accepted signed list (0: none).
+	Sequence  uint64     `json:"sequence"`
+	Expires   *time.Time `json:"expires"`
+	LastCheck *time.Time `json:"last_check"`
+	Error     string     `json:"error"`
 }
 
 type meshPublicAddress struct {
@@ -110,7 +115,7 @@ type meshPublicAddress struct {
 }
 
 func (s *Server) meshPublicGitHub() meshPublicGitHub {
-	out := meshPublicGitHub{Raw: []meshPublicAddress{}, Release: []meshPublicAddress{}}
+	out := meshPublicGitHub{Raw: []meshPublicAddress{}, Release: []meshPublicAddress{}, Source: publist.SourceBuiltin}
 	u := s.app.PublicList()
 	if u == nil {
 		return out
@@ -122,9 +127,10 @@ func (s *Server) meshPublicGitHub() meshPublicGitHub {
 	for _, a := range st.Release {
 		out.Release = append(out.Release, meshPublicAddress{Address: a, Origin: publist.IsOrigin(a), Health: st.Health[publist.HealthKey("release", a)]})
 	}
-	if st.List != nil {
-		e := st.List.Expires
-		out.Sequence, out.Expires = st.List.Sequence, &e
+	out.Source, out.LocalError = st.Source, st.LocalError
+	if st.Signed != nil {
+		e := st.Signed.Expires
+		out.Sequence, out.Expires = st.Signed.Sequence, &e
 	}
 	out.LastCheck, out.Error = st.LastCheck, st.Error
 	return out
@@ -137,11 +143,19 @@ type meshPublicNetwork struct {
 }
 
 func (s *Server) meshPublicGet(w http.ResponseWriter, r *http.Request, c *mesh.PublicCatalog) {
+	if u := s.app.PublicList(); u != nil {
+		u.ReloadLocal() // a local file edited by hand shows (and applies) at once
+	}
 	out := struct {
 		mesh.PublicCatalogView
 		Networks []meshPublicNetwork `json:"networks"`
 		GitHub   meshPublicGitHub    `json:"github"`
-	}{PublicCatalogView: c.Snapshot(), Networks: []meshPublicNetwork{}, GitHub: s.meshPublicGitHub()}
+		// IPServers: the list's public-IP lookups (used when none are configured).
+		IPServers []string `json:"ip_servers"`
+	}{PublicCatalogView: c.Snapshot(), Networks: []meshPublicNetwork{}, GitHub: s.meshPublicGitHub(), IPServers: []string{}}
+	if u := s.app.PublicList(); u != nil {
+		out.IPServers = append(out.IPServers, u.List().IP...)
+	}
 	if out.Endpoints == nil {
 		out.Endpoints = []mesh.PublicEndpoint{}
 	}

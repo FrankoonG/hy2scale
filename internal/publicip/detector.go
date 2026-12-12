@@ -69,7 +69,7 @@ func New(m *iface.Manager, h Host) *Detector {
 
 func (p *Detector) settings() (interval time.Duration, servers []string, method string) {
 	pc := p.host.Config()
-	interval, servers, method = 10*time.Minute, pubip.DefaultServers, "public"
+	interval, servers, method = 10*time.Minute, pubip.Defaults(), "public"
 	if pc != nil {
 		if pc.Interval >= 60 {
 			interval = time.Duration(pc.Interval) * time.Second
@@ -84,7 +84,7 @@ func (p *Detector) settings() (interval time.Duration, servers []string, method 
 	return
 }
 
-// Servers: the configured detection servers (the built-in list when none).
+// Servers: the configured detection servers (the public-services list's when none).
 func (p *Detector) Servers() []string {
 	_, servers, _ := p.settings()
 	return servers
