@@ -244,6 +244,87 @@ func (u *Updater) Status() Status {
 	return s
 }
 
+// Ranked orders addresses for a use by what this instance has measured, no
+// region assumed: those whose last try worked (within a day) by latency,
+// then the untried in list order, then those whose last try failed, the
+// longest-failed first (it may have recovered).
+func (u *Updater) Ranked(use string, addrs []string) []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	now := u.now()
+	type ranked struct {
+		addr  string
+		group int
+		key   int64
+		pos   int
+	}
+	rs := make([]ranked, len(addrs))
+	for i, a := range addrs {
+		r := ranked{addr: a, group: 1, pos: i}
+		if h := u.health[HealthKey(use, a)]; h != nil && h.Checked != nil {
+			switch {
+			case h.Error != "":
+				r.group, r.key = 2, h.Checked.UnixNano()
+			case h.LastOK != nil && now.Sub(*h.LastOK) < 24*time.Hour && h.LatencyMS != nil:
+				r.group, r.key = 0, *h.LatencyMS
+			}
+		}
+		rs[i] = r
+	}
+	slices.SortStableFunc(rs, func(a, b ranked) int {
+		if a.group != b.group {
+			return a.group - b.group
+		}
+		if a.key != b.key {
+			if a.key < b.key {
+				return -1
+			}
+			return 1
+		}
+		return a.pos - b.pos
+	})
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.addr
+	}
+	return out
+}
+
+// Probe reads the first n bytes of target (a Range request) and records
+// the time it took as the address's health for use; it measures how well
+// an address delivers, for ranking release downloads.
+func (u *Updater) Probe(ctx context.Context, use, address, target string, n int64) (time.Duration, error) {
+	start := time.Now()
+	err := func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", n-1))
+		ua := u.UserAgent
+		if ua == "" {
+			ua = "hy2scale"
+		}
+		req.Header.Set("User-Agent", ua)
+		resp, err := u.client().Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			return fmt.Errorf("status %d", resp.StatusCode)
+		}
+		got, err := io.Copy(io.Discard, io.LimitReader(resp.Body, n))
+		if err == nil && got < n && resp.ContentLength != got {
+			err = io.ErrUnexpectedEOF
+		}
+		return err
+	}()
+	took := time.Since(start)
+	u.Report(use, address, took, err)
+	return took, err
+}
+
 // HealthKey is the Status.Health key of an address in one use.
 func HealthKey(use, address string) string { return use + " " + address }
 
@@ -321,7 +402,7 @@ func (u *Updater) Refresh(ctx context.Context) error {
 	u.readLocal()
 	u.publish()
 	var errs []error
-	for _, a := range u.RawAddresses() {
+	for _, a := range u.Ranked("raw", u.RawAddresses()) {
 		r := u.tryRaw(ctx, a)
 		if r.err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", a, r.err))

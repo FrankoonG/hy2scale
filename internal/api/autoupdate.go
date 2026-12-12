@@ -122,7 +122,7 @@ func (s *Server) autoUpdateOnce(fromPeers bool) bool {
 		want = rel.Version
 		pl := s.app.PublicList()
 		var errs []error
-		for _, r := range rel.URLs {
+		for _, r := range s.rankReleases(context.Background(), rel.URLs) {
 			log.Printf("[auto-update] %s → %s from GitHub (%s)", Version, want, r.Address)
 			start := time.Now()
 			err := s.autoUpdateFrom("github", want, func(ctx context.Context, w io.Writer) error {

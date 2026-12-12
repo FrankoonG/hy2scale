@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -241,7 +242,7 @@ func (s *Server) fetchLatestRelease(ctx context.Context) (latestRelease, error) 
 	}
 	out := latestRelease{Asset: expectedAsset()}
 	var errs []error
-	for _, a := range u.RawAddresses() {
+	for _, a := range u.Ranked("raw", u.RawAddresses()) {
 		start := time.Now()
 		b, err := u.FetchRaw(ctx, a, publist.VersionFile, 64)
 		v := strings.TrimPrefix(strings.TrimSpace(string(b)), "v")
@@ -267,6 +268,58 @@ func (s *Server) fetchLatestRelease(ctx context.Context) (latestRelease, error) 
 		return out, errors.Join(errs...)
 	}
 	return rel, nil
+}
+
+// probeSize is what each release address delivers to be ranked.
+const probeSize = 256 << 10
+
+// rankReleases orders the download addresses by how fast each delivers the
+// first probeSize bytes here (measured now, all at once); those that fail
+// keep their order at the end. Only worth it before a download.
+func (s *Server) rankReleases(ctx context.Context, urls []release) []release {
+	if len(urls) < 2 {
+		return urls
+	}
+	u := s.publicList()
+	took := make([]time.Duration, len(urls))
+	ok := make([]bool, len(urls))
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i, r := range urls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d, err := u.Probe(pctx, "release", r.Address, r.URL, probeSize)
+			took[i], ok[i] = d, err == nil
+		}()
+	}
+	wg.Wait()
+	idx := make([]int, len(urls))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int {
+		switch {
+		case ok[a] != ok[b]:
+			if ok[a] {
+				return -1
+			}
+			return 1
+		case ok[a] && took[a] != took[b]:
+			if took[a] < took[b] {
+				return -1
+			}
+			return 1
+		}
+		return a - b
+	})
+	out := make([]release, len(urls))
+	for i, j := range idx {
+		out[i] = urls[j]
+	}
+	log.Printf("[upgrade] download order: %v", out)
+	return out
 }
 
 // fetchLatestReleaseAPI asks the GitHub API (origin only) for the latest
@@ -349,7 +402,9 @@ func (s *Server) startDownload(w http.ResponseWriter, r *http.Request) {
 	j.mu.Unlock()
 	j.broadcast(snapStart)
 
-	go j.runDownload(ctx, s.app.PublicList(), urls, expected)
+	go func() {
+		j.runDownload(ctx, s.app.PublicList(), s.rankReleases(ctx, urls), expected)
+	}()
 
 	writeJSON(w, snapStart)
 }
