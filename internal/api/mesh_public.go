@@ -12,8 +12,9 @@ import (
 )
 
 // Public services (internal/app/mesh_public.go, internal/app/publist.go).
-// The web UI shows only the switches and which list is in use; the API also
-// exposes the services and custom endpoints, for later use.
+// The web UI shows the switches (the node, each kind of service, each
+// network) and which list is in use; the API also exposes the services and
+// custom endpoints, for later use.
 
 func (s *Server) meshPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/mesh/public", s.meshPublic(s.meshPublicGet))
@@ -41,6 +42,18 @@ func (s *Server) meshPublicRoutes(m *http.ServeMux) {
 				return
 			}
 			meshPublicDone(w, c.SetNeverPublic(*req.NeverPublic))
+		}
+	}))
+	m.HandleFunc("PATCH /api/mesh/public/kinds/{kind}", s.meshPublic(func(w http.ResponseWriter, r *http.Request, c *mesh.PublicCatalog) {
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if meshBody(w, r, &req) {
+			if req.Enabled == nil {
+				http.Error(w, errMeshRequest.Error(), http.StatusBadRequest)
+				return
+			}
+			meshPublicDone(w, c.SetKindEnabled(mesh.PublicKind(r.PathValue("kind")), *req.Enabled))
 		}
 	}))
 	m.HandleFunc("POST /api/mesh/public/endpoints", s.meshPublic(func(w http.ResponseWriter, r *http.Request, c *mesh.PublicCatalog) {

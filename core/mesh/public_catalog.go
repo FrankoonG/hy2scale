@@ -58,6 +58,8 @@ type PublicCatalogConfig struct {
 	NeverPublic bool                   `yaml:"never_public,omitempty"`
 	Enabled     map[string]bool        `yaml:"enabled,omitempty"`
 	Custom      []PublicEndpointConfig `yaml:"custom,omitempty"`
+	// KindsOff are the kinds of service switched off as a whole.
+	KindsOff map[PublicKind]bool `yaml:"kinds_off,omitempty"`
 }
 
 type PublicCatalogOptions struct {
@@ -70,7 +72,22 @@ type PublicCatalogView struct {
 	NeverPublic    bool             `json:"never_public"`
 	PermissionMode string           `json:"permission_mode"`
 	Endpoints      []PublicEndpoint `json:"endpoints"`
+	Kinds          []PublicKindView `json:"kinds"`
 }
+
+// PublicKindView is one kind of service as a whole: on when it is not
+// switched off and at least one of its endpoints may be used and is enabled;
+// locked when none may be used (none at all, or all need permission in a
+// release build, or all denied).
+type PublicKindView struct {
+	Kind    PublicKind `json:"kind"`
+	Enabled bool       `json:"enabled"`
+	Locked  bool       `json:"locked"`
+	Count   int        `json:"count"`
+}
+
+// PublicKinds in display order.
+var PublicKinds = []PublicKind{PublicDHT, PublicNostr, PublicMQTT, PublicSTUN}
 
 type PublicCatalog struct {
 	mu      sync.RWMutex
@@ -195,6 +212,7 @@ func normalizeListedAddress(kind PublicKind, address string) (string, error) {
 func (config PublicCatalogConfig) clone() PublicCatalogConfig {
 	config.Enabled = maps.Clone(config.Enabled)
 	config.Custom = slices.Clone(config.Custom)
+	config.KindsOff = maps.Clone(config.KindsOff)
 	return config
 }
 
@@ -248,7 +266,78 @@ func (catalog *PublicCatalog) Snapshot() PublicCatalogView {
 	if catalog.options.Dev {
 		mode = "dev"
 	}
-	return PublicCatalogView{NeverPublic: catalog.config.NeverPublic, PermissionMode: mode, Endpoints: catalog.endpoints()}
+	endpoints := catalog.endpoints()
+	return PublicCatalogView{NeverPublic: catalog.config.NeverPublic, PermissionMode: mode, Endpoints: endpoints, Kinds: catalog.kinds(endpoints)}
+}
+
+func (catalog *PublicCatalog) kinds(endpoints []PublicEndpoint) []PublicKindView {
+	out := make([]PublicKindView, 0, len(PublicKinds))
+	for _, kind := range PublicKinds {
+		view := PublicKindView{Kind: kind, Locked: true}
+		for _, endpoint := range endpoints {
+			if endpoint.Kind != kind {
+				continue
+			}
+			view.Count++
+			if !catalog.locked(endpoint) {
+				view.Locked = false
+				if endpoint.Enabled && !catalog.config.KindsOff[kind] {
+					view.Enabled = true
+				}
+			}
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+// SetKindEnabled switches a kind of service as a whole. Switching it on also
+// enables each of its endpoints that may be used; a kind none of whose
+// endpoints may be used stays locked.
+func (catalog *PublicCatalog) SetKindEnabled(kind PublicKind, enabled bool) error {
+	if !slices.Contains(PublicKinds, kind) {
+		return ErrPublicInvalid
+	}
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
+	next := catalog.config.clone()
+	if !enabled {
+		if next.KindsOff[kind] {
+			return nil
+		}
+		if next.KindsOff == nil {
+			next.KindsOff = make(map[PublicKind]bool)
+		}
+		next.KindsOff[kind] = true
+		return catalog.commit(next)
+	}
+	usable := false
+	delete(next.KindsOff, kind)
+	for _, endpoint := range catalog.listed {
+		if endpoint.Kind != kind || catalog.locked(catalog.describe(endpoint)) {
+			continue
+		}
+		usable = true
+		if next.Enabled == nil {
+			next.Enabled = make(map[string]bool)
+		}
+		if endpoint.Enabled {
+			delete(next.Enabled, endpoint.ID) // the default
+		} else {
+			next.Enabled[endpoint.ID] = true
+		}
+	}
+	for index, entry := range next.Custom {
+		if entry.Kind != kind || catalog.locked(catalog.describe(catalog.customPublicEndpoint(entry))) {
+			continue
+		}
+		usable = true
+		next.Custom[index].Enabled = true
+	}
+	if !usable {
+		return ErrPublicLocked
+	}
+	return catalog.commit(next)
 }
 
 // ActiveEndpoints applies device policy. The caller still needs network-level opt-in.
@@ -258,7 +347,9 @@ func (catalog *PublicCatalog) ActiveEndpoints() []PublicEndpoint {
 	if catalog.config.NeverPublic {
 		return nil
 	}
-	return slices.DeleteFunc(catalog.endpoints(), func(endpoint PublicEndpoint) bool { return !endpoint.Enabled })
+	return slices.DeleteFunc(catalog.endpoints(), func(endpoint PublicEndpoint) bool {
+		return !endpoint.Enabled || catalog.config.KindsOff[endpoint.Kind]
+	})
 }
 
 // Changed closes after a committed policy update. Obtain it before reading policy to avoid missing updates.
