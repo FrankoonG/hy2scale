@@ -558,10 +558,10 @@ func (manager *Manager) editMembership(id string, edit func(*network, *Membershi
 }
 
 func (manager *Manager) ChangeMembership(id, kind, device, value, ipv4Range, myIPv4 string) error {
-	return manager.changeMembership(id, kind, device, value, ipv4Range, myIPv4, nil)
+	return manager.changeMembership(id, kind, device, value, ipv4Range, myIPv4)
 }
 
-func (manager *Manager) changeMembership(id, kind, device, value, ipv4Range, myIPv4 string, public *bool) error {
+func (manager *Manager) changeMembership(id, kind, device, value, ipv4Range, myIPv4 string) error {
 	return manager.editMembership(id, func(current *network, local *MembershipConfig, ledger *Membership) (bool, error) {
 		projection := ledger.State()
 		role := projection.Members[current.device]
@@ -586,12 +586,6 @@ func (manager *Manager) changeMembership(id, kind, device, value, ipv4Range, myI
 		switch kind {
 		case "settings":
 			settings := projection.Settings
-			if public != nil {
-				if role != RoleCreator && role != RoleAdmin {
-					return false, fmt.Errorf("%w: only the creator and admins can change public rendezvous", ErrMembershipForbidden)
-				}
-				settings.PublicDisabled = !*public
-			}
 			if value != "" {
 				settings.Name = value
 			}

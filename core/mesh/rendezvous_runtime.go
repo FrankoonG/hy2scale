@@ -13,10 +13,10 @@ func (current *network) publicEnabledLocked() bool {
 	if _, departed := current.membership.departure(current.device); departed {
 		return false
 	}
-	if pending := current.membershipState.PendingJoin; pending != nil && pending.Invite.Settings != nil {
-		return !pending.Invite.Settings.PublicDisabled
-	}
-	return !current.membership.State().Settings.PublicDisabled
+	// Public rendezvous is a device setting (the catalog's NeverPublic and its
+	// lanes), so every network uses it. Settings.PublicDisabled, still found in
+	// old signed memberships and invites, is ignored.
+	return true
 }
 
 func (current *network) rendezvousScopesLocked(now time.Time) []RendezvousScope {

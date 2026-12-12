@@ -150,39 +150,22 @@ func (s *Server) meshPublicGitHub() meshPublicGitHub {
 	return out
 }
 
-type meshPublicNetwork struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Public bool   `json:"public"`
-}
-
 func (s *Server) meshPublicGet(w http.ResponseWriter, r *http.Request, c *mesh.PublicCatalog) {
 	if u := s.app.PublicList(); u != nil {
 		u.ReloadLocal() // a local file edited by hand shows (and applies) at once
 	}
 	out := struct {
 		mesh.PublicCatalogView
-		Networks []meshPublicNetwork `json:"networks"`
 		GitHub   meshPublicGitHub    `json:"github"`
 		// IPServers: the list's public-IP lookups, STUN then HTTPS (used when
 		// the node names none).
 		IPServers []string `json:"ip_servers"`
-	}{PublicCatalogView: c.Snapshot(), Networks: []meshPublicNetwork{}, GitHub: s.meshPublicGitHub(), IPServers: []string{}}
+	}{PublicCatalogView: c.Snapshot(), GitHub: s.meshPublicGitHub(), IPServers: []string{}}
 	if u := s.app.PublicList(); u != nil {
 		out.IPServers = append(out.IPServers, u.List().IPLookups()...)
 	}
 	if out.Endpoints == nil {
 		out.Endpoints = []mesh.PublicEndpoint{}
-	}
-	if ctrl := s.app.Mesh().Controller(); ctrl != nil {
-		if views, err := ctrl.List(); err == nil {
-			for _, v := range views {
-				if v.State == "removed" || v.State == "left" {
-					continue
-				}
-				out.Networks = append(out.Networks, meshPublicNetwork{ID: v.ID, Name: v.Name, Public: v.Public})
-			}
-		}
 	}
 	writeJSON(w, out)
 }

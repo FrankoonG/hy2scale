@@ -107,6 +107,7 @@ func MembershipRights(role MembershipRole, memberCount int) []string {
 type MembershipSettings struct {
 	Name           string       `json:"name" yaml:"name"`
 	IPv4           netip.Prefix `json:"ipv4" yaml:"ipv4"`
+	// PublicDisabled is no longer used; kept so old memberships and invites parse.
 	PublicDisabled bool         `json:"public_disabled,omitempty" yaml:"public_disabled,omitempty"`
 }
 

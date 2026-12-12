@@ -183,7 +183,6 @@ func (controller *Controller) Join(invite string) (string, error) {
 }
 
 type NetworkPatch struct {
-	Public                         *bool
 	Name, IPv4Range, MyIPv4        *string
 	Enabled, AllowExit, AllowRelay *bool
 	DERP                           *[]string
@@ -196,7 +195,7 @@ func (controller *Controller) Patch(id string, patch NetworkPatch) error {
 	}
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
-	shared := patch.Name != nil || patch.IPv4Range != nil || patch.Public != nil
+	shared := patch.Name != nil || patch.IPv4Range != nil
 	local := patch.Enabled != nil || patch.AllowExit != nil || patch.AllowRelay != nil || patch.DERP != nil || patch.Exit != nil
 	if patch.MyIPv4 != nil && (shared || local) {
 		return controlError(ControlBadRequest, "my_ipv4 requires a separate PATCH request")
@@ -226,7 +225,7 @@ func (controller *Controller) Patch(id string, patch NetworkPatch) error {
 			}
 			return *pointer
 		}
-		err := controller.manager.changeMembership(id, "settings", "", value(patch.Name), value(patch.IPv4Range), value(patch.MyIPv4), patch.Public)
+		err := controller.manager.changeMembership(id, "settings", "", value(patch.Name), value(patch.IPv4Range), value(patch.MyIPv4))
 		if err == nil && controller.reconcile != nil {
 			controller.reconcile()
 		}

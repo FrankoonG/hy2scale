@@ -226,7 +226,7 @@ func (s *Server) meshPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Public     *bool           `json:"public"`
+		Public     *bool           `json:"public"` // refused: public rendezvous is a device setting
 		Name       *string         `json:"name"`
 		IPv4Range  *string         `json:"ipv4_range"`
 		MyIPv4     *string         `json:"my_ipv4"`
@@ -241,12 +241,16 @@ func (s *Server) meshPatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errMeshRequest.Error(), http.StatusBadRequest)
 		return
 	}
+	if req.Public != nil {
+		http.Error(w, "public rendezvous is a device setting: use /api/mesh/public", http.StatusBadRequest)
+		return
+	}
 	if _, ok := fields["my_ipv4"]; ok && len(fields) != 1 {
 		http.Error(w, "my_ipv4 requires a separate request", http.StatusBadRequest)
 		return
 	}
 	patch := mesh.NetworkPatch{Name: req.Name, IPv4Range: req.IPv4Range, MyIPv4: req.MyIPv4,
-		Enabled: req.Enabled, AllowExit: req.AllowExit, AllowRelay: req.AllowRelay, Public: req.Public}
+		Enabled: req.Enabled, AllowExit: req.AllowExit, AllowRelay: req.AllowRelay}
 	if req.DERP != nil {
 		var derp []string
 		if json.Unmarshal(req.DERP, &derp) != nil || derp == nil {

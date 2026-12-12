@@ -17,7 +17,6 @@ import (
 )
 
 type NetworkView struct {
-	Public      bool              `json:"public"`
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
 	Enabled     bool              `json:"enabled"`
@@ -281,7 +280,6 @@ func (manager *Manager) List() []NetworkView {
 		config := current.cfg
 		view := NetworkView{ID: current.id.RoomID.String(), Name: config.Name, Enabled: config.Enabled, AllowExit: config.AllowExit, AllowRelay: config.AllowRelay,
 			Exit: config.Exit, Device: current.device, IPv4Prefix: current.id.IPv4, IPv6Prefix: current.id.IPv6, State: "off", Members: []MemberView{}, DERP: append([]string{}, config.DERP...)}
-		view.Public = current.publicEnabledLocked()
 		if entry, departed := current.membership.departure(current.device); departed || current.membershipState.Left {
 			view.State = "left"
 			if departed {
@@ -290,7 +288,7 @@ func (manager *Manager) List() []NetworkView {
 				}
 				view.Departure = &MembershipEvent{Kind: entry.Change.Kind, Author: entry.Author, Target: current.device, At: entry.Clock.Physical, Valid: true}
 			}
-			view.Enabled, view.AllowExit, view.AllowRelay, view.Public, view.Exit = false, false, false, false, nil
+			view.Enabled, view.AllowExit, view.AllowRelay, view.Exit = false, false, false, nil
 			view.MyRights, view.Events = []string{}, []MembershipEvent{}
 			current.mu.Unlock()
 			views = append(views, view)
