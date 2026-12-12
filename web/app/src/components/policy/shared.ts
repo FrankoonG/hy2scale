@@ -23,7 +23,7 @@ export const FIELDS: FieldInfo[] = [
   { field: 'dst_ip', input: 'text', placeholder: '10.0.0.0/8' },
   { field: 'dst_port', input: 'text', placeholder: '443, 8000-9000' },
   { field: 'dst_domain', input: 'text', placeholder: 'example.com, =exact.com, ~keyword' },
-  { field: 'dst_geo', input: 'text', placeholder: 'CN, JP' },
+  { field: 'dst_geo', input: 'text', placeholder: 'JP, DE' },
   { field: 'dst_asn', input: 'text', placeholder: '13335' },
 ];
 export const fieldInfo = (f: CondField) => FIELDS.find((x) => x.field === f)!;
