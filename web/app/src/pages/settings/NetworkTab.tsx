@@ -1,6 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Card, Button, Input, Toggle, Select, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
-import { OrderedList } from '@/components/OrderedList';
+import { Card, Button, Input, Toggle, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
 import type { UISettings } from '@/api';
 import type { SystemForm } from './forms';
 
@@ -50,26 +49,6 @@ export default function NetworkTab({ sys, settings }: { sys: SystemForm; setting
                 placeholder={settings?.mdns_label || ''} suffix=".local" disabled={!v.mdns_enabled} data-testid="mdns-name" />
             </div>
           </div>
-        </FormGroup>
-
-        <SectionDivider>{t('settings.publicIp')}</SectionDivider>
-        <FormGroup label={t('settings.publicIpMethod')}>
-          <Select
-            value={v.public_method}
-            onChange={(e) => set('public_method', e.target.value === 'peer+public' ? 'peer+public' : 'public')}
-            options={[
-              { value: 'public', label: t('settings.publicIpMethodPublic') },
-              { value: 'peer+public', label: t('settings.publicIpMethodPeer') },
-            ]}
-          />
-        </FormGroup>
-        <FormGroup label={t('settings.publicIpInterval')}>
-          <Input type="number" min={60} value={v.public_interval} onChange={(e) => set('public_interval', e.target.value)} suffix="s" data-testid="public-ip-interval" />
-        </FormGroup>
-        <FormGroup label={t('settings.publicIpServers')} hint={t('settings.publicIpServersHint')}>
-          <OrderedList items={v.public_servers} onChange={(items) => set('public_servers', items)} options={[]}
-            placeholder="stun:host:3478 / https://..." addLabel={t('settings.publicIpAddServer')}
-            deleteTitle={t('app.delete')} testId="public-ip-servers" />
         </FormGroup>
 
         <Button variant="primary" className="align-start" onClick={() => sys.save('network')} loading={sys.saving === 'network'}>{t('app.save')}</Button>

@@ -83,10 +83,11 @@ function systemFrom(s?: UISettings): SystemValues {
 }
 
 /** System sub-pages, each saving only its own fields. */
-export type SystemSection = 'network' | 'dns' | 'nested' | 'update';
+export type SystemSection = 'network' | 'public' | 'dns' | 'nested' | 'update';
 const SECTION_KEYS: Record<SystemSection, (keyof SystemValues)[]> = {
-  network: ['relay_admin_passthrough', 'accept_punch', 'punch_portmap', 'punch_birthday', 'derp', 'accept_shared_users', 'path_loss_grace_s', 'public_method', 'public_interval', 'public_servers',
+  network: ['relay_admin_passthrough', 'accept_punch', 'punch_portmap', 'punch_birthday', 'derp', 'accept_shared_users', 'path_loss_grace_s',
     'public_host', 'mdns_enabled', 'mdns_name'],
+  public: ['public_method', 'public_interval', 'public_servers'],
   dns: ['dns', 'dns_resolver_enabled', 'dns_resolver_cache_ttl', 'dns_resolver_negative_ttl', 'dns_resolver_cache_size', 'dns_resolver_query_timeout_ms'],
   nested: NESTED_KEYS,
   update: ['auto_update_enabled', 'auto_update_time', 'auto_update_from_peers'],
@@ -113,7 +114,7 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
   const set = <K extends keyof SystemValues>(k: K, val: SystemValues[K]) => setV((p) => ({ ...p, [k]: val }));
 
   const payload = (sec: SystemSection): Partial<UISettings> | null => {
-    if (sec === 'network') {
+    if (sec === 'public') {
       const interval = Number(v.public_interval);
       if (!/^\d+$/.test(v.public_interval.trim()) || interval < 60) {
         toast.error(t('settings.publicIpIntervalInvalid'));
@@ -125,6 +126,9 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
         toast.error(t('settings.publicIpServerInvalid', { v: badServer }));
         return null;
       }
+      return { public_ip: { method: v.public_method, interval, servers } };
+    }
+    if (sec === 'network') {
       const host = v.public_host.trim();
       if (host && !/^(\[[0-9a-fA-F:.]+\]|[0-9a-fA-F:.]*:[0-9a-fA-F:.]*|[A-Za-z0-9.-]+)$/.test(host)) {
         toast.error(t('settings.publicHostInvalid'));
@@ -146,7 +150,6 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
         accept_shared_users: v.accept_shared_users,
         derp: v.derp,
         path_loss_grace_s: intOr(v.path_loss_grace_s, 'path_loss_grace_s'),
-        public_ip: { method: v.public_method, interval, servers },
       };
     }
     if (sec === 'dns') {
@@ -183,7 +186,7 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
     setSaving(sec);
     try {
       const { public_ip, ...node } = body;
-      await api.updateNodeSettings(node);
+      if (Object.keys(node).length > 0) await api.updateNodeSettings(node);
       if (public_ip) await api.updatePublicIPSettings(public_ip);
       toast.success(t('settings.savedHot'));
       saved.current = sec;

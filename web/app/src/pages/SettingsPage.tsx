@@ -8,6 +8,7 @@ import { useAuthStore } from '@/store/auth';
 import { useSystemForm, useWebForm, usePasswordForm } from './settings/forms';
 import NetworkTab from './settings/NetworkTab';
 import DnsTab from './settings/DnsTab';
+import PublicTab from './settings/PublicTab';
 import NestedTab from './settings/NestedTab';
 import WebTab from './settings/WebTab';
 import AccountTab from './settings/AccountTab';
@@ -16,7 +17,7 @@ import MaintenanceTab from './settings/MaintenanceTab';
 import StorageTab from './settings/StorageTab';
 import AboutTab from './settings/AboutTab';
 
-type SettingsTab = 'network' | 'dns' | 'nested' | 'web' | 'storage' | 'account' | 'upgrade' | 'maintenance' | 'about';
+type SettingsTab = 'network' | 'dns' | 'public' | 'nested' | 'web' | 'storage' | 'account' | 'upgrade' | 'maintenance' | 'about';
 
 export default function SettingsPage() {
   const { t } = useTranslation();
@@ -39,6 +40,7 @@ export default function SettingsPage() {
   const pages: [SettingsTab, string][] = [
     ['network', t('settings.network')],
     ['dns', t('settings.dnsTab')],
+    ['public', t('settings.publicTab')],
     ['nested', t('settings.nestedTab')],
     ['web', t('settings.web')],
     ['storage', t('settings.storage')],
@@ -53,6 +55,7 @@ export default function SettingsPage() {
     switch (activeTab) {
       case 'network': return <NetworkTab sys={sys} settings={settingsQ.data} />;
       case 'dns': return <DnsTab sys={sys} />;
+      case 'public': return <PublicTab sys={sys} />;
       case 'nested': return <NestedTab sys={sys} />;
       case 'web': return <WebTab web={web} />;
       case 'storage': return <StorageTab />;

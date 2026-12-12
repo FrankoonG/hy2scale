@@ -21,6 +21,7 @@ import LogsPage from '@/pages/LogsPage';
 import ToolsPage from '@/pages/ToolsPage';
 import AuditPage from '@/pages/AuditPage';
 import FeatureGate from '@/components/FeatureGate';
+import PageBoundary from '@/components/PageBoundary';
 
 function AuthenticatedRoutes() {
   const setNode = useNodeStore((s) => s.setNode);
@@ -28,6 +29,7 @@ function AuthenticatedRoutes() {
   const setPathStatus = useNodeStore((s) => s.setPathStatus);
   const node = useNodeStore((s) => s.node);
   const navigate = useNavigate();
+  const location = useLocation();
 
   // Browser tab title — `<self node_id> - HY2 SCALE` once we know who we
   // are; static "HY2 SCALE" until the API call returns.
@@ -81,22 +83,24 @@ function AuthenticatedRoutes() {
 
   return (
     <MainLayout>
-      <Routes>
-        <Route path="/overview" element={<OverviewPage />} />
-        <Route path="/nodes" element={<NodesPage />} />
-        <Route path="/members" element={<MembersPage />} />
-        <Route path="/interfaces" element={<InterfacesPage />} />
-        <Route path="/users" element={<UsersPage />} />
-        <Route path="/proxies" element={<ProxiesPage />} />
-        <Route path="/endpoints" element={<EndpointsPage />} />
-        <Route path="/rules" element={<RulesPage />} />
-        <Route path="/tls" element={<TLSPage />} />
-        <Route path="/tools" element={<ToolsPage />} />
-        <Route path="/audit" element={<FeatureGate feature="audit"><AuditPage /></FeatureGate>} />
-        <Route path="/logs" element={<FeatureGate feature="logs"><LogsPage /></FeatureGate>} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/overview" replace />} />
-      </Routes>
+      <PageBoundary resetKey={location.pathname}>
+        <Routes>
+          <Route path="/overview" element={<OverviewPage />} />
+          <Route path="/nodes" element={<NodesPage />} />
+          <Route path="/members" element={<MembersPage />} />
+          <Route path="/interfaces" element={<InterfacesPage />} />
+          <Route path="/users" element={<UsersPage />} />
+          <Route path="/proxies" element={<ProxiesPage />} />
+          <Route path="/endpoints" element={<EndpointsPage />} />
+          <Route path="/rules" element={<RulesPage />} />
+          <Route path="/tls" element={<TLSPage />} />
+          <Route path="/tools" element={<ToolsPage />} />
+          <Route path="/audit" element={<FeatureGate feature="audit"><AuditPage /></FeatureGate>} />
+          <Route path="/logs" element={<FeatureGate feature="logs"><LogsPage /></FeatureGate>} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/overview" replace />} />
+        </Routes>
+      </PageBoundary>
     </MainLayout>
   );
 }
