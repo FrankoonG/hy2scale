@@ -14,7 +14,6 @@ import { usePageViewStore, isTopoPage } from '@/store/pageView';
 import BrandLogo from '@/components/login/BrandLogo';
 import { playAppEnter, takeHandoff } from '@/hooks/authTransition';
 import { SELF_KEY } from '@/utils/nodeKeys';
-import { useStoredFeatures } from '@/components/FeatureGate';
 
 // Sidebar icons: one per page, matching what the page manages.
 const icons: Record<string, IconComponent> = {
@@ -62,8 +61,6 @@ export default function MainLayout({ children }: { children: ReactNode }) {
   const toggleCollapsed = () => setCollapsedPref((v) => !v);
 
   const forcePasswordChange = useAuthStore((s) => s.forcePasswordChange);
-  // Logs and audit stay greyed out while this node does not keep them.
-  const stored = useStoredFeatures();
   const activePage = navKeys.find((k) => location.pathname.startsWith(navPaths[k])) || 'overview';
   const views = usePageViewStore((s) => s.views);
   const toggleView = usePageViewStore((s) => s.toggle);
@@ -95,7 +92,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
       key,
       label: t(`nav.${key}` as any),
       icon: <Icon />,
-      disabled: (forcePasswordChange && key !== 'settings') || ((key === 'logs' || key === 'audit') && stored.loaded && !stored[key]),
+      disabled: forcePasswordChange && key !== 'settings',
     };
   };
   const sidebarSections = navGroups.map((g) => ({

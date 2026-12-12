@@ -6,6 +6,7 @@ import * as api from '@/api';
 import type { LogEntry } from '@/api';
 import { useNodeStore } from '@/store/node';
 import ResponsiveActions from '@/components/ResponsiveActions';
+import { StorageButton } from '@/components/StorageCard';
 import { downloadBlob } from '@/utils/download';
 
 const MAX = 5000;
@@ -221,6 +222,7 @@ export default function LogsPage() {
               options={[{ value: '', label: t('logs.allSources') }, ...sources.map((s) => ({ value: s, label: s }))]}
             />
             <Input className="logs-search" value={query} placeholder={t('logs.search')} onChange={(e) => setQuery(e.target.value)} data-testid="logs-search" />
+            <StorageButton kind="logs" />
             <Button size="sm" onClick={refresh} loading={refreshing} data-testid="logs-refresh">{t('logs.refresh')}</Button>
             <Button size="sm" onClick={download} disabled={!shown.length} data-testid="logs-download">{t('logs.download')}</Button>
           </ResponsiveActions>

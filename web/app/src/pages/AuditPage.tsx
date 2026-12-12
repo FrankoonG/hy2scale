@@ -13,6 +13,7 @@ import {
 import { GeoDetails, IPFlag } from '@/components/CountryFlag';
 import { useGeo, hostOf, isIPLiteral } from '@/hooks/useGeo';
 import { fmtBytes } from '@/hooks/useFormat';
+import { StorageButton } from '@/components/StorageCard';
 
 /*
  * Audit: the flows this node handled, newest first. Filters run on the node;
@@ -211,6 +212,7 @@ export default function AuditPage() {
           <Toggle size="sm" className="audit-auto" checked={auto} onChange={(e) => setAuto(e.target.checked)} label={t('audit.autoRefresh')} />
           <Button onClick={refresh} loading={loading && !records.length} data-testid="audit-refresh">{t('audit.refresh')}</Button>
           <Button onClick={() => { window.location.href = auditExportUrl(filter, 'csv'); }} data-testid="audit-export">{t('audit.exportCsv')}</Button>
+          <StorageButton kind="audit" />
         </div>
         <div className="audit-filters">
           <div className="audit-user" data-testid="audit-user">

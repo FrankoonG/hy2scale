@@ -1,0 +1,106 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Card, FormGrid, FormGroup, FormStack, Hint, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
+import { getStorageSettings, updateStorageSettings, wipeStorage, type StorageKind } from '@/api/storage';
+import { fmtBytes } from '@/hooks/useFormat';
+import type { StoredFeature } from './FeatureGate';
+
+const useStorage = () => useQuery({ queryKey: ['storageSettings'], queryFn: getStorageSettings });
+
+/** Whether, how long and how much this node keeps of logs or audit records. */
+function StorageForm({ kind, cur }: { kind: StoredFeature; cur?: StorageKind }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const qc = useQueryClient();
+  // start from what the server said (no flash in a dialog opened later)
+  const [enabled, setEnabled] = useState(() => !!cur?.enabled);
+  const [days, setDays] = useState(() => (cur ? String(cur.retention_days) : ''));
+  const [mb, setMb] = useState(() => (cur ? String(cur.max_mb) : ''));
+  const [saving, setSaving] = useState(false);
+  // Seed from the server once it answers (and after each save).
+  const seed = cur ? `${cur.enabled}/${cur.retention_days}/${cur.max_mb}` : '';
+  useEffect(() => {
+    if (!cur) return;
+    setEnabled(cur.enabled);
+    setDays(String(cur.retention_days));
+    setMb(String(cur.max_mb));
+  }, [seed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async (next = enabled) => {
+    setSaving(true);
+    try {
+      await updateStorageSettings({ [kind]: { enabled: next, retention_days: Number(days) || 1, max_mb: Number(mb) || 1 } });
+      await qc.invalidateQueries({ queryKey: ['storageSettings'] });
+      toast.success(t('storage.saved'));
+    } catch (e: any) {
+      toast.error(String(e.message || e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const wipe = async () => {
+    if (!await confirm({ title: t(`storage.${kind}`), message: t(`storage.wipeConfirm.${kind}`), danger: true, confirmText: t('storage.wipe') })) return;
+    try {
+      await wipeStorage(kind);
+      qc.invalidateQueries({ queryKey: ['storageSettings'] });
+      toast.success(t('storage.wiped'));
+    } catch (e: any) { toast.error(String(e.message || e)); }
+  };
+
+  return (
+    <FormStack maxWidth={520}>
+      <Hint>{t(`storage.${kind}Hint`)}</Hint>
+      <FormGroup label={t('storage.keep')}>
+        <Toggle checked={enabled} onChange={(e) => { setEnabled(e.target.checked); save(e.target.checked); }} data-testid={`storage-${kind}-enabled`} />
+      </FormGroup>
+      <FormGrid>
+        <FormGroup label={t('storage.retention')}>
+          <Input type="number" min={1} max={3650} value={days} onChange={(e) => setDays(e.target.value)} suffix={t('storage.days')} />
+        </FormGroup>
+        <FormGroup label={t('storage.maxSize')}>
+          <Input type="number" min={1} value={mb} onChange={(e) => setMb(e.target.value)} suffix="MB" />
+        </FormGroup>
+      </FormGrid>
+      {kind === 'audit' && !!cur?.dropped && <div className="storage-warn">{t('storage.dropped', { n: cur.dropped })}</div>}
+      <div className="button-row">
+        <Button variant="primary" onClick={() => save()} loading={saving}>{t('app.save')}</Button>
+        <Button variant="danger" onClick={wipe} disabled={!cur?.used_bytes} data-testid={`storage-${kind}-wipe`}>{t('storage.wipe')}</Button>
+      </div>
+    </FormStack>
+  );
+}
+
+function Used({ cur }: { cur?: StorageKind }) {
+  const { t } = useTranslation();
+  return cur ? <span className="muted" data-testid="storage-used">{t('storage.used', { size: fmtBytes(cur.used_bytes || 0) })}</span> : null;
+}
+
+/** The storage settings of logs or audit as a card (the page while it is off). */
+export function StorageCard({ kind }: { kind: StoredFeature }) {
+  const { t } = useTranslation();
+  const cur = useStorage().data?.[kind];
+  return (
+    <Card title={t(`storage.${kind}`)} actions={<Used cur={cur} />}>
+      <StorageForm kind={kind} cur={cur} />
+    </Card>
+  );
+}
+
+/** A toolbar button opening the storage settings of logs or audit. */
+export function StorageButton({ kind }: { kind: StoredFeature }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const cur = useStorage().data?.[kind];
+  return (
+    <>
+      <Button onClick={() => setOpen(true)} data-testid={`storage-${kind}-open`}>{t('storage.openSettings')}</Button>
+      <Modal open={open} onClose={() => setOpen(false)}
+        title={<>{t('storage.openSettings')} <Used cur={cur} /></>}
+        footer={<Button onClick={() => setOpen(false)}>{t('app.close')}</Button>}>
+        <StorageForm kind={kind} cur={cur} />
+      </Modal>
+    </>
+  );
+}
