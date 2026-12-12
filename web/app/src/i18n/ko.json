@@ -1679,6 +1679,7 @@
   "pub.source.builtin": "내장 목록 사용 중",
   "pub.localInvalid": "로컬 목록이 잘못됨",
   "pub.listDefaults": "목록의 서버:",
+  "pub.health.stale": "최근 확인 안 함",
   "pub.add": "추가",
   "pub.address": "주소",
   "pub.allowed": "허용",

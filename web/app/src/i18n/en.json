@@ -1679,6 +1679,7 @@
   "pub.source.builtin": "Using the built-in list",
   "pub.localInvalid": "Local list invalid",
   "pub.listDefaults": "From the list:",
+  "pub.health.stale": "Not checked lately",
   "pub.add": "Add",
   "pub.address": "Address",
   "pub.allowed": "Allowed",

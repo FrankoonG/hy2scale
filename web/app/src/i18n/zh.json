@@ -1679,6 +1679,7 @@
   "pub.source.builtin": "使用内置名单",
   "pub.localInvalid": "本地名单无效",
   "pub.listDefaults": "名单中的服务器：",
+  "pub.health.stale": "最近未检查",
   "pub.add": "添加",
   "pub.address": "地址",
   "pub.allowed": "允许",
