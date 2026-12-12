@@ -1,9 +1,7 @@
 package app
 
 import (
-	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -19,17 +17,14 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/FrankoonG/hy2scale/core/mesh"
+	"github.com/FrankoonG/hy2scale/core/publist"
 )
 
 // Public rendezvous: public services (DHT, Nostr relays, MQTT brokers, STUN)
 // that let members meet when they share no hy2scale node. The node uses the
 // same catalog as the desktop client; its settings live in
-// <data>/mesh/public.yaml.
-
-// MeshDenyListKey verifies the maintainers' signed list of disabled endpoints.
-// TODO(owner): replace this placeholder with the maintainers' offline key
-// (the desktop client carries the same placeholder).
-var MeshDenyListKey = "ycyM8Or07J0p7SEh2P9LFxf6mch8BWKZTp4CtGcGMZE="
+// <data>/mesh/public.yaml. The services themselves come from the signed
+// public-services list (core/publist), kept in <data>/public-services.txt.
 
 // ErrMeshPublicUnavailable: the saved public settings could not be loaded.
 var ErrMeshPublicUnavailable = errors.New("public rendezvous configuration unavailable")
@@ -58,15 +53,9 @@ func newMeshPublic(dataDir string) *meshPublic {
 			p.file = meshPublicFile{}
 		}
 	}
-	key, err := base64.StdEncoding.Strict().DecodeString(MeshDenyListKey)
-	if err == nil && len(key) != ed25519.PublicKeySize {
-		err = mesh.ErrPublicDenyInvalid
-	}
-	options := mesh.PublicCatalogOptions{Dev: meshPermissionMode == "dev", DenyListKey: key, Save: p.saveCatalog}
-	if err == nil {
-		p.catalog, err = mesh.NewPublicCatalog(p.file.Catalog, options)
-	}
-	if err != nil {
+	options := mesh.PublicCatalogOptions{Dev: meshPermissionMode == "dev", Save: p.saveCatalog}
+	var err error
+	if p.catalog, err = mesh.NewPublicCatalog(p.file.Catalog, options); err != nil {
 		log.Printf("[mesh] public rendezvous disabled: %v", err)
 		p.unavailable = true
 		options.Save = func(mesh.PublicCatalogConfig) error { return ErrMeshPublicUnavailable }
@@ -114,7 +103,6 @@ func (p *meshPublic) saveCatalog(c mesh.PublicCatalogConfig) error {
 
 func (p *meshPublic) dhtOptions() mesh.DHTOptions {
 	return mesh.DHTOptions{
-		UseDefaultRouters: true,
 		LoadRoutingTable: func() ([]mesh.DHTNode, error) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
@@ -156,6 +144,25 @@ func (p *meshPublic) saveRouting(observed []mesh.DHTNode) error {
 	next := p.file
 	next.Routing = table
 	return p.writeLocked(next)
+}
+
+// MeshList converts the public-services list for the catalog.
+func MeshList(l *publist.List) mesh.PublicList {
+	var out mesh.PublicList
+	if l == nil {
+		return out
+	}
+	out.DHTRouters = slices.Clone(l.DHT)
+	out.DenyHosts = slices.Clone(l.Deny)
+	add := func(kind mesh.PublicKind, entries []publist.Entry) {
+		for _, e := range entries {
+			out.Entries = append(out.Entries, mesh.PublicListEntry{Kind: kind, Address: e.Address, NeedsPermission: e.NeedsPermission})
+		}
+	}
+	add(mesh.PublicNostr, l.Nostr)
+	add(mesh.PublicMQTT, l.MQTT)
+	add(mesh.PublicSTUN, l.STUN)
+	return out
 }
 
 // newMeshPublicLane builds a live lane for an MQTT broker or a Nostr relay.

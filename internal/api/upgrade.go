@@ -3,15 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/publist"
 	"github.com/FrankoonG/hy2scale/internal/buildsig"
 	"github.com/FrankoonG/hy2scale/internal/selfupdate"
 )
@@ -60,7 +63,8 @@ type upgradeJob struct {
 	BytesTotal  int64   `json:"bytes_total"`
 	Error       string  `json:"error,omitempty"`
 
-	filePath string // local path to downloaded tarball (state=ready)
+	filePath string    // local path to downloaded tarball (state=ready)
+	urls     []release // where the checked release can be downloaded, in order
 	cancel   context.CancelFunc
 
 	// SSE subscribers — fan out a snapshot on every state mutation. Slow
@@ -164,18 +168,23 @@ func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	rel, err := fetchLatestRelease(ctx)
+	rel, err := s.fetchLatestRelease(ctx)
 	if err != nil {
 		j.markError(err.Error())
 		http.Error(w, err.Error(), 502)
 		return
 	}
-	latest, wanted, url, size := rel.Version, rel.Asset, rel.URL, rel.Size
+	latest, wanted, size := rel.Version, rel.Asset, rel.Size
+	url := ""
+	if len(rel.URLs) > 0 {
+		url = rel.URLs[0].URL
+	}
 
 	j.mu.Lock()
 	j.Latest = latest
 	j.Asset = wanted
 	j.DownloadURL = url
+	j.urls = rel.URLs
 	j.BytesTotal = size
 	j.State = upgradeStateIdle
 	snap := j.snapshotLocked()
@@ -198,15 +207,71 @@ func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 // latestRelease: the latest stable release and this platform's asset of it
-// (URL "" when it has none).
+// (URLs empty when it has none): one URL per GitHub address, in order.
 type latestRelease struct {
-	Version, Asset, URL string
-	Size                int64
+	Version, Asset string
+	URLs           []release
+	Size           int64
 }
 
-// fetchLatestRelease asks GitHub for the latest stable release
-// (/releases/latest leaves prereleases out).
-func fetchLatestRelease(ctx context.Context) (latestRelease, error) {
+// release is one place to download the asset from.
+type release struct{ Address, URL string }
+
+var releaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// publicList: the public-services list keeper (a bare one before Run).
+func (s *Server) publicList() *publist.Updater {
+	if u := s.app.PublicList(); u != nil {
+		return u
+	}
+	return &publist.Updater{UserAgent: "hy2scale/" + Version}
+}
+
+// fetchLatestRelease finds the latest stable release: its version from the
+// version file on the public-services branch through the raw addresses, its
+// download through the release addresses (the official origin and mirrors,
+// from the public-services list). Without a version file it asks the GitHub
+// API.
+func (s *Server) fetchLatestRelease(ctx context.Context) (latestRelease, error) {
+	u := s.publicList()
+	if s.app.PublicList() != nil && u.Stale(24*time.Hour) {
+		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		u.Refresh(rctx)
+		cancel()
+	}
+	out := latestRelease{Asset: expectedAsset()}
+	var errs []error
+	for _, a := range u.RawAddresses() {
+		start := time.Now()
+		b, err := u.FetchRaw(ctx, a, publist.VersionFile, 64)
+		v := strings.TrimPrefix(strings.TrimSpace(string(b)), "v")
+		if err == nil && !releaseVersion.MatchString(v) {
+			err = fmt.Errorf("bad version file")
+		}
+		u.Report("raw", a, time.Since(start), err)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %v", a, err))
+			continue
+		}
+		out.Version = v
+		for _, r := range u.ReleaseAddresses() {
+			if target, err := publist.ReleaseURL(r, publist.ReleaseAsset("v"+v, out.Asset)); err == nil {
+				out.URLs = append(out.URLs, release{r, target})
+			}
+		}
+		return out, nil
+	}
+	rel, err := fetchLatestReleaseAPI(ctx)
+	if err != nil {
+		errs = append(errs, err)
+		return out, errors.Join(errs...)
+	}
+	return rel, nil
+}
+
+// fetchLatestReleaseAPI asks the GitHub API (origin only) for the latest
+// stable release (/releases/latest leaves prereleases out).
+func fetchLatestReleaseAPI(ctx context.Context) (latestRelease, error) {
 	var out latestRelease
 	req, _ := http.NewRequestWithContext(ctx, "GET", githubLatestURL, nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -236,7 +301,7 @@ func fetchLatestRelease(ctx context.Context) (latestRelease, error) {
 	out.Asset = expectedAsset()
 	for _, a := range rel.Assets {
 		if a.Name == out.Asset {
-			out.URL, out.Size = a.BrowserDownloadURL, a.Size
+			out.URLs, out.Size = []release{{publist.Origin, a.BrowserDownloadURL}}, a.Size
 			break
 		}
 	}
@@ -276,7 +341,7 @@ func (s *Server) startDownload(w http.ResponseWriter, r *http.Request) {
 	j.Progress = 0
 	j.BytesDone = 0
 	j.Error = ""
-	url := j.DownloadURL
+	urls := j.urls
 	expected := j.BytesTotal
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel = cancel
@@ -284,29 +349,56 @@ func (s *Server) startDownload(w http.ResponseWriter, r *http.Request) {
 	j.mu.Unlock()
 	j.broadcast(snapStart)
 
-	go j.runDownload(ctx, url, expected)
+	go j.runDownload(ctx, s.app.PublicList(), urls, expected)
 
 	writeJSON(w, snapStart)
 }
 
-// runDownload streams the asset to a temp file, broadcasting progress
-// snapshots roughly every ~500ms or every 1MB, whichever comes first.
-func (j *upgradeJob) runDownload(ctx context.Context, url string, expected int64) {
+// runDownload tries the GitHub addresses in order until one delivers the
+// asset. What comes through a mirror must still be an official build: apply
+// refuses anything else, whichever address it came from.
+func (j *upgradeJob) runDownload(ctx context.Context, pl *publist.Updater, urls []release, expected int64) {
+	var msgs []string
+	for _, r := range urls {
+		start := time.Now()
+		msg := j.downloadOne(ctx, r.URL, expected)
+		if pl != nil {
+			var err error
+			if msg != "" {
+				err = errors.New(msg)
+			}
+			pl.Report("release", r.Address, time.Since(start), err)
+		}
+		if msg == "" {
+			return
+		}
+		msgs = append(msgs, r.Address+": "+msg)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(msgs) == 0 {
+		msgs = append(msgs, "no download address")
+	}
+	j.markError(strings.Join(msgs, "; "))
+}
+
+// downloadOne streams the asset to a temp file, broadcasting progress
+// snapshots roughly every ~500ms or every 1MB, whichever comes first; ""
+// on success, else why it failed.
+func (j *upgradeJob) downloadOne(ctx context.Context, url string, expected int64) string {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		j.markError("request: " + err.Error())
-		return
+		return "request: " + err.Error()
 	}
 	req.Header.Set("User-Agent", "hy2scale/"+Version)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		j.markError("download: " + err.Error())
-		return
+		return "download: " + err.Error()
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		j.markError(fmt.Sprintf("download status %d", resp.StatusCode))
-		return
+		return fmt.Sprintf("download status %d", resp.StatusCode)
 	}
 	// Trust the response Content-Length over the GitHub API "size" if
 	// they disagree (CDN compressed transfers, etc.).
@@ -316,8 +408,7 @@ func (j *upgradeJob) runDownload(ctx context.Context, url string, expected int64
 
 	tmp, err := os.CreateTemp("", "hy2scale-update-*.tar.gz")
 	if err != nil {
-		j.markError("temp file: " + err.Error())
-		return
+		return "temp file: " + err.Error()
 	}
 
 	buf := make([]byte, 64*1024)
@@ -329,8 +420,7 @@ func (j *upgradeJob) runDownload(ctx context.Context, url string, expected int64
 			if _, werr := tmp.Write(buf[:n]); werr != nil {
 				tmp.Close()
 				os.Remove(tmp.Name())
-				j.markError("write: " + werr.Error())
-				return
+				return "write: " + werr.Error()
 			}
 			done += int64(n)
 			if expected > 0 {
@@ -358,14 +448,12 @@ func (j *upgradeJob) runDownload(ctx context.Context, url string, expected int64
 		if rerr != nil {
 			tmp.Close()
 			os.Remove(tmp.Name())
-			j.markError("read: " + rerr.Error())
-			return
+			return "read: " + rerr.Error()
 		}
 		if ctx.Err() != nil {
 			tmp.Close()
 			os.Remove(tmp.Name())
-			j.markError("cancelled")
-			return
+			return "cancelled"
 		}
 	}
 	tmp.Close()
@@ -382,6 +470,7 @@ func (j *upgradeJob) runDownload(ctx context.Context, url string, expected int64
 	j.mu.Unlock()
 	j.broadcast(snap)
 	log.Printf("[upgrade] downloaded %s (%d bytes) → %s", j.Asset, done, j.filePath)
+	return ""
 }
 
 // markError clears any partial state and broadcasts the failure.

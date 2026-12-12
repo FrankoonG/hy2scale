@@ -28,6 +28,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/audit"
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/netfilter"
+	"github.com/FrankoonG/hy2scale/core/publist"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
@@ -315,6 +316,9 @@ type App struct {
 	acc   *accessState
 
 	mesh *meshNode // member networks (mesh_node.go)
+
+	// the public-services list (publist.go)
+	publist *publist.Updater
 
 	// Track last successful exit path per primary exit_via (for UI display)
 	proxyHandles map[string]*proxyHandle

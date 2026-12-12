@@ -583,6 +583,17 @@ jobs:
           [ "$PRERELEASE" = true ] && FLAGS="--prerelease"
           gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md --verify-tag $FLAGS
 
+      # Nodes learn the latest stable version from this file on the branch
+      # public-services, read through any raw address (core/publist).
+      - name: Latest version
+        if: needs.version.outputs.prerelease != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          printf '%s\n' "$VERSION" > "$RUNNER_TEMP/hy2scale-version.txt"
+          sh .github/scripts/publish-branch.sh "latest release $VERSION" "$RUNNER_TEMP/hy2scale-version.txt"
+
   # ─── Docker Hub ──────────────────────────────────────────────────
   # Per-arch tags are pushed, glued into one multi-arch manifest (plus
   # :latest for a final release), then the per-arch tags are removed.

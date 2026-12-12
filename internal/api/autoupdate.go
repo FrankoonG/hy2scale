@@ -9,6 +9,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -103,7 +104,7 @@ func (s *Server) startAutoUpdate() {
 // A successful install exits the process (the supervisor restarts it).
 func (s *Server) autoUpdateOnce(fromPeers bool) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	rel, err := fetchLatestRelease(ctx)
+	rel, err := s.fetchLatestRelease(ctx)
 	cancel()
 	want := ""
 	var failure error
@@ -113,14 +114,29 @@ func (s *Server) autoUpdateOnce(fromPeers bool) bool {
 	case !semverGreater(rel.Version, Version):
 		s.setAutoUpdateLast(autoUpdateResult{Result: "up_to_date", Version: Version, Source: "github"})
 		return true
-	case rel.URL == "":
+	case len(rel.URLs) == 0:
 		want, failure = rel.Version, fmt.Errorf("release %s has no %s", rel.Version, rel.Asset)
 	default:
+		// the GitHub addresses in order; through any of them only an
+		// official build installs (autoUpdateFrom refuses the rest)
 		want = rel.Version
-		log.Printf("[auto-update] %s → %s from GitHub", Version, want)
-		failure = s.autoUpdateFrom("github", want, func(ctx context.Context, w io.Writer) error {
-			return httpGet(ctx, rel.URL, w)
-		})
+		pl := s.app.PublicList()
+		var errs []error
+		for _, r := range rel.URLs {
+			log.Printf("[auto-update] %s → %s from GitHub (%s)", Version, want, r.Address)
+			start := time.Now()
+			err := s.autoUpdateFrom("github", want, func(ctx context.Context, w io.Writer) error {
+				return httpGet(ctx, r.URL, w)
+			})
+			if pl != nil {
+				pl.Report("release", r.Address, time.Since(start), err)
+			}
+			if err == nil {
+				break
+			}
+			errs = append(errs, fmt.Errorf("%s: %v", r.Address, err))
+		}
+		failure = errors.Join(errs...)
 	}
 	if failure == nil {
 		return true // not reached: the install exits

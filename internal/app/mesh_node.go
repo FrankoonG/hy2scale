@@ -17,6 +17,7 @@ import (
 
 	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/core/policy"
+	"github.com/FrankoonG/hy2scale/core/publist"
 	"github.com/FrankoonG/hy2scale/core/room"
 )
 
@@ -82,6 +83,8 @@ func (a *App) startMesh(ctx context.Context) {
 	m.mgr.SetMembershipSaver(m.saveMembership)
 	m.pub = newMeshPublic(a.dataDir)
 	m.mgr.SetPublicRendezvous(m.pub.catalog, newMeshPublicLane, m.pub.dhtOptions())
+	a.startPublicList(ctx, func(l *publist.List) { m.pub.catalog.SetList(MeshList(l)) },
+		func() bool { return !m.pub.catalog.Snapshot().NeverPublic })
 	m.cfg.DeviceName = a.store.Get().NodeID
 	if err := m.mgr.Apply(m.cfg.Clone()); err != nil {
 		log.Printf("[mesh] apply: %v", err)

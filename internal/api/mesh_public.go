@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/FrankoonG/hy2scale/core/mesh"
+	"github.com/FrankoonG/hy2scale/core/publist"
 )
 
 // Public rendezvous (internal/app/mesh_public.go): the public services this
@@ -13,6 +16,20 @@ import (
 
 func (s *Server) meshPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/mesh/public", s.meshPublic(s.meshPublicGet))
+	m.HandleFunc("POST /api/mesh/public/refresh", func(w http.ResponseWriter, r *http.Request) {
+		u := s.app.PublicList()
+		if u == nil {
+			http.Error(w, "public-services list unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		if err := u.Refresh(ctx); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	m.HandleFunc("PATCH /api/mesh/public", s.meshPublic(func(w http.ResponseWriter, r *http.Request, c *mesh.PublicCatalog) {
 		var req struct {
 			NeverPublic *bool `json:"never_public"`
@@ -75,6 +92,44 @@ func (s *Server) meshPublic(h func(http.ResponseWriter, *http.Request, *mesh.Pub
 	}
 }
 
+// meshPublicGitHub: the GitHub addresses in use (repository files, release
+// downloads) and the list they brought.
+type meshPublicGitHub struct {
+	Raw       []meshPublicAddress `json:"raw"`
+	Release   []meshPublicAddress `json:"release"`
+	Sequence  uint64              `json:"sequence"`
+	Expires   *time.Time          `json:"expires"`
+	LastCheck *time.Time          `json:"last_check"`
+	Error     string              `json:"error"`
+}
+
+type meshPublicAddress struct {
+	Address string          `json:"address"`
+	Origin  bool            `json:"origin"`
+	Health  *publist.Health `json:"health"`
+}
+
+func (s *Server) meshPublicGitHub() meshPublicGitHub {
+	out := meshPublicGitHub{Raw: []meshPublicAddress{}, Release: []meshPublicAddress{}}
+	u := s.app.PublicList()
+	if u == nil {
+		return out
+	}
+	st := u.Status()
+	for _, a := range st.Raw {
+		out.Raw = append(out.Raw, meshPublicAddress{Address: a, Origin: publist.IsOrigin(a), Health: st.Health[publist.HealthKey("raw", a)]})
+	}
+	for _, a := range st.Release {
+		out.Release = append(out.Release, meshPublicAddress{Address: a, Origin: publist.IsOrigin(a), Health: st.Health[publist.HealthKey("release", a)]})
+	}
+	if st.List != nil {
+		e := st.List.Expires
+		out.Sequence, out.Expires = st.List.Sequence, &e
+	}
+	out.LastCheck, out.Error = st.LastCheck, st.Error
+	return out
+}
+
 type meshPublicNetwork struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
@@ -85,7 +140,8 @@ func (s *Server) meshPublicGet(w http.ResponseWriter, r *http.Request, c *mesh.P
 	out := struct {
 		mesh.PublicCatalogView
 		Networks []meshPublicNetwork `json:"networks"`
-	}{PublicCatalogView: c.Snapshot(), Networks: []meshPublicNetwork{}}
+		GitHub   meshPublicGitHub    `json:"github"`
+	}{PublicCatalogView: c.Snapshot(), Networks: []meshPublicNetwork{}, GitHub: s.meshPublicGitHub()}
 	if out.Endpoints == nil {
 		out.Endpoints = []mesh.PublicEndpoint{}
 	}
