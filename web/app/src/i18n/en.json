@@ -1667,7 +1667,6 @@
   "pub.source.signed": "Using the published list",
   "pub.source.builtin": "Using the built-in list",
   "pub.localInvalid": "Local list invalid",
-  "pub.networks": "Networks",
   "pub.offSummary": "Members meet through gateways only.",
   "pub.onSummary": "Used only when members share no gateway.",
   "pub.checkFailed": "Last check failed",

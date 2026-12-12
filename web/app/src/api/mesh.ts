@@ -99,7 +99,6 @@ export interface RendezvousEndpoint {
   health: PublicHealth | null;
 }
 
-export interface RendezvousNetwork { id: string; name: string; public: boolean }
 
 /** One kind of service as a whole; locked: none of it may be used here. */
 export interface RendezvousKindView { kind: RendezvousKind; enabled: boolean; locked: boolean; count: number }
@@ -127,7 +126,6 @@ export interface Rendezvous {
   permission_mode: 'release' | 'dev';
   endpoints: RendezvousEndpoint[];
   kinds: RendezvousKindView[];
-  networks: RendezvousNetwork[];
   github: PublicGitHub;
   /** the list's public-IP lookups (STUN, then HTTPS) */
   ip_servers: string[];
@@ -141,5 +139,3 @@ export const setNeverPublic = (never_public: boolean) =>
 export const setRendezvousKind = (kind: RendezvousKind, enabled: boolean) =>
   api<void>(`${pub}/kinds/${kind}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
 /** A network's own public-services setting (creator and admins). */
-export const setMeshPublic = (id: string, on: boolean) =>
-  api<void>(`/mesh/networks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ public: on }) });

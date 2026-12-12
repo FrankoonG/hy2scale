@@ -5,7 +5,7 @@ import { Button, Card, FormGroup, FormStack, Input, Select, Toggle, useToast } f
 import type { SystemForm } from './forms';
 import GeoIPCard from './GeoIPCard';
 import {
-  getRendezvous, refreshPublicList, setMeshPublic, setNeverPublic, setRendezvousKind, type Rendezvous, type RendezvousKind,
+  getRendezvous, refreshPublicList, setNeverPublic, setRendezvousKind, type Rendezvous, type RendezvousKind,
 } from '@/api/mesh';
 
 /** The kinds of service with a switch of their own (STUN and GitHub are not shown). */
@@ -86,16 +86,6 @@ function Rendezvous() {
           );
         })}
       </div>
-      {data.networks.length > 0 && (
-        <div className="pub-networks">
-          <span className="text-muted">{t('pub.networks')}</span>
-          {data.networks.map((n) => (
-            <label key={n.id} className="pub-switch">{n.name}
-              <Toggle size="sm" checked={n.public} disabled={data.never_public} aria-label={n.name} data-testid={`pub-net-${n.id}`}
-                onChange={(e) => run(setMeshPublic(n.id, e.target.checked))} /></label>
-          ))}
-        </div>
-      )}
       <div className="pub-list" data-testid="pub-list-state">
         <span>{t(`pub.source.${list.source}`)}</span>
         {list.sequence > 0 && <span className="text-muted">{t('pub.listState', { sequence: list.sequence, expires: when(list.expires) })}</span>}

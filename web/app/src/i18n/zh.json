@@ -1667,7 +1667,6 @@
   "pub.source.signed": "使用发布的名单",
   "pub.source.builtin": "使用内置名单",
   "pub.localInvalid": "本地名单无效",
-  "pub.networks": "网络",
   "pub.offSummary": "成员只经网关相会。",
   "pub.onSummary": "仅在成员之间没有共同网关时使用。",
   "pub.checkFailed": "上次检查失败",

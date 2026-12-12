@@ -1667,7 +1667,6 @@
   "pub.source.signed": "게시된 목록 사용 중",
   "pub.source.builtin": "내장 목록 사용 중",
   "pub.localInvalid": "로컬 목록이 잘못됨",
-  "pub.networks": "네트워크",
   "pub.offSummary": "멤버는 게이트웨이를 통해서만 만납니다.",
   "pub.onSummary": "멤버 간 공통 게이트웨이가 없을 때만 사용합니다.",
   "pub.checkFailed": "마지막 확인 실패",
