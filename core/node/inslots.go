@@ -13,7 +13,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
-// Inbound connection slots (1.4.7). A peer that dials this node keeps, on
+// Inbound connection slots (1.5.0). A peer that dials this node keeps, on
 // every one of its connections here (each of its addresses for this node),
 // a slot control stream naming the address slot it serves and how many it
 // has. This node then reaches that peer over a chosen connection — the dial

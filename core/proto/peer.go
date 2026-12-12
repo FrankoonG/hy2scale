@@ -37,7 +37,7 @@ type PeerInfo struct {
 	// Conns: QUIC connections the reporting node holds to this peer (one
 	// per configured address); omitted for one.
 	Conns int `json:"conns,omitempty"`
-	// ConnsUp: how many of Conns are up now (1.4.7+; absent: unknown)
+	// ConnsUp: how many of Conns are up now (1.5.0+; absent: unknown)
 	ConnsUp int `json:"conns_up,omitempty"`
 	// EgressCapable: the peer answers egress / whoami streams (1.4.0+).
 	EgressCapable bool `json:"egress_capable,omitempty"`

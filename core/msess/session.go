@@ -20,7 +20,7 @@ type Mode uint8
 
 const (
 	ModeSelector Mode = 1 // quality: one active subflow, lossless switch
-	ModeBond     Mode = 2 // aggregate (before 1.4.7): every subflow carries data
+	ModeBond     Mode = 2 // aggregate (before 1.5.0): every subflow carries data
 	// ModeAdaptive: aggregate — the ingress decides which subflows carry
 	// data and how fast (fSched); light flows take one path like quality,
 	// bulk flows move to and spread over the others (adaptive.go).

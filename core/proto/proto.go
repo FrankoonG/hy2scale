@@ -20,7 +20,7 @@ const (
 	StreamCtrlS2C  = "_relay_s2c_ctrl_:0"
 	// StreamCtrlSlot: a dialing peer's control stream on one of its
 	// connections (an address slot), so the node it dials reaches it over
-	// that connection (core/node inslots.go; 1.4.7+).
+	// that connection (core/node inslots.go; 1.5.0+).
 	StreamCtrlSlot = "_relay_s2c_slot_:0"
 	StreamListPeer = "_relay_list_peers_:0"
 	StreamPing     = "_relay_ping_:0"

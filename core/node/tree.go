@@ -36,7 +36,7 @@ type TreePeer struct {
 	TunCapable bool   `json:"tun_capable,omitempty"`
 	// Conns: connections the parent holds to this node (several addresses)
 	Conns int `json:"conns,omitempty"`
-	// ConnsUp: how many of Conns are up (1.4.7+)
+	// ConnsUp: how many of Conns are up (1.5.0+)
 	ConnsUp int `json:"conns_up,omitempty"`
 	// Punched (inbound children of self): who set up a live hole-punched
 	// connection with this peer.
@@ -45,7 +45,7 @@ type TreePeer struct {
 	RxRate  uint64   `json:"rx_rate"`
 	// OneHop (below the first level of a reply): LatencyMs is the parent's
 	// own distance to the node. Older senders leave it out and send the
-	// parent's distance plus that (1.4.7+).
+	// parent's distance plus that (1.5.0+).
 	OneHop bool `json:"one_hop,omitempty"`
 	// MaxRate is the configured peak of the link (bytes/sec), the larger of
 	// the dialer's max tx/rx; 0 = unknown.
