@@ -120,8 +120,8 @@ type List struct {
 	STUN    []Entry          `json:"stun"`
 	// Deny are hosts that may not be used, custom endpoints included.
 	Deny []string `json:"deny"`
-	// IP are the public-IP lookup servers, in order ("stun:host:port" or
-	// an https URL whose answer holds the address).
+	// IP are the public-IP lookups over HTTPS, tried after the STUN servers
+	// (IPLookups).
 	IP []string `json:"ip"`
 	// GeoIP are the GeoIP database download URLs by name (dbip_city,
 	// dbip_asn, iplocate_country, iplocate_asn); {month} is YYYY-MM.
@@ -444,6 +444,40 @@ func ReleaseURL(address, githubURL string) (string, error) {
 // ReleaseAsset is the github.com URL of an asset of a release.
 func ReleaseAsset(tag, asset string) string {
 	return "https://github.com/" + Repo + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(asset)
+}
+
+// IPLookups are the public-IP detection servers: the STUN servers
+// ("stun:host:port") then the [ip] lookups, without denied hosts or
+// entries that need permission, duplicates removed.
+func (l *List) IPLookups() []string {
+	denied := map[string]bool{}
+	for _, h := range l.Deny {
+		denied[strings.ToLower(strings.TrimSuffix(h, "."))] = true
+	}
+	host := func(s string) string {
+		if u, err := url.Parse(s); err == nil && u.Scheme == "https" {
+			return strings.ToLower(u.Hostname())
+		}
+		h, _, _ := net.SplitHostPort(strings.TrimPrefix(s, "stun:"))
+		return strings.ToLower(strings.TrimSuffix(h, "."))
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !seen[s] && !denied[host(s)] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, e := range l.STUN {
+		if !e.NeedsPermission {
+			add("stun:" + e.Address)
+		}
+	}
+	for _, s := range l.IP {
+		add(s)
+	}
+	return out
 }
 
 // IsOrigin: the address fetches from github.com itself.

@@ -31,7 +31,7 @@ func (a *App) OnPublicList(fn func(*publist.List)) {
 
 func (a *App) applyPublicList(l *publist.List) {
 	// public-IP lookups: the list's servers (a configured list still wins)
-	pubip.SetDefaults(l.IP)
+	pubip.SetDefaults(l.IPLookups())
 	if a.ifaces != nil && a.ifaces.pub != nil {
 		a.ifaces.pub.Kick("")
 	}

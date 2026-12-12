@@ -11,8 +11,9 @@ import (
 	"github.com/FrankoonG/hy2scale/core/publist"
 )
 
-// Public rendezvous (internal/app/mesh_public.go): the public services this
-// node may use to meet members it shares no hy2scale node with.
+// Public services (internal/app/mesh_public.go, internal/app/publist.go).
+// The web UI shows only the switches and which list is in use; the API also
+// exposes the services and custom endpoints, for later use.
 
 func (s *Server) meshPublicRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/mesh/public", s.meshPublic(s.meshPublicGet))
@@ -150,11 +151,12 @@ func (s *Server) meshPublicGet(w http.ResponseWriter, r *http.Request, c *mesh.P
 		mesh.PublicCatalogView
 		Networks []meshPublicNetwork `json:"networks"`
 		GitHub   meshPublicGitHub    `json:"github"`
-		// IPServers: the list's public-IP lookups (used when none are configured).
+		// IPServers: the list's public-IP lookups, STUN then HTTPS (used when
+		// the node names none).
 		IPServers []string `json:"ip_servers"`
 	}{PublicCatalogView: c.Snapshot(), Networks: []meshPublicNetwork{}, GitHub: s.meshPublicGitHub(), IPServers: []string{}}
 	if u := s.app.PublicList(); u != nil {
-		out.IPServers = append(out.IPServers, u.List().IP...)
+		out.IPServers = append(out.IPServers, u.List().IPLookups()...)
 	}
 	if out.Endpoints == nil {
 		out.Endpoints = []mesh.PublicEndpoint{}
