@@ -238,11 +238,14 @@ func (s *Server) getBuildInfo(w http.ResponseWriter, r *http.Request) {
 			// The resolved identity; an in-tree copy (a directory replace,
 			// third_party/) is listed as the upstream module and the version
 			// it is based on. This project's own modules are not dependencies.
+			// (A directory replace has version "(devel)"; a module only
+			// ever replaced has the zero pseudo-version.)
 			resolved := dep{Path: m.Path, Version: m.Version}
-			if r := m.Replace; r != nil && r.Version != "" {
+			if r := m.Replace; r != nil && r.Version != "" && r.Version != "(devel)" {
 				resolved = dep{Path: r.Path, Version: r.Version}
 			}
-			if resolved.Path == "" || resolved.Version == "" || strings.HasPrefix(resolved.Path, "github.com/FrankoonG/hy2scale") {
+			if resolved.Path == "" || resolved.Version == "" || strings.HasPrefix(resolved.Version, "v0.0.0-00010101000000-") ||
+				strings.HasPrefix(resolved.Path, "github.com/FrankoonG/hy2scale") {
 				continue
 			}
 			goDeps = append(goDeps, resolved)
