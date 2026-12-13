@@ -58,4 +58,15 @@ func (s *Server) meshPathRoutes(m *http.ServeMux) {
 			s.meshDo(w, func(c *mesh.Controller) error { return c.SetRelayBudget(budget) })
 		}
 	})
+	m.HandleFunc("GET /api/mesh/direct", func(w http.ResponseWriter, r *http.Request) {
+		if c := s.meshController(w); c != nil {
+			writeJSON(w, c.Direct())
+		}
+	})
+	m.HandleFunc("PUT /api/mesh/direct", func(w http.ResponseWriter, r *http.Request) {
+		var settings mesh.DirectSettings
+		if meshBody(w, r, &settings) {
+			s.meshDo(w, func(c *mesh.Controller) error { return c.SetDirect(settings) })
+		}
+	})
 }

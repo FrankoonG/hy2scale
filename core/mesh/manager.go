@@ -61,6 +61,8 @@ type MemberView struct {
 type Manager struct {
 	publicLanes       atomic.Pointer[publicTransport]
 	budget            atomic.Pointer[RelayBudget]
+	direct            atomic.Pointer[DirectSettings]
+	birthday          birthdayGate
 	rangeTxnMu        sync.Mutex
 	rangeMu           sync.Mutex
 	rangeClaims       map[RoomID]rangeClaim
@@ -171,6 +173,8 @@ func (manager *Manager) Apply(cfg Config) error {
 	}
 	budget := cfg.RelayBudget
 	manager.budget.Store(&budget)
+	direct := cfg.Direct
+	manager.direct.Store(&direct)
 	var key ed25519.PrivateKey
 	var device DeviceID
 	if len(cfg.Networks) != 0 {

@@ -23,6 +23,10 @@ type Gatherer struct {
 	// Reflectors in preference order (MaxReflectors are probed per family).
 	Reflectors []Reflector
 	PortMap    PortMapFunc // nil = no port mapping
+	// Mappings: when no reflector gave a mapping, the addresses other
+	// servers (STUN) saw from sock, one new destination each, in probing
+	// order; they are classified and offered like reflector mappings.
+	Mappings func(ctx context.Context, sock net.PacketConn) []string
 	// Manual: addresses the operator says this side is reached at: "ip" (the
 	// socket's port) or "ip:port" (forwarded to the socket's port by the
 	// operator).
@@ -117,14 +121,26 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 		mapped = append(mapped, h.addr)
 	}
 	g.Mapped, g.Err = mapped, err
-	g.NAT.Mapping, g.NAT.Delta = Classify(mapped)
-	g.Symmetric = g.NAT.Mapping == MapRandom || g.NAT.Mapping == MapSequential
 	sock, err := listen(network, raddr, port)
 	if err != nil {
 		return nil, err
 	}
 	g.Sock = sock
 	port = sock.LocalAddr().(*net.UDPAddr).Port
+	if len(mapped) == 0 && gt.Mappings != nil {
+		mctx, cancel := context.WithTimeout(ctx, 2*timeout)
+		for _, m := range gt.Mappings(mctx, sock) {
+			if a, err := netip.ParseAddrPort(m); err == nil && FamilyOf(a.Addr()) == family {
+				mapped = append(mapped, netip.AddrPortFrom(a.Addr().Unmap(), a.Port()).String())
+			}
+		}
+		cancel()
+		if len(mapped) > 0 {
+			g.Mapped, g.Err = mapped, nil
+		}
+	}
+	g.NAT.Mapping, g.NAT.Delta = Classify(mapped)
+	g.Symmetric = g.NAT.Mapping == MapRandom || g.NAT.Mapping == MapSequential
 	seen := map[string]bool{}
 	add := func(addr, kind string) {
 		if !seen[addr] {

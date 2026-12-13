@@ -13,6 +13,8 @@ type Config struct {
 	Networks   []NetworkConfig `yaml:"networks,omitempty" json:"-"`
 	// RelayBudget bounds what this device relays for other members.
 	RelayBudget RelayBudget `yaml:"relay_budget,omitempty" json:"relay_budget"`
+	// Direct: optional ways this device makes direct paths to members.
+	Direct DirectSettings `yaml:"direct,omitempty" json:"direct"`
 }
 
 type NetworkConfig struct {

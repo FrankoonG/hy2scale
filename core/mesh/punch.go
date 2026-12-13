@@ -9,9 +9,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +52,7 @@ type punchState struct {
 
 type punchPeer struct {
 	standbyTries int
+	hard         bool // the last punch failed on a NAT giving a port per destination
 	busy         bool
 	next         time.Time
 	lastRequest  int64
@@ -217,14 +220,22 @@ func (plane *relay) runPunch(tag Tag) {
 	} else if peer != nil {
 		peer.standbyTries = 0
 	}
+	// the birthday method: no direct path yet, a plain punch failed on a
+	// hard NAT, allowed here and within this device's limits
+	birthday := peer != nil && count == 0 && peer.hard && !plane.manager.directSettings().NoBirthday &&
+		plane.manager.birthday.take(device, now)
 	plane.punch.mu.Unlock()
 	if peer != nil {
-		go plane.initiatePunch(device, tag, peer, family)
+		go plane.initiatePunch(device, tag, peer, family, birthday)
 	}
 }
 
-func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, family string) {
+func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, family string, birthday bool) {
 	defer plane.punch.finish(peer)
+	succeeded := false
+	if birthday {
+		defer func() { plane.manager.birthday.done(device, succeeded) }()
+	}
 	ctx, cancel := context.WithTimeout(plane.packets.ctx, punchTimeout)
 	defer cancel()
 	local := plane.packets.stream.Tag()
@@ -255,16 +266,20 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 			return punch.Reply{}, ctx.Err()
 		}
 	}
-	initiator := punch.Initiator{Name: plane.current.device, Gatherer: plane.punchGatherer(call), Birthday: punch.Birthday{Disable: true}}
+	initiator := punch.Initiator{Name: plane.current.device, Gatherer: plane.punchGatherer(call), Birthday: punch.Birthday{Disable: !birthday}}
 	result, err := initiator.Punch(ctx, punch.Request{Target: device, Signal: [][]string{{device}}, Family: family, Window: punchWindow})
 	if err != nil {
+		plane.punch.mu.Lock()
 		if family != "" { // the other family failed: try any family next, soon
-			plane.punch.mu.Lock()
 			peer.next = time.Now()
-			plane.punch.mu.Unlock()
 		}
+		if !birthday {
+			peer.hard = errors.Is(err, punch.ErrSymmetric) || strings.Contains(err.Error(), "peer_symmetric")
+		}
+		plane.punch.mu.Unlock()
 		return
 	}
+	succeeded = true
 	token, ok := punchToken(result.Token)
 	if !ok || ctx.Err() != nil || !plane.validPeer(device, tag) || !usablePunchAddr(result.Addr.AddrPort(), plane.punchListener() != nil) {
 		result.Close()
@@ -328,7 +343,14 @@ func (plane *relay) receivePunch(frame Frame) {
 		if len(candidates) == 0 {
 			return
 		}
-		req = punch.Msg{Op: "punch", V: punch.Version, From: device, Nonce: req.Nonce, Families: families, Cands: candidates, WindowMS: int(punchWindow.Milliseconds())}
+		offered := punch.Msg{Op: "punch", V: punch.Version, From: device, Nonce: req.Nonce, Families: families, Cands: candidates, WindowMS: int(punchWindow.Milliseconds())}
+		if req.Birthday {
+			offered.Birthday, offered.NAT = true, req.NAT
+			if req.Hard != nil && plane.hardAddrUsable(req.Hard.IP) {
+				offered.Hard = &punch.Hard{IP: req.Hard.IP}
+			}
+		}
+		req = offered
 		plane.punch.mu.Lock()
 		peer := plane.punch.beginLocked(device, now, stamp)
 		plane.punch.mu.Unlock()
@@ -348,6 +370,9 @@ func (plane *relay) receivePunch(frame Frame) {
 			if len(reply.Cands) == 0 {
 				return
 			}
+			if reply.Hard != nil && !plane.hardAddrUsable(reply.Hard.IP) {
+				reply.Hard = nil
+			}
 		}
 		plane.punch.mu.Lock()
 		if peer := plane.punch.peers[device]; peer != nil && peer.pending != nil && peer.pending.tag == frame.Sender && peer.pending.id == id {
@@ -364,8 +389,11 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 		return
 	}
 	local := plane.packets.stream.Tag()
+	// the birthday method when the initiator offers it, allowed here and
+	// within this device's limits (the attempt runs on after the answer)
+	birthday := req.Birthday && !plane.manager.directSettings().NoBirthday && plane.manager.birthday.take(device, time.Now())
 	target := punch.Target{
-		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(nil), Birthday: punch.Birthday{Disable: true},
+		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(nil), Birthday: punch.Birthday{Disable: !birthday},
 		Serve: func(sockets []net.PacketConn, token string, _ punch.Msg, _ time.Duration) (<-chan struct{}, error) {
 			secret, ok := punchToken(token)
 			if !ok || plane.packets.ctx.Err() != nil || !plane.validPeer(device, tag) {
@@ -469,4 +497,13 @@ func (plane *relay) punchCandidates(input []punch.Cand, families []string) []pun
 		candidates = append(candidates, punch.Cand{Addr: address.String(), Kind: candidate.Kind})
 	}
 	return candidates
+}
+
+// hardAddrUsable: ip, a hard side's address for the birthday method (the
+// spray goes to random ports of it), is a usable public address. A hard
+// side reports no mapped candidate, only its host ones, so the address is
+// the member's own claim; sprays are bounded by the birthday gate.
+func (plane *relay) hardAddrUsable(ip string) bool {
+	address, err := netip.ParseAddr(ip)
+	return err == nil && usablePunchAddr(netip.AddrPortFrom(address, 1), plane.punchListener() != nil)
 }
