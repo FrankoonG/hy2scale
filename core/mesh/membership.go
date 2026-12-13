@@ -105,10 +105,10 @@ func MembershipRights(role MembershipRole, memberCount int) []string {
 }
 
 type MembershipSettings struct {
-	Name           string       `json:"name" yaml:"name"`
-	IPv4           netip.Prefix `json:"ipv4" yaml:"ipv4"`
+	Name string       `json:"name" yaml:"name"`
+	IPv4 netip.Prefix `json:"ipv4" yaml:"ipv4"`
 	// PublicDisabled is no longer used; kept so old memberships and invites parse.
-	PublicDisabled bool         `json:"public_disabled,omitempty" yaml:"public_disabled,omitempty"`
+	PublicDisabled bool `json:"public_disabled,omitempty" yaml:"public_disabled,omitempty"`
 }
 
 type MembershipChange struct {
@@ -143,15 +143,15 @@ func membershipTick(previous MembershipClock, now time.Time) (MembershipClock, e
 
 // Invite is public protocol data. The bearer seed exists only in the encoded token.
 type Invite struct {
-	NetworkID        RoomID              `json:"network_id" yaml:"network_id"`
-	Founder          DeviceID            `json:"founder" yaml:"founder"`
-	Issuer           DeviceID            `json:"issuer" yaml:"issuer"`
-	PossessionKey    DeviceID            `json:"possession_key" yaml:"possession_key"`
-	DERP             []string            `json:"derp,omitempty" yaml:"derp,omitempty"`
-	DHTBootstrap     []netip.AddrPort    `json:"dht_bootstrap,omitempty" yaml:"dht_bootstrap,omitempty"`
+	NetworkID     RoomID           `json:"network_id" yaml:"network_id"`
+	Founder       DeviceID         `json:"founder" yaml:"founder"`
+	Issuer        DeviceID         `json:"issuer" yaml:"issuer"`
+	PossessionKey DeviceID         `json:"possession_key" yaml:"possession_key"`
+	DERP          []string         `json:"derp,omitempty" yaml:"derp,omitempty"`
+	DHTBootstrap  []netip.AddrPort `json:"dht_bootstrap,omitempty" yaml:"dht_bootstrap,omitempty"`
 	// Lanes: public relays the issuer uses ("kind address"); a newcomer
 	// joins them too.
-	Lanes []string `json:"lanes,omitempty" yaml:"lanes,omitempty"`
+	Lanes            []string            `json:"lanes,omitempty" yaml:"lanes,omitempty"`
 	Settings         *MembershipSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 	IssuedAt         int64               `json:"issued_at" yaml:"issued_at"`
 	ExpiresAt        int64               `json:"expires_at" yaml:"expires_at"`
@@ -320,8 +320,8 @@ func (ledger *Membership) issueInvite(author ed25519.PrivateKey, derp []string, 
 		NetworkID: state.NetworkID, Founder: state.Founder, Issuer: issuer,
 		PossessionKey: hex.EncodeToString(public), DERP: slices.Clone(derp),
 		DHTBootstrap: slices.Clone(bootstrap), Lanes: slices.Clone(lanes[:min(len(lanes), maxLaneAnnounce)]),
-		Settings:     &state.Settings,
-		IssuedAt:     now.UnixMilli(), ExpiresAt: expires.UnixMilli(), RequiresApproval: requiresApproval,
+		Settings: &state.Settings,
+		IssuedAt: now.UnixMilli(), ExpiresAt: expires.UnixMilli(), RequiresApproval: requiresApproval,
 	}
 	invite.Signature = ed25519.Sign(author, invite.signaturePayload())
 	encoded, err := json.Marshal(invite)

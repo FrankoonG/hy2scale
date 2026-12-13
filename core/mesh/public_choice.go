@@ -21,11 +21,11 @@ import (
 const (
 	publicNostrSlots = 2
 	publicMQTTSlots  = 1
-	publicHintSlots  = 4               // relays joined because members use them
-	publicDownAfter  = time.Minute     // failing this long without a success: skipped
-	publicHintTTL    = 2 * time.Hour   // a member's announced relay is kept this long
-	maxPublicHints   = 8               // per network
-	maxLaneAnnounce  = 4               // relays announced in presence and invites
+	publicHintSlots  = 4             // relays joined because members use them
+	publicDownAfter  = time.Minute   // failing this long without a success: skipped
+	publicHintTTL    = 2 * time.Hour // a member's announced relay is kept this long
+	maxPublicHints   = 8             // per network
+	maxLaneAnnounce  = 4             // relays announced in presence and invites
 )
 
 type laneHint struct {
