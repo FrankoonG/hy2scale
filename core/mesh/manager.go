@@ -76,6 +76,8 @@ type Manager struct {
 }
 
 type network struct {
+	manager                             *Manager
+	link                                *memberLink
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
 	packetLink                          *PacketLink
 	rangeConflict                       string
@@ -187,7 +189,7 @@ func (manager *Manager) Apply(cfg Config) error {
 		start := current == nil || current.device != device
 		if start {
 			ctx, cancel := context.WithCancel(context.Background())
-			replacement := &network{id: id, key: key, device: device, ctx: ctx, cancel: cancel,
+			replacement := &network{manager: manager, id: id, key: key, device: device, ctx: ctx, cancel: cancel,
 				records: make(map[DeviceID]Record), rooms: make(map[string]*relay), announced: make(map[DeviceID]roomAnnouncement)}
 			if current != nil {
 				current.mu.Lock()
@@ -340,10 +342,10 @@ func (manager *Manager) List() []NetworkView {
 			}
 			if record.Device == current.device {
 				member.Online, member.Path = config.Enabled, "local"
-			} else if plane != nil {
+			} else if latency, direct := current.link.outboundDirect(record.Device); plane != nil || direct {
 				member.Online, member.Path = true, "relayed"
 				view.State, view.Reason = "online", ""
-				if latency, direct := plane.packets.outboundDirect(live.tag); direct {
+				if direct {
 					ms := latency.Milliseconds()
 					member.Path, member.LatencyMS = "direct", &ms
 				}
@@ -390,7 +392,7 @@ func (current *network) routePeerLocked(devices []DeviceID, nodeID string) (*rel
 			continue
 		}
 		presence := plane.presence[devices[0]]
-		direct, _, _ := plane.packets.direct(presence.tag)
+		direct, _ := current.link.roomDirect(plane, presence.tag)
 		if plane.public && direct == nil {
 			continue
 		}

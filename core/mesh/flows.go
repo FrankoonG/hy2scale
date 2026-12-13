@@ -121,15 +121,14 @@ func openMemberFlow(ctx context.Context, current *network, kind byte, source, ta
 	}
 	ipv4 := current.id.AllocateIPv4(current.snapshotLocked())
 	var device DeviceID
-	var tag Tag
-	var plane *relay
+	var link *memberLink
 	if current.ownsLocked(current.device, source.Addr(), ipv4) && source.Addr().BitLen() == target.Addr().BitLen() {
 		for candidate := range current.records {
 			if !current.ownsLocked(candidate, target.Addr(), ipv4) {
 				continue
 			}
-			if selected, live := current.peerLocked(candidate, ""); selected != nil {
-				plane, device, tag = selected, candidate, live.tag
+			if member := current.linkLocked(); member != nil && member.reachableLocked(candidate) {
+				link, device = member, candidate
 				break
 			}
 		}
@@ -138,7 +137,7 @@ func openMemberFlow(ctx context.Context, current *network, kind byte, source, ta
 	if device == "" {
 		return nil, ErrUnreachable
 	}
-	return plane.open(ctx, device, tag, kind, source, target)
+	return link.open(ctx, device, kind, source, target)
 }
 
 func (manager *Manager) Resolve(name string) (addresses []netip.Addr, handled bool) {

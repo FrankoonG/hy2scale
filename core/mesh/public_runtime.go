@@ -52,6 +52,13 @@ func (manager *Manager) SetPublicRendezvous(catalog *PublicCatalog, factory func
 	manager.runtimeWorkers.Go(func() { manager.runPublicDirectory(ctx, public, directoryOptions) })
 }
 
+// publicActive: the device uses public rendezvous now (not turned off, some
+// endpoint enabled).
+func (manager *Manager) publicActive() bool {
+	public := manager.publicLanes.Load()
+	return public != nil && len(public.catalog.ActiveEndpoints()) != 0
+}
+
 func (public *publicTransport) lane(endpoint PublicEndpoint) (Lane, error) {
 	public.mu.Lock()
 	defer public.mu.Unlock()

@@ -33,19 +33,19 @@ func (link *PacketLink) sendDatagram(source, target netip.Addr, protocol uint8, 
 	current.mu.Lock()
 	addresses := current.id.AllocateIPv4(current.snapshotLocked())
 	var peer DeviceID
-	var plane *relay
-	var live presence
+	var carrier *memberLink
 	if current.routesLocked(target) && current.memberLocked(current.device) && current.ownsLocked(current.device, source, addresses) {
 		for device := range current.roles {
 			if device != current.device && current.ownsLocked(device, target, addresses) {
-				peer = device
-				plane, live = current.peerLocked(device, "")
+				if member := current.linkLocked(); member != nil && member.reachableLocked(device) {
+					peer, carrier = device, member
+				}
 				break
 			}
 		}
 	}
 	current.mu.Unlock()
-	if plane == nil || !link.reserve() {
+	if carrier == nil || !link.reserve() {
 		return ErrUnreachable
 	}
 	pkt := slices.Clone(packet)
@@ -53,15 +53,16 @@ func (link *PacketLink) sendDatagram(source, target netip.Addr, protocol uint8, 
 		defer link.release()
 		ctx, cancel := context.WithTimeout(link.ctx, flowSetupTimeout)
 		defer cancel()
-		conn, err := plane.connect(ctx, peer, live.tag)
-		if err == nil {
-			_ = conn.SendDatagram(pkt)
-		}
+		_ = carrier.sendDatagram(ctx, peer, pkt)
 	}()
 	return nil
 }
 
 func (plane *relay) receiveDatagrams(conn *quic.Conn, device DeviceID, tag Tag) {
+	plane.current.receiveDatagrams(conn, device, func() bool { return plane.validPeerLocked(device, tag) })
+}
+
+func (current *network) receiveDatagrams(conn *quic.Conn, device DeviceID, validLocked func() bool) {
 	for {
 		packet, err := conn.ReceiveDatagram(conn.Context())
 		if err != nil {
@@ -71,11 +72,10 @@ func (plane *relay) receiveDatagrams(conn *quic.Conn, device DeviceID, tag Tag) 
 		if family == 0 || !rawIPProtocol(protocol) || (family == header.IPv4ProtocolNumber && !header.IPv4(packet).IsChecksumValid()) {
 			continue
 		}
-		current := plane.current
 		current.mu.Lock()
 		link := current.packetLink
 		addresses := current.id.AllocateIPv4(current.snapshotLocked())
-		allowed := link != nil && plane.validPeerLocked(device, tag) && current.routesLocked(target) &&
+		allowed := link != nil && validLocked() && current.routesLocked(target) &&
 			current.memberLocked(current.device) && current.ownsLocked(device, source, addresses) && current.ownsLocked(current.device, target, addresses)
 		var flow Flow
 		if allowed {

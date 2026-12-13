@@ -1,0 +1,561 @@
+package mesh
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"io"
+	"math/big"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	quic "github.com/apernet/quic-go"
+)
+
+// The member link is one long-lived QUIC connection per pair of members of a
+// network, owned by the network rather than by any room. Its lines are the
+// direct paths to the member and every non-public room in which both are
+// online; a room closing or rotating only removes a line. Flows to a member
+// without a pinned node path use it.
+const (
+	linkFrame = 6
+	linkALPN  = "hy2scale-member-link/1"
+)
+
+type memberAddr DeviceID
+
+func (addr memberAddr) Network() string { return "member" }
+func (addr memberAddr) String() string  { return string(addr) }
+
+type linkDatagram struct {
+	device DeviceID
+	body   []byte
+}
+
+type linkConn struct {
+	conn     *quic.Conn
+	dialer   DeviceID
+	since    time.Time
+	streams  atomic.Int32
+	spareAt  atomic.Int64 // when it stopped being the preferred connection (unix ms; 0 = preferred)
+	device   DeviceID
+	accepted bool
+}
+
+type memberLink struct {
+	current     *network
+	manager     *Manager
+	ctx         context.Context
+	cancel      context.CancelFunc
+	inbox       chan linkDatagram
+	mu          sync.Mutex
+	read, write time.Time
+	changed     chan struct{}
+	paths       map[DeviceID][]*directPath
+	pathWorkers sync.WaitGroup
+	transport   *quic.Transport
+	listener    *quic.Listener
+	cert        tls.Certificate
+	conns       map[DeviceID][]*linkConn
+	dialing     map[DeviceID]chan struct{}
+	active      chan struct{}
+	waiting     chan struct{}
+}
+
+// linkLocked returns the network's member link, starting it on first use.
+func (current *network) linkLocked() *memberLink {
+	if current.link != nil || current.ctx.Err() != nil || current.manager == nil {
+		return current.link
+	}
+	link, err := newMemberLink(current)
+	if err != nil {
+		return nil
+	}
+	current.link = link
+	return link
+}
+
+func newMemberLink(current *network) (*memberLink, error) {
+	now := time.Now()
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, current.key.Public(), current.key)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(current.ctx)
+	link := &memberLink{current: current, manager: current.manager, ctx: ctx, cancel: cancel, inbox: make(chan linkDatagram, 256),
+		changed: make(chan struct{}), paths: make(map[DeviceID][]*directPath), conns: make(map[DeviceID][]*linkConn),
+		dialing: make(map[DeviceID]chan struct{}), active: make(chan struct{}, 256), waiting: make(chan struct{}, 16),
+		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}}
+	link.transport = &quic.Transport{Conn: link}
+	link.listener, err = link.transport.Listen(&tls.Config{Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, ClientAuth: tls.RequireAnyClientCert}, quicRelayConfig())
+	if err != nil {
+		cancel()
+		link.transport.Close()
+		return nil, err
+	}
+	go link.serve()
+	go link.tend()
+	context.AfterFunc(ctx, func() {
+		link.transport.Close()
+	})
+	return link, nil
+}
+
+// peerAllowedLocked: device is another member of this enabled network.
+func (link *memberLink) peerAllowedLocked(device DeviceID) bool {
+	current := link.current
+	return link.ctx.Err() == nil && device != "" && device != current.device && current.cfg.Enabled && current.memberLocked(current.device) && current.memberLocked(device)
+}
+
+func (link *memberLink) peerAllowed(device DeviceID) bool {
+	link.current.mu.Lock()
+	defer link.current.mu.Unlock()
+	return link.peerAllowedLocked(device)
+}
+
+// peerOnlineLocked: allowed, and seen live in some room or over a direct path.
+func (link *memberLink) peerOnlineLocked(device DeviceID) bool {
+	if !link.peerAllowedLocked(device) {
+		return false
+	}
+	for _, plane := range link.current.rooms {
+		if plane.validPeerLocked(device, plane.presence[device].tag) {
+			return true
+		}
+	}
+	path, _, _ := link.direct(device)
+	return path != nil
+}
+
+func (link *memberLink) peerOnline(device DeviceID) bool {
+	link.current.mu.Lock()
+	defer link.current.mu.Unlock()
+	return link.peerOnlineLocked(device)
+}
+
+// reachableLocked: the link has a line to device that carries data now.
+func (link *memberLink) reachableLocked(device DeviceID) bool {
+	if !link.peerAllowedLocked(device) {
+		return false
+	}
+	if path, _, _ := link.direct(device); path != nil {
+		return true
+	}
+	plane, _ := link.relayLineLocked(device)
+	return plane != nil
+}
+
+// relayLineLocked picks the room that relays link packets to device: node
+// rooms only (public rooms and member-help streams carry control frames).
+func (link *memberLink) relayLineLocked(device DeviceID) (*relay, Tag) {
+	var best *relay
+	var tag Tag
+	for id, plane := range link.current.rooms {
+		live := plane.presence[device]
+		if plane.public || plane.assisted || !plane.validPeerLocked(device, live.tag) {
+			continue
+		}
+		if best == nil || id < best.roomID {
+			best, tag = plane, live.tag
+		}
+	}
+	return best, tag
+}
+
+// deliver hands a link packet received in plane from sender to the link.
+func (plane *relay) receiveLink(frame Frame) {
+	if frame.Sender == (Tag{}) || len(frame.Body) < 2 || len(frame.Body) > 1500 {
+		return
+	}
+	body, err := plane.packets.aead.Open(nil, nil, frame.Body[1:], linkAAD(frame.Sender, plane.packets.stream.Tag()))
+	if err != nil {
+		return
+	}
+	current := plane.current
+	current.mu.Lock()
+	var device DeviceID
+	for candidate, live := range plane.presence {
+		if live.tag == frame.Sender && plane.validPeerLocked(candidate, live.tag) {
+			device = candidate
+			break
+		}
+	}
+	var link *memberLink
+	if device != "" {
+		link = current.linkLocked()
+	}
+	current.mu.Unlock()
+	if link != nil {
+		link.enqueue(device, body)
+	}
+}
+
+func linkAAD(sender, recipient Tag) []byte {
+	return append(append([]byte(domain+"link/"), sender[:]...), recipient[:]...)
+}
+
+func (link *memberLink) enqueue(device DeviceID, body []byte) {
+	select {
+	case link.inbox <- linkDatagram{device: device, body: body}:
+	default:
+	}
+}
+
+// net.PacketConn for the QUIC transport: addresses are member devices.
+
+func (link *memberLink) ReadFrom(buffer []byte) (int, net.Addr, error) {
+	for {
+		link.mu.Lock()
+		deadline, changed := link.read, link.changed
+		link.mu.Unlock()
+		ctx, cancel := relayDeadline(link.ctx, deadline)
+		select {
+		case packet := <-link.inbox:
+			cancel()
+			return copy(buffer, packet.body), memberAddr(packet.device), nil
+		case <-changed:
+			cancel()
+		case <-ctx.Done():
+			cancel()
+			if link.ctx.Err() != nil {
+				return 0, nil, net.ErrClosed
+			}
+			return 0, nil, os.ErrDeadlineExceeded
+		}
+	}
+}
+
+func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
+	target, ok := addr.(memberAddr)
+	if !ok || target == "" {
+		return 0, net.InvalidAddrError("invalid member address")
+	}
+	if link.ctx.Err() != nil {
+		return 0, net.ErrClosed
+	}
+	device := DeviceID(target)
+	if path, remote, _ := link.direct(device); path != nil && path.writeData(remote, directData, buffer, true) {
+		return len(buffer), nil
+	}
+	link.current.mu.Lock()
+	plane, tag := link.relayLineLocked(device)
+	link.current.mu.Unlock()
+	if plane == nil {
+		return len(buffer), nil // no line now: QUIC retransmits once one is back
+	}
+	link.mu.Lock()
+	deadline := link.write
+	link.mu.Unlock()
+	ctx, cancel := relayDeadline(link.ctx, deadline)
+	defer cancel()
+	if ctx.Err() != nil {
+		return 0, os.ErrDeadlineExceeded
+	}
+	_ = plane.packets.sendLink(ctx, tag, buffer)
+	return len(buffer), nil
+}
+
+func (link *memberLink) Close() error {
+	link.cancel()
+	link.pathWorkers.Wait()
+	return nil
+}
+
+func (link *memberLink) LocalAddr() net.Addr { return memberAddr(link.current.device) }
+
+func (link *memberLink) SetDeadline(deadline time.Time) error {
+	return link.deadlines(deadline, true, true)
+}
+
+func (link *memberLink) SetReadDeadline(deadline time.Time) error {
+	return link.deadlines(deadline, true, false)
+}
+
+func (link *memberLink) SetWriteDeadline(deadline time.Time) error {
+	return link.deadlines(deadline, false, true)
+}
+
+func (link *memberLink) deadlines(deadline time.Time, read, write bool) error {
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if read {
+		link.read = deadline
+		close(link.changed)
+		link.changed = make(chan struct{})
+	}
+	if write {
+		link.write = deadline
+	}
+	return nil
+}
+
+// Connections.
+
+func linkDialer(local, peer DeviceID) DeviceID { return min(local, peer) }
+
+// preferredLocked is the connection both ends use for new streams: the one
+// dialed by the smaller device, the oldest among equals. Others serve their
+// streams until those end.
+func (link *memberLink) preferredLocked(device DeviceID) *linkConn {
+	var best *linkConn
+	want := linkDialer(link.current.device, device)
+	for _, conn := range link.conns[device] {
+		if conn.conn.Context().Err() != nil {
+			continue
+		}
+		if best == nil || (conn.dialer == want) != (best.dialer == want) && conn.dialer == want ||
+			(conn.dialer == want) == (best.dialer == want) && conn.since.Before(best.since) {
+			best = conn
+		}
+	}
+	return best
+}
+
+func (link *memberLink) adopt(device DeviceID, connection *quic.Conn, dialer DeviceID, accepted bool) *linkConn {
+	conn := &linkConn{conn: connection, dialer: dialer, since: time.Now(), device: device, accepted: accepted}
+	link.mu.Lock()
+	link.conns[device] = append(slices.DeleteFunc(link.conns[device], func(item *linkConn) bool { return item.conn.Context().Err() != nil }), conn)
+	link.mu.Unlock()
+	go link.serveConnection(conn)
+	return conn
+}
+
+func (link *memberLink) connect(ctx context.Context, device DeviceID) (*linkConn, error) {
+	for {
+		link.mu.Lock()
+		if conn := link.preferredLocked(device); conn != nil {
+			link.mu.Unlock()
+			return conn, nil
+		}
+		wait := link.dialing[device]
+		if wait == nil {
+			wait = make(chan struct{})
+			link.dialing[device] = wait
+			link.mu.Unlock()
+			conn, err := link.dial(ctx, device)
+			link.mu.Lock()
+			delete(link.dialing, device)
+			close(wait)
+			if err == nil {
+				conn = link.preferredLocked(device)
+			}
+			link.mu.Unlock()
+			if conn == nil && err == nil {
+				err = ErrUnreachable
+			}
+			return conn, err
+		}
+		link.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (link *memberLink) dial(ctx context.Context, device DeviceID) (*linkConn, error) {
+	public, ok := parseDevice(device)
+	if !ok {
+		return nil, ErrUnreachable
+	}
+	connection, err := link.transport.Dial(ctx, memberAddr(device), &tls.Config{
+		Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, InsecureSkipVerify: true,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if !bytes.Equal(public, peerPublic(state)) {
+				return ErrUnreachable
+			}
+			return nil
+		},
+	}, quicRelayConfig())
+	if err != nil {
+		return nil, err
+	}
+	return link.adopt(device, connection, link.current.device, false), nil
+}
+
+func (link *memberLink) serve() {
+	for link.ctx.Err() == nil {
+		connection, err := link.listener.Accept(link.ctx)
+		if err != nil {
+			return
+		}
+		remote, ok := connection.RemoteAddr().(memberAddr)
+		public := peerPublic(connection.ConnectionState().TLS)
+		device := DeviceID(hex.EncodeToString(public))
+		if !ok || len(public) == 0 || DeviceID(remote) != device || !link.peerAllowed(device) {
+			connection.CloseWithError(1, "unknown member")
+			continue
+		}
+		if link.peerOnline(device) {
+			link.adopt(device, connection, device, true)
+			continue
+		}
+		select {
+		case link.waiting <- struct{}{}:
+			go func() {
+				defer func() { <-link.waiting }()
+				if !link.awaitOnline(device) {
+					connection.CloseWithError(1, "unknown member")
+					return
+				}
+				link.adopt(device, connection, device, true)
+			}()
+		default:
+			connection.CloseWithError(1, "unknown member")
+		}
+	}
+}
+
+func (link *memberLink) awaitOnline(device DeviceID) bool {
+	ctx, cancel := context.WithTimeout(link.ctx, presenceWait)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if link.peerOnline(device) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+	}
+}
+
+func (conn *linkConn) track(stream *quic.Stream) {
+	conn.streams.Add(1)
+	context.AfterFunc(stream.Context(), func() { conn.streams.Add(-1) })
+}
+
+func (link *memberLink) serveConnection(conn *linkConn) {
+	connection, device := conn.conn, conn.device
+	defer connection.CloseWithError(0, "")
+	if connection.ConnectionState().SupportsDatagrams.Remote {
+		go link.receiveDatagrams(connection, device)
+	}
+	ctx := link.ctx
+	for ctx.Err() == nil {
+		stream, err := connection.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		conn.track(stream)
+		select {
+		case link.active <- struct{}{}:
+			go func() {
+				defer func() { <-link.active }()
+				link.serveFlow(ctx, stream, device)
+			}()
+		default:
+			stream.CancelRead(1)
+			stream.CancelWrite(1)
+		}
+	}
+}
+
+func (link *memberLink) serveFlow(ctx context.Context, stream *quic.Stream, device DeviceID) {
+	defer stream.CancelRead(0)
+	defer stream.Close()
+	stream.SetDeadline(time.Now().Add(flowSetupTimeout))
+	var request [37]byte
+	if _, err := io.ReadFull(stream, request[:]); err != nil {
+		return
+	}
+	if request[0] == protocolMemberRelay {
+		stream.Write([]byte{0})
+		return
+	}
+	link.current.serveFlowRequest(ctx, link.manager, &relayFlow{Stream: stream}, device, func() bool { return link.peerOnlineLocked(device) }, request)
+}
+
+// tend closes connections to devices that left the network and spare
+// connections whose streams have all ended.
+func (link *memberLink) tend() {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-link.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		link.current.mu.Lock()
+		link.mu.Lock()
+		var closing []*linkConn
+		for device, conns := range link.conns {
+			allowed := link.peerAllowedLocked(device)
+			preferred := link.preferredLocked(device)
+			kept := conns[:0]
+			for _, conn := range conns {
+				if conn.conn.Context().Err() != nil {
+					continue
+				}
+				if !allowed {
+					closing = append(closing, conn)
+					continue
+				}
+				if conn != preferred {
+					now := time.Now().UnixMilli()
+					conn.spareAt.CompareAndSwap(0, now)
+					if conn.streams.Load() <= 0 && now-conn.spareAt.Load() >= 10_000 {
+						closing = append(closing, conn)
+						continue
+					}
+				} else {
+					conn.spareAt.Store(0)
+				}
+				kept = append(kept, conn)
+			}
+			if len(kept) == 0 {
+				delete(link.conns, device)
+			} else {
+				link.conns[device] = kept
+			}
+		}
+		link.mu.Unlock()
+		link.current.mu.Unlock()
+		for _, conn := range closing {
+			conn.conn.CloseWithError(0, "")
+		}
+	}
+}
+
+// open starts one flow to device over the link.
+func (link *memberLink) open(ctx context.Context, device DeviceID, kind byte, source, target netip.AddrPort) (*relayFlow, error) {
+	ctx, cancel := context.WithTimeout(ctx, flowSetupTimeout)
+	defer cancel()
+	conn, err := link.connect(ctx, device)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := conn.conn.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn.track(stream)
+	return openFlowStream(ctx, stream, kind, source, target)
+}
+
+// sendDatagram sends one raw IP packet to device over the link.
+func (link *memberLink) sendDatagram(ctx context.Context, device DeviceID, packet []byte) error {
+	conn, err := link.connect(ctx, device)
+	if err != nil {
+		return err
+	}
+	return conn.conn.SendDatagram(packet)
+}
+
+func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID) {
+	link.current.receiveDatagrams(connection, device, func() bool { return link.peerOnlineLocked(device) })
+}

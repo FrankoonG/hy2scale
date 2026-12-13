@@ -25,6 +25,7 @@ type relayDatagram struct {
 }
 
 type relayPacketConn struct {
+	plane       *relay
 	stream      MemberStream
 	controlOnly bool
 	aead        cipher.AEAD
@@ -35,8 +36,6 @@ type relayPacketConn struct {
 	mu          sync.Mutex
 	read, write time.Time
 	changed     chan struct{}
-	paths       map[Tag][]*directPath
-	pathWorkers sync.WaitGroup
 }
 
 func newRelayPacketConn(ctx context.Context, stream MemberStream, key [32]byte) *relayPacketConn {
@@ -49,7 +48,7 @@ func newRelayPacketConn(ctx context.Context, stream MemberStream, key [32]byte) 
 		panic(err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &relayPacketConn{stream: stream, aead: aead, ctx: ctx, cancel: cancel, inbox: make(chan relayDatagram, 128), helpInbox: make(chan Frame, 16), changed: make(chan struct{}), paths: make(map[Tag][]*directPath)}
+	return &relayPacketConn{stream: stream, aead: aead, ctx: ctx, cancel: cancel, inbox: make(chan relayDatagram, 128), helpInbox: make(chan Frame, 16), changed: make(chan struct{})}
 }
 
 func (conn *relayPacketConn) offerMemberHelp(frame Frame) {
@@ -119,8 +118,13 @@ func (conn *relayPacketConn) WriteTo(buffer []byte, addr net.Addr) (int, error) 
 	if ctx.Err() != nil {
 		return 0, os.ErrDeadlineExceeded
 	}
-	if path, remote, _ := conn.direct(Tag(recipient)); path != nil && path.writeData(remote, buffer, !conn.controlOnly) {
-		return len(buffer), nil
+	if plane := conn.plane; plane != nil {
+		plane.current.mu.Lock()
+		link := plane.current.link
+		plane.current.mu.Unlock()
+		if path, remote := link.roomDirect(plane, Tag(recipient)); path != nil && path.writeData(remote, directRoom, buffer, !conn.controlOnly) {
+			return len(buffer), nil
+		}
 	}
 	if conn.controlOnly {
 		return len(buffer), nil
@@ -135,6 +139,17 @@ func (conn *relayPacketConn) WriteTo(buffer []byte, addr net.Addr) (int, error) 
 	return 0, err
 }
 
+// sendLink relays one member-link packet to recipient through this room.
+func (conn *relayPacketConn) sendLink(ctx context.Context, recipient Tag, data []byte) error {
+	if conn.controlOnly {
+		return ErrRoomClosed
+	}
+	body := conn.aead.Seal([]byte{linkFrame}, nil, data, linkAAD(conn.stream.Tag(), recipient))
+	sendCtx, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer stop()
+	return conn.stream.Send(sendCtx, recipient, body)
+}
+
 func relayDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
 	if deadline.IsZero() {
 		return ctx, func() {}
@@ -144,9 +159,6 @@ func relayDeadline(ctx context.Context, deadline time.Time) (context.Context, co
 
 func (conn *relayPacketConn) Close() error {
 	conn.cancel()
-	conn.mu.Lock()
-	conn.mu.Unlock()
-	conn.pathWorkers.Wait()
 	return nil
 }
 func (conn *relayPacketConn) LocalAddr() net.Addr { return relayAddr(conn.stream.Tag()) }

@@ -57,9 +57,9 @@ type relay struct {
 	waiting chan struct{}
 	// announce asks the presence loop to send now (a peer was first seen).
 	announce chan struct{}
-	mu        sync.Mutex
-	clients   map[Tag]*quic.Conn
-	punch     punchState
+	mu       sync.Mutex
+	clients  map[Tag]*quic.Conn
+	punch    punchState
 
 	reflection memberReflectState
 }
@@ -84,7 +84,9 @@ func newRelay(ctx context.Context, manager *Manager, current *network, wireID Id
 		transport.Close()
 		return nil, err
 	}
-	return &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, 128), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn)}, nil
+	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, 128), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn)}
+	packets.plane = plane
+	return plane, nil
 }
 
 func quicRelayConfig() *quic.Config {
@@ -233,9 +235,14 @@ func (plane *relay) serveFlow(ctx context.Context, stream *quic.Stream, device D
 }
 
 func (plane *relay) serveFlowRequest(ctx context.Context, wire net.Conn, device DeviceID, tag Tag, request [37]byte) {
+	plane.current.serveFlowRequest(ctx, plane.manager, wire, device, func() bool { return plane.validPeerLocked(device, tag) }, request)
+}
+
+// serveFlowRequest answers one flow request from device; validLocked (called
+// with current.mu held) says the carrier still vouches for device.
+func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, wire net.Conn, device DeviceID, validLocked func() bool, request [37]byte) {
 	source, target := readEndpoint(request[1:19]), readEndpoint(request[19:37])
 	isExit := request[0] == protocolExitTCP || request[0] == protocolExitUDP
-	current := plane.current
 	var protocol string
 	switch request[0] {
 	case protocolTCP, protocolExitTCP:
@@ -262,14 +269,14 @@ func (plane *relay) serveFlowRequest(ctx context.Context, wire net.Conn, device 
 		targetAllowed = exitCtx != nil && usableExitTarget(target.Addr())
 		sourceAllowed = source.Addr() == current.id.DeviceIPv6(device)
 	}
-	allowed := current.cfg.Enabled && current.memberLocked(current.device) && plane.validPeerLocked(device, tag) && sourceAllowed && targetAllowed
+	allowed := current.cfg.Enabled && current.memberLocked(current.device) && validLocked() && sourceAllowed && targetAllowed
 	link := current.packetLink
 	var flow Flow
 	if allowed && (link != nil || isExit) {
 		flow = Flow{current.id.RoomID, current.packetMemberLocked(device, ipv4), source.Addr(), target, protocol}
 	}
 	current.mu.Unlock()
-	if !allowed || (isExit && plane.manager.Covers(target.Addr())) {
+	if !allowed || (isExit && manager.Covers(target.Addr())) {
 		wire.Write([]byte{0})
 		return
 	}
@@ -283,9 +290,9 @@ func (plane *relay) serveFlowRequest(ctx context.Context, wire net.Conn, device 
 		wire.Write([]byte{1})
 		return
 	}
-	plane.manager.inboundMu.RLock()
-	dial := plane.manager.inbound
-	plane.manager.inboundMu.RUnlock()
+	manager.inboundMu.RLock()
+	dial := manager.inbound
+	manager.inboundMu.RUnlock()
 	if isExit {
 		exitDial := systemExitDial
 		if link != nil {
@@ -392,6 +399,12 @@ func (plane *relay) open(ctx context.Context, device DeviceID, tag Tag, kind byt
 	if err != nil {
 		return nil, err
 	}
+	return openFlowStream(ctx, stream, kind, source, target)
+}
+
+// openFlowStream sends a flow request on a fresh stream and waits for the
+// acceptance byte; ctx bounds the setup.
+func openFlowStream(ctx context.Context, stream *quic.Stream, kind byte, source, target netip.AddrPort) (*relayFlow, error) {
 	flow := &relayFlow{Stream: stream, source: source, target: target, udp: kind == protocolUDP || kind == protocolExitUDP}
 	abort := func() {
 		stream.CancelRead(0)

@@ -15,12 +15,22 @@ const (
 	directProbe
 	directAck
 	directControl
+	directRoom // a packet of the signalling room's own QUIC
 	directLost = 3 * time.Second
 )
 
+// directPath is a punched UDP path to one member. It belongs to the network's
+// member link, not to the room that signalled it, so closing or rotating that
+// room leaves it up. local and tag are the two room tags of the punch and bind
+// its AEAD; plane and roomTag are the room whose own QUIC and member-help
+// frames may also use it, rebound to a newer room when that one is gone.
 type directPath struct {
-	parent      *relayPacketConn
-	tag         Tag
+	link        *memberLink
+	device      DeviceID
+	local, tag  Tag
+	plane       *relay
+	roomTag     Tag
+	public      bool // signalled through public rendezvous: ends when the device turns it off
 	socket      net.PacketConn
 	aead        cipher.AEAD
 	done        chan struct{}
@@ -33,28 +43,28 @@ type directPath struct {
 	dataFailure time.Time
 }
 
-func (conn *relayPacketConn) installDirect(tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) {
-	conn.startDirect(tag, socket, remote, release, key)
+func (link *memberLink) installDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) {
+	link.startDirect(plane, device, local, tag, socket, remote, release, key)
 }
 
-func (conn *relayPacketConn) listenDirect(tag Tag, socket net.PacketConn, key [32]byte) <-chan struct{} {
-	return conn.startDirect(tag, socket, nil, nil, key)
+func (link *memberLink) listenDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, key [32]byte) <-chan struct{} {
+	return link.startDirect(plane, device, local, tag, socket, nil, nil, key)
 }
 
-func (conn *relayPacketConn) startDirect(tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) <-chan struct{} {
+func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) <-chan struct{} {
 	block, _ := aes.NewCipher(key[:])
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		panic(err)
 	}
-	path := &directPath{parent: conn, tag: tag, socket: socket, aead: aead, remote: remote, done: make(chan struct{})}
-	conn.mu.Lock()
-	accepted := conn.ctx.Err() == nil && len(conn.paths[tag]) < 4 && len(conn.paths) < 128
+	path := &directPath{link: link, device: device, local: local, tag: tag, plane: plane, roomTag: tag, public: plane != nil && plane.public, socket: socket, aead: aead, remote: remote, done: make(chan struct{})}
+	link.mu.Lock()
+	accepted := link.ctx.Err() == nil && device != "" && len(link.paths[device]) < 4 && len(link.paths) < 128
 	if accepted {
-		conn.paths[tag] = append(conn.paths[tag], path)
-		conn.pathWorkers.Add(1)
+		link.paths[device] = append(link.paths[device], path)
+		link.pathWorkers.Add(1)
 	}
-	conn.mu.Unlock()
+	link.mu.Unlock()
 	if !accepted {
 		socket.Close()
 		if release != nil {
@@ -68,7 +78,8 @@ func (conn *relayPacketConn) startDirect(tag Tag, socket net.PacketConn, remote 
 }
 
 func (path *directPath) run(release func()) {
-	defer path.parent.pathWorkers.Done()
+	link := path.link
+	defer link.pathWorkers.Done()
 	defer close(path.done)
 	if release != nil {
 		defer release()
@@ -81,19 +92,18 @@ func (path *directPath) run(release func()) {
 	defer func() {
 		path.socket.Close()
 		<-readDone
-		conn := path.parent
-		conn.mu.Lock()
-		for index, item := range conn.paths[path.tag] {
+		link.mu.Lock()
+		for index, item := range link.paths[path.device] {
 			if item == path {
-				paths := conn.paths[path.tag]
-				conn.paths[path.tag] = append(paths[:index], paths[index+1:]...)
+				paths := link.paths[path.device]
+				link.paths[path.device] = append(paths[:index], paths[index+1:]...)
 				break
 			}
 		}
-		if len(conn.paths[path.tag]) == 0 {
-			delete(conn.paths, path.tag)
+		if len(link.paths[path.device]) == 0 {
+			delete(link.paths, path.device)
 		}
-		conn.mu.Unlock()
+		link.mu.Unlock()
 	}()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -108,16 +118,17 @@ func (path *directPath) run(release func()) {
 				path.sent = now
 			}
 		}
-		nonce := path.nonce
+		nonce, public := path.nonce, path.public
 		path.mu.Unlock()
-		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || (!ack.IsZero() && now.Sub(ack) >= directLost) {
+		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || (!ack.IsZero() && now.Sub(ack) >= directLost) || !link.peerAllowed(path.device) ||
+			public && !link.manager.publicActive() {
 			return
 		}
 		if remote != nil {
 			path.write(remote, directProbe, nonce[:])
 		}
 		select {
-		case <-path.parent.ctx.Done():
+		case <-link.ctx.Done():
 			return
 		case <-readDone:
 			return
@@ -131,19 +142,19 @@ func directAAD(sender, recipient Tag) []byte {
 }
 
 func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
-	body := path.aead.Seal(nil, nil, append([]byte{kind}, data...), directAAD(path.parent.stream.Tag(), path.tag))
+	body := path.aead.Seal(nil, nil, append([]byte{kind}, data...), directAAD(path.local, path.tag))
 	_, err := path.socket.WriteTo(body, remote)
 	return err
 }
 
-func (path *directPath) writeData(remote net.Addr, data []byte, canRelay bool) bool {
+func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRelay bool) bool {
 	path.mu.Lock()
 	inCooldown := time.Since(path.dataFailure) < directLost
 	path.mu.Unlock()
 	if canRelay && inCooldown {
 		return false
 	}
-	err := path.write(remote, directData, data)
+	err := path.write(remote, kind, data)
 	path.mu.Lock()
 	if err != nil {
 		path.dataFailure = time.Now()
@@ -161,7 +172,7 @@ func (path *directPath) readLoop() {
 		if err != nil {
 			return
 		}
-		data, err := path.aead.Open(nil, nil, buffer[:n], directAAD(path.tag, path.parent.stream.Tag()))
+		data, err := path.aead.Open(nil, nil, buffer[:n], directAAD(path.tag, path.local))
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -179,6 +190,7 @@ func (path *directPath) readLoop() {
 			path.latency = path.ack.Sub(path.sent)
 			path.sent = time.Time{}
 		}
+		plane, roomTag := path.plane, path.roomTag
 		path.mu.Unlock()
 		switch kind {
 		case directProbe:
@@ -186,19 +198,28 @@ func (path *directPath) readLoop() {
 				path.write(remote, directAck, body)
 			}
 		case directData:
-			path.parent.enqueue(path.tag, body)
+			path.link.enqueue(path.device, body)
+		case directRoom:
+			if plane != nil && plane.packets.ctx.Err() == nil {
+				plane.packets.enqueue(roomTag, body)
+			}
 		case directControl:
-			if len(body) > 0 && len(body) <= publicBodyLimit && body[0] == memberHelpFrame {
-				path.parent.offerMemberHelp(Frame{Sender: path.tag, Body: body})
+			if plane != nil && plane.packets.ctx.Err() == nil &&
+				len(body) > 0 && len(body) <= publicBodyLimit && body[0] == memberHelpFrame {
+				plane.packets.offerMemberHelp(Frame{Sender: roomTag, Body: body})
 			}
 		}
 	}
 }
 
-func (conn *relayPacketConn) direct(tag Tag) (*directPath, net.Addr, time.Duration) {
-	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	for _, path := range conn.paths[tag] {
+// direct returns a live path to device (acknowledged within directLost).
+func (link *memberLink) direct(device DeviceID) (*directPath, net.Addr, time.Duration) {
+	if link == nil {
+		return nil, nil, 0
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	for _, path := range link.paths[device] {
 		path.mu.Lock()
 		remote, ack, latency := path.remote, path.ack, path.latency
 		path.mu.Unlock()
@@ -209,12 +230,69 @@ func (conn *relayPacketConn) direct(tag Tag) (*directPath, net.Addr, time.Durati
 	return nil, nil, 0
 }
 
-func (conn *relayPacketConn) outboundDirect(tag Tag) (time.Duration, bool) {
-	path, _, latency := conn.direct(tag)
+// roomDirect is a live path signalled by plane to the member holding tag
+// there: the room's own QUIC uses it as before.
+func (link *memberLink) roomDirect(plane *relay, tag Tag) (*directPath, net.Addr) {
+	if link == nil {
+		return nil, nil
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	for _, paths := range link.paths {
+		for _, path := range paths {
+			path.mu.Lock()
+			remote, ack, matches := path.remote, path.ack, path.plane == plane && path.roomTag == tag
+			path.mu.Unlock()
+			if matches && remote != nil && time.Since(ack) < directLost {
+				return path, remote
+			}
+		}
+	}
+	return nil, nil
+}
+
+// rebind attaches device's paths whose room is gone to plane, where device
+// holds tag: both ends see the member in that room and rebind alike.
+func (link *memberLink) rebind(plane *relay, device DeviceID, tag Tag) {
+	if link == nil {
+		return
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	for _, path := range link.paths[device] {
+		path.mu.Lock()
+		if path.plane == nil || path.plane.packets.ctx.Err() != nil {
+			path.plane, path.roomTag, path.public = plane, tag, plane.public
+		}
+		path.mu.Unlock()
+	}
+}
+
+// planeDirect is a live path to device signalled by plane (member-help frames
+// over it reach that room only).
+func (link *memberLink) planeDirect(plane *relay, device DeviceID) (*directPath, net.Addr) {
+	if link == nil {
+		return nil, nil
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	for _, path := range link.paths[device] {
+		path.mu.Lock()
+		remote, ack, matches := path.remote, path.ack, path.plane == plane
+		path.mu.Unlock()
+		if matches && remote != nil && time.Since(ack) < directLost {
+			return path, remote
+		}
+	}
+	return nil, nil
+}
+
+func (link *memberLink) outboundDirect(device DeviceID) (time.Duration, bool) {
+	path, _, latency := link.direct(device)
 	if path == nil {
 		return 0, false
 	}
 	path.mu.Lock()
 	defer path.mu.Unlock()
-	return latency, conn.controlOnly || path.dataFailure.IsZero()
+	return latency, path.dataFailure.IsZero()
 }

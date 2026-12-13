@@ -49,8 +49,7 @@ func (stream *memberHelpStream) check(plane *relay) {
 	}
 	current := plane.current
 	current.mu.Lock()
-	live := plane.presence[stream.route.peer]
-	active, _, _ := plane.packets.direct(live.tag)
+	active, _ := current.link.planeDirect(plane, stream.route.peer)
 	helpLive := current.dataRoomLocked().RoomID == plane.epochRoom &&
 		stream.hop.memberHelpPeerLocked(stream.route.helper, stream.helperTag)
 	current.mu.Unlock()
@@ -110,7 +109,7 @@ func (plane *relay) sendMemberHelp(ctx context.Context, to Tag, forwarded bool, 
 	aad := memberHelpAAD(plane.wireID.RoomID, plane.packets.stream.Tag(), to)
 	message = append(message, ed25519.Sign(plane.current.key, append(slices.Clone(aad), message...))...)
 	sealed := memberCipher(plane.wireID).Seal([]byte{memberHelpFrame}, nil, message, aad)
-	if path, remote, _ := plane.packets.direct(to); path != nil {
+	if path, remote := plane.memberLink().roomDirect(plane, to); path != nil {
 		if err := path.write(remote, directControl, sealed); err == nil {
 			return nil
 		}
@@ -125,7 +124,7 @@ func (plane *relay) memberHelpPeerLocked(device DeviceID, tag Tag) bool {
 	if plane.validPeerLocked(device, tag) {
 		return true
 	}
-	path, _, _ := plane.packets.direct(tag)
+	path, _ := plane.current.link.planeDirect(plane, device)
 	return path != nil
 }
 

@@ -191,11 +191,13 @@ func (current *network) packetMemberLocked(device DeviceID, addresses map[Device
 	}
 	if device == current.device {
 		member.Online, member.Path = current.cfg.Enabled, "local"
-	} else if plane, live := current.peerLocked(device, ""); plane != nil {
+	} else if latency, direct := current.link.outboundDirect(device); direct || current.link != nil && current.link.reachableLocked(device) {
 		member.Online, member.Path = true, "relayed"
-		if latency, direct := plane.packets.outboundDirect(live.tag); direct {
+		if direct {
 			member.Path, member.Latency = "direct", latency
 		}
+	} else if plane, _ := current.peerLocked(device, ""); plane != nil {
+		member.Online, member.Path = true, "relayed"
 	}
 	return member
 }

@@ -147,6 +147,13 @@ func (manager *Manager) memberRoute(path string) (*network, *relay, []DeviceID, 
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
+	// One member without a pinned node: the member link, whatever carries it.
+	if nodeID == "" && len(devices) == 1 {
+		if link := current.linkLocked(); link != nil && current.cfg.Enabled && link.reachableLocked(devices[0]) {
+			return current, nil, devices, nil
+		}
+		return nil, nil, nil, fmt.Errorf("member is not reachable")
+	}
 	plane, _ := current.routePeerLocked(devices, nodeID)
 	if plane == nil {
 		if nodePath != "" {
@@ -164,6 +171,9 @@ func (manager *Manager) DialMemberPath(ctx context.Context, path, protocol strin
 	}
 	if manager.Covers(target.Addr()) {
 		return nil, ErrUnreachable
+	}
+	if plane == nil {
+		return dialMemberExit(ctx, current, devices[0], "", protocol, sourcePort, target)
 	}
 	if len(devices) == 1 {
 		return dialMemberExit(ctx, current, devices[0], plane.roomID, protocol, sourcePort, target)

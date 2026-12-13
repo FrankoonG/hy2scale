@@ -152,6 +152,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 				}
 			case punchFrame:
 				plane.receivePunch(frame)
+			case linkFrame:
+				if !public {
+					plane.receiveLink(frame)
+				}
 			case memberHelpFrame:
 				if !plane.assisted {
 					plane.packets.offerMemberHelp(frame)

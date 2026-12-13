@@ -105,6 +105,13 @@ func (state *punchState) finish(peer *punchPeer) {
 	state.active--
 }
 
+// memberLink is the network's member link (started on demand).
+func (plane *relay) memberLink() *memberLink {
+	plane.current.mu.Lock()
+	defer plane.current.mu.Unlock()
+	return plane.current.linkLocked()
+}
+
 func (plane *relay) punchDevice(tag Tag) DeviceID {
 	current := plane.current
 	current.mu.Lock()
@@ -173,14 +180,20 @@ func (plane *relay) punchListener() func() (net.PacketConn, error) {
 
 func (plane *relay) runPunch(tag Tag) {
 	local := plane.packets.stream.Tag()
-	if plane.packets.ctx.Err() != nil || tag == (Tag{}) || bytes.Compare(local[:], tag[:]) >= 0 {
-		return
-	}
-	if path, _, _ := plane.packets.direct(tag); path != nil {
+	if plane.packets.ctx.Err() != nil || tag == (Tag{}) {
 		return
 	}
 	device := plane.punchDevice(tag)
 	if device == "" {
+		return
+	}
+	if link := plane.memberLink(); link != nil {
+		if path, _, _ := link.direct(device); path != nil {
+			link.rebind(plane, device, tag) // a path outliving its room serves this one
+			return
+		}
+	}
+	if bytes.Compare(local[:], tag[:]) >= 0 {
 		return
 	}
 	plane.punch.mu.Lock()
@@ -234,8 +247,13 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer) {
 		return
 	}
 	key := plane.punchPathKey(local, tag, attempt, token)
+	link := plane.memberLink()
+	if link == nil {
+		result.Close()
+		return
+	}
 	result.Stop()
-	plane.packets.installDirect(tag, result.Sock, result.Addr, result.Release, key)
+	link.installDirect(plane, device, local, tag, result.Sock, result.Addr, result.Release, key)
 }
 
 func (plane *relay) receivePunch(frame Frame) {
@@ -330,9 +348,13 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 				return nil, punch.ErrNoPath
 			}
 			key := plane.punchPathKey(tag, local, id, secret)
+			link := plane.memberLink()
+			if link == nil {
+				return nil, punch.ErrNoPath
+			}
 			listeners := make([]<-chan struct{}, 0, len(sockets))
 			for _, socket := range sockets {
-				listeners = append(listeners, plane.packets.listenDirect(tag, socket, key))
+				listeners = append(listeners, link.listenDirect(plane, device, local, tag, socket, key))
 			}
 			done := make(chan struct{})
 			go func() {
