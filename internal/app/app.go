@@ -35,7 +35,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/server"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 	"github.com/FrankoonG/hy2scale/internal/history"
-	"github.com/FrankoonG/hy2scale/internal/udphop"
+	"github.com/FrankoonG/hy2scale/core/udphop"
 	"github.com/FrankoonG/hy2scale/internal/vpnmux"
 	hyclient "github.com/apernet/hysteria/core/v2/client"
 	hyserver "github.com/apernet/hysteria/core/v2/server"

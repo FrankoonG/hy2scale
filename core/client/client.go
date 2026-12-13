@@ -25,6 +25,7 @@ import (
 
 	"github.com/FrankoonG/hy2scale/core/msess"
 	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/udphop"
 	hyclient "github.com/apernet/hysteria/core/v2/client"
 	coreErrs "github.com/apernet/hysteria/core/v2/errors"
 )
@@ -64,7 +65,9 @@ func Hello(ctx context.Context, c hyclient.Client, h proto.Hello) (proto.HelloRe
 
 // Config describes one gateway.
 type Config struct {
-	// Server is "host:port" of the gateway's hy2 server.
+	// Server is "host:port" of the gateway's hy2 server, or with several
+	// ports ("host:5565,44000-45000"): hysteria port hopping, one connection
+	// that moves to another of those ports every HopInterval.
 	Server   string
 	Password string
 	// TLS: SNI (default "hy2scale"), Insecure, CA (PEM).
@@ -78,6 +81,9 @@ type Config struct {
 	Instance string
 	Name     string
 	Version  string
+	// HopInterval: how often a port-hopping connection moves (0 = 30 s; at
+	// least 5 s).
+	HopInterval time.Duration
 }
 
 // Session is one logged-in connection to a gateway.
@@ -90,7 +96,7 @@ type Session struct {
 // Dial connects to the gateway and says hello. ErrRefused: the gateway does
 // not offer node access to these credentials.
 func Dial(ctx context.Context, cfg Config) (*Session, error) {
-	addr, err := net.ResolveUDPAddr("udp", cfg.Server)
+	addr, conns, err := serverAddr(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +118,7 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		rx = 125000000
 	}
 	c, _, err := hyclient.NewClient(&hyclient.Config{
-		ConnFactory: markedConns{},
+		ConnFactory: conns,
 		ServerAddr:  addr,
 		Auth:        cfg.Password,
 		TLSConfig:   tc,
@@ -138,6 +144,40 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 type markedConns struct{}
 
 func (markedConns) New(net.Addr) (net.PacketConn, error) { return sockmark.ListenUDP("udp", nil) }
+
+// hopConns opens a port-hopping connection; every hop's new socket goes
+// through sockmark too, so the application's hook (a TUN's loop guard)
+// applies after each move.
+type hopConns struct{ interval time.Duration }
+
+func (h hopConns) New(addr net.Addr) (net.PacketConn, error) {
+	ha := addr.(*udphop.UDPHopAddr)
+	var interval udphop.HopIntervalConfig
+	if h.interval > 0 {
+		interval = udphop.HopIntervalConfig{Min: h.interval, Max: h.interval}
+	}
+	return udphop.NewUDPHopPacketConn(ha, interval, func() (net.PacketConn, error) { return sockmark.ListenUDP("udp", nil) })
+}
+
+// serverAddr resolves cfg.Server: one port, or several (port hopping).
+func serverAddr(cfg Config) (net.Addr, hyclient.ConnFactory, error) {
+	_, ports, err := net.SplitHostPort(cfg.Server)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !strings.ContainsAny(ports, ",-") {
+		addr, err := net.ResolveUDPAddr("udp", cfg.Server)
+		return addr, markedConns{}, err
+	}
+	if cfg.HopInterval != 0 && cfg.HopInterval < 5*time.Second {
+		return nil, nil, fmt.Errorf("hop interval must be at least 5 seconds")
+	}
+	addr, err := udphop.ResolveUDPHopAddr(cfg.Server)
+	if err != nil {
+		return nil, nil, err
+	}
+	return addr, hopConns{cfg.HopInterval}, nil
+}
 
 // Close ends the session.
 func (s *Session) Close() error { return s.c.Close() }
