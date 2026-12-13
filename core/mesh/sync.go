@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
 	"time"
 )
@@ -22,6 +23,10 @@ type memberMessage struct {
 	ProofTag *Tag     `json:"proof_tag,omitempty"`
 	// Lanes: the public relays the member uses ("kind address").
 	Lanes []string `json:"lanes,omitempty"`
+	// Public: the member's public addresses (public_addrs.go), signed by
+	// PublicProof; with the proof and none, they are unknown.
+	Public      []string `json:"public,omitempty"`
+	PublicProof []byte   `json:"public_proof,omitempty"`
 }
 
 type roomAnnouncement struct {
@@ -220,7 +225,9 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		current.mu.Lock()
 		lanes := slices.Clone(current.lanesInUse)
 		current.mu.Unlock()
-		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms))})
+		addrs := publicList(plane.manager.publicAddrsSelf())
+		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms)),
+			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs))})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {
@@ -256,6 +263,8 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	if json.Unmarshal(body, &message) != nil || message.Record.Device == current.device {
 		return
 	}
+	var addrs [2]netip.Addr
+	addrsOK := false
 	if message.Time != 0 {
 		if len(message.Rooms) > maxDERPPaths || !slices.IsSorted(message.Rooms) {
 			return
@@ -276,6 +285,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 		if !ok || tag == (Tag{}) || !ed25519.Verify(public, liveProof(plane.wireID, tag, message.Time, message.Rooms), message.Proof) {
 			return
 		}
+		addrs, addrsOK = verifiedPublic(public, plane.wireID, tag, message)
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
@@ -284,6 +294,9 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	}
 	current.mergeLocked(message.Record)
 	member := current.records[message.Record.Device]
+	if addrsOK && member.Device != "" {
+		current.notePublicLocked(member.Device, addrs, message.Time)
+	}
 	if len(message.Lanes) != 0 && message.ProofTag == nil && member.Device != current.device {
 		current.noteLaneHintsLocked(message.Lanes, now)
 	}

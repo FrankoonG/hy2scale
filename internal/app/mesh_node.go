@@ -96,6 +96,7 @@ func (a *App) startMesh(ctx context.Context) {
 	}, m.apply, m.poke)
 	a.mesh = m
 	go m.reconcileLoop(ctx)
+	go m.publicAddrsLoop(ctx)
 	go func() { <-ctx.Done(); m.mgr.Close() }()
 }
 

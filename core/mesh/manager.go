@@ -56,12 +56,17 @@ type MemberView struct {
 	// online, but only through member relays (Path "member_relay").
 	PathMode  MemberPathMode `json:"path_mode,omitempty"`
 	RelayOnly bool           `json:"relay_only"`
+	// PublicIPv4 / PublicIPv6: the member's public addresses as it last
+	// announced them (zero = unknown); this device's own from SetPublicAddrs.
+	PublicIPv4 netip.Addr `json:"public_ipv4"`
+	PublicIPv6 netip.Addr `json:"public_ipv6"`
 }
 
 type Manager struct {
 	publicLanes       atomic.Pointer[publicTransport]
 	budget            atomic.Pointer[RelayBudget]
 	direct            atomic.Pointer[DirectSettings]
+	publicSelf        atomic.Pointer[[2]netip.Addr] // this device's public IPv4, IPv6 (SetPublicAddrs)
 	birthday          birthdayGate
 	rangeTxnMu        sync.Mutex
 	rangeMu           sync.Mutex
@@ -108,6 +113,7 @@ type network struct {
 	clock                               Stamp
 	records                             map[DeviceID]Record
 	announced                           map[DeviceID]roomAnnouncement
+	public                              map[DeviceID]publicAddrs // members' announced public addresses
 	revision                            uint64
 	saved                               uint64
 	membership                          *Membership
@@ -355,7 +361,12 @@ func (manager *Manager) List() []NetworkView {
 			}
 			if record.Device == current.device {
 				member.Online, member.Path = config.Enabled, "local"
+				self := manager.publicAddrsSelf()
+				member.PublicIPv4, member.PublicIPv6 = self[0], self[1]
 			} else {
+				if known, ok := current.public[record.Device]; ok {
+					member.PublicIPv4, member.PublicIPv6 = known.v4, known.v6
+				}
 				member.PathMode = normalizedConfig(config.MemberPaths[string(record.Device)]).Mode
 				// online: seen now (presence, a direct answer within onlineTTL);
 				// the label says direct while a direct path is alive
