@@ -22,6 +22,8 @@ type Result struct {
 	Org       string   `json:"org,omitempty"`
 	NamesLang string   `json:"names_lang,omitempty"` // language of region / city
 	Error     string   `json:"error,omitempty"`
+	// Province: the first-level subdivision (Region is the most specific).
+	Province string `json:"-"`
 }
 
 // cgnat is the shared address space of RFC 6598.
@@ -65,6 +67,14 @@ func (s *Set) LookupString(ip, lang string) Result {
 func (s *Set) PolicyGeoIP(ip netip.Addr) (country string, asn uint) {
 	r := s.Lookup(ip, "en")
 	return r.Country, r.ASN
+}
+
+// PolicyPlace is PolicyGeoIP with the place (core/policy Conn.GeoPlace):
+// also the first-level subdivision and the city, English names ("" when
+// unknown).
+func (s *Set) PolicyPlace(ip netip.Addr) (country, region, city string, asn uint) {
+	r := s.Lookup(ip, "en")
+	return r.Country, r.Province, r.City, r.ASN
 }
 
 type cacheKey struct {
@@ -148,7 +158,7 @@ func merge(out *Result, r Result) {
 		out.Continent = r.Continent
 	}
 	if out.City == "" && out.Region == "" && (r.City != "" || r.Region != "") {
-		out.City, out.Region, out.NamesLang = r.City, r.Region, r.NamesLang
+		out.City, out.Region, out.Province, out.NamesLang = r.City, r.Region, r.Province, r.NamesLang
 	}
 	if out.Postal == "" {
 		out.Postal = r.Postal
@@ -225,6 +235,7 @@ func decodeRecord(m map[string]any, langs []string) Result {
 		for i := len(subs) - 1; i >= 0 && r.Region == ""; i-- {
 			r.Region = pick(subs[i])
 		}
+		r.Province = pick(subs[0])
 	} else {
 		for _, k := range []string{"state2", "region", "state1", "subdivision"} {
 			if v := str(m[k]); v != "" {
@@ -235,6 +246,7 @@ func decodeRecord(m map[string]any, langs []string) Result {
 				break
 			}
 		}
+		r.Province = firstStr(m, "state1", "region", "subdivision", "state2")
 	}
 	if r.City != "" || r.Region != "" {
 		r.NamesLang = nameLang

@@ -266,10 +266,11 @@ func compileValue(l *leaf, v string) (*leaf, error) {
 		s := strings.TrimSpace(v)
 		switch l.field {
 		case FieldDstGeo:
-			s = strings.ToUpper(s)
-			if len(s) != 2 || s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' {
-				return l, fmt.Errorf("invalid country code %q", v)
+			k, err := ParseGeoValue(s)
+			if err != nil {
+				return l, err
 			}
+			s = k
 		case FieldSrcMAC:
 			s = NormalizeMAC(s)
 			if !validMAC(s) {
@@ -295,6 +296,36 @@ func compileValue(l *leaf, v string) (*leaf, error) {
 		l.strs[s] = true
 	}
 	return l, nil
+}
+
+// ParseGeoValue checks a dst_geo value — CC (ISO alpha-2), CC/Region or
+// CC/Region/City, Region the first-level subdivision and City English
+// GeoIP names — and returns its match key (geoKey).
+func ParseGeoValue(v string) (string, error) {
+	parts := strings.Split(strings.TrimSpace(v), "/")
+	if len(parts) > 3 {
+		return "", fmt.Errorf("invalid place %q: country[/region[/city]]", v)
+	}
+	cc := strings.ToUpper(strings.TrimSpace(parts[0]))
+	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' {
+		return "", fmt.Errorf("invalid country code %q", v)
+	}
+	for _, p := range parts[1:] {
+		if strings.TrimSpace(p) == "" {
+			return "", fmt.Errorf("invalid place %q: empty region or city", v)
+		}
+	}
+	return geoKey(cc, parts[1:]...), nil
+}
+
+// geoKey: the match key of a place — the country code, then the region
+// and city names trimmed and lower-cased (names compare case-insensitively).
+func geoKey(cc string, names ...string) string {
+	k := cc
+	for _, n := range names {
+		k += "/" + strings.ToLower(strings.TrimSpace(n))
+	}
+	return k
 }
 
 func matchIP(rs []ipRange, ip netip.Addr) bool {

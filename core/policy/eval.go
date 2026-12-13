@@ -350,12 +350,7 @@ func (ev *evaluator) leaf(l *leaf) bool {
 		}
 		return false
 	case FieldDstGeo:
-		country, _ := ev.geo()
-		if country == "" {
-			return false
-		}
-		ev.note(l.field, country)
-		return l.strs[country]
+		return ev.geoMatch(l)
 	case FieldDstASN:
 		_, asn := ev.geo()
 		if asn == 0 {
@@ -429,16 +424,51 @@ func (ev *evaluator) geo() (string, uint) {
 		return c.lazy.country, c.lazy.asn
 	}
 	c.lazy.geoDone = true
-	if c.GeoIP == nil {
+	if c.GeoIP == nil && c.GeoPlace == nil {
 		return "", 0
 	}
 	ip := ev.dstIP()
 	if !ip.IsValid() {
 		return "", 0
 	}
-	country, asn := c.GeoIP(ip)
-	c.lazy.country, c.lazy.asn = strings.ToUpper(country), asn
+	var country, region, city string
+	var asn uint
+	if c.GeoPlace != nil {
+		country, region, city, asn = c.GeoPlace(ip)
+	} else {
+		country, asn = c.GeoIP(ip)
+	}
+	c.lazy.country, c.lazy.asn = strings.ToUpper(strings.TrimSpace(country)), asn
+	if c.lazy.country != "" {
+		c.lazy.region, c.lazy.city = strings.TrimSpace(region), strings.TrimSpace(city)
+	}
 	return c.lazy.country, c.lazy.asn
+}
+
+// geoMatch: dst_geo against the destination's place — its country, its
+// country/region and its country/region/city keys (geoKey).
+func (ev *evaluator) geoMatch(l *leaf) bool {
+	country, _ := ev.geo()
+	if country == "" {
+		return false
+	}
+	c := ev.c
+	place := country
+	if c.lazy.region != "" {
+		place += "/" + c.lazy.region
+		if c.lazy.city != "" {
+			place += "/" + c.lazy.city
+		}
+	}
+	ev.note(l.field, place)
+	if l.strs[country] {
+		return true
+	}
+	if c.lazy.region == "" {
+		return false
+	}
+	reg := geoKey(country, c.lazy.region)
+	return l.strs[reg] || c.lazy.city != "" && l.strs[geoKey(country, c.lazy.region, c.lazy.city)]
 }
 
 // Engine holds the current program (hot-swapped on every config change).

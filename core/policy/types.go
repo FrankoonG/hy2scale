@@ -87,6 +87,11 @@ type Conn struct {
 	// GeoIP: country (ISO alpha-2, "" unknown) and ASN (0 unknown) of ip
 	// (core/geoip Set.PolicyGeoIP). The runtime fills it when nil.
 	GeoIP func(ip netip.Addr) (country string, asn uint)
+	// GeoPlace: GeoIP with the place — the first-level subdivision and the
+	// city, English names ("" unknown) (core/geoip Set.PolicyPlace). Used
+	// instead of GeoIP when set; without it dst_geo values naming a region
+	// or a city never match.
+	GeoPlace func(ip netip.Addr) (country, region, city string, asn uint)
 	// Sniff reads the client's first bytes and returns the host name they
 	// carry ("" = none). Called at most once, only when a condition needs
 	// dst_domain and neither DstHost, Sniffed nor DomainOf names the
@@ -107,6 +112,8 @@ type lazyFields struct {
 	ip         netip.Addr // resolved DstHost
 	geoDone    bool
 	country    string
+	region     string // first-level subdivision, as the hook names it
+	city       string
 	asn        uint
 	sniffDone  bool
 	used       map[string]string // field → value seen, for /api/policy/test

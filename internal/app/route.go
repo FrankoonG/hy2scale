@@ -146,6 +146,11 @@ func (a *App) fillPolicyHooks(c *policy.Conn) {
 			c.GeoIP = *p
 		}
 	}
+	if c.GeoPlace == nil {
+		if p := policyGeoPlace.Load(); p != nil {
+			c.GeoPlace = *p
+		}
+	}
 	if c.DomainOf == nil {
 		if p := policyDomains.Load(); p != nil {
 			c.DomainOf = *p

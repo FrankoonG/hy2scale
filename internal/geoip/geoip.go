@@ -156,6 +156,11 @@ func (s *Store) LookupString(ip, lang string) Result { return s.set.LookupString
 // PolicyGeoIP is the dst_geo / dst_asn hook of the policy rules.
 func (s *Store) PolicyGeoIP(ip netip.Addr) (country string, asn uint) { return s.set.PolicyGeoIP(ip) }
 
+// PolicyPlace is PolicyGeoIP with the region and city (dst_geo places).
+func (s *Store) PolicyPlace(ip netip.Addr) (country, region, city string, asn uint) {
+	return s.set.PolicyPlace(ip)
+}
+
 // Status lists the loaded databases and the state of automatic updates.
 func (s *Store) Status() Status {
 	st := Status{Databases: []DBInfo{}}

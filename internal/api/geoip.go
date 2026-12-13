@@ -42,6 +42,7 @@ func (s *Server) geoipRoutes(m *http.ServeMux) {
 		}
 		geoStore.Load()
 		app.SetPolicyGeoIP(geoStore.PolicyGeoIP)
+		app.SetPolicyGeoPlace(geoStore.PolicyPlace)
 		if s.app.Store().Get().GeoIPMode() == geoip.ModeAuto {
 			geoStore.EnableAuto(geoip.BootDelay())
 		}

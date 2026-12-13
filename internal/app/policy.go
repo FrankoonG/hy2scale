@@ -348,12 +348,18 @@ func policyExitPaths(cfg *Config) []string {
 // GeoIP and DNS-record hooks of policy conditions (set by the API layer,
 // which owns the GeoIP store, and by the DNS proxy).
 var (
-	policyGeoIP   atomic.Pointer[func(netip.Addr) (string, uint)]
-	policyDomains atomic.Pointer[func(netip.Addr) string]
+	policyGeoIP    atomic.Pointer[func(netip.Addr) (string, uint)]
+	policyGeoPlace atomic.Pointer[func(netip.Addr) (string, string, string, uint)]
+	policyDomains  atomic.Pointer[func(netip.Addr) string]
 )
 
 // SetPolicyGeoIP installs the dst_geo / dst_asn lookup.
 func SetPolicyGeoIP(fn func(netip.Addr) (country string, asn uint)) { policyGeoIP.Store(&fn) }
+
+// SetPolicyGeoPlace installs the dst_geo lookup with region and city.
+func SetPolicyGeoPlace(fn func(netip.Addr) (country, region, city string, asn uint)) {
+	policyGeoPlace.Store(&fn)
+}
 
 // SetPolicyDomainLookup installs the DNS-record lookup (dst_domain of an
 // IP destination): the name an address was handed out for, "" = none.
