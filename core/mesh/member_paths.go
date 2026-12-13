@@ -296,6 +296,10 @@ func (manager *Manager) MemberPaths(network string, device DeviceID) (MemberPath
 		}
 		stCopy := st
 		path.Usable, path.Reason = link.routeUsableLocked(device, route, &stCopy, now)
+		if path.Usable && link.routeDegradedLocked(device, route, &stCopy) {
+			// still usable when every other path is down too (then active)
+			path.Reason = ReasonDegraded
+		}
 		if route.kind == RouteCustom && path.Detail != "" {
 			path.Usable, path.Reason = false, ReasonInvalid
 			if strings.Contains(path.Detail, "last hop") {
@@ -310,13 +314,20 @@ func (manager *Manager) MemberPaths(network string, device DeviceID) (MemberPath
 		} else {
 			path.Active = id == chosen && path.Usable
 		}
+		view.Paths = append(view.Paths, path)
+	}
+	sound := slices.ContainsFunc(view.Paths, func(path MemberPathView) bool { return path.Usable && path.Reason == "" })
+	for index := range view.Paths {
+		path := &view.Paths[index]
+		if sound && path.Reason == ReasonDegraded {
+			path.Usable, path.Active = false, false
+		}
 		if path.Usable {
 			usableAny = true
-			if route.kind == RouteDirect || route.kind == RouteRoom {
+			if path.Kind == RouteDirect || path.Kind == RouteRoom {
 				nonRelayUsable = true
 			}
 		}
-		view.Paths = append(view.Paths, path)
 	}
 	view.Online = link.peerOnlineLocked(device)
 	view.RelayOnly = view.Online && usableAny && !nonRelayUsable

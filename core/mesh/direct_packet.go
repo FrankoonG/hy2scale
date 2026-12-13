@@ -62,6 +62,7 @@ type directPath struct {
 	received    time.Time // last data-sized packet from the peer
 	wanted      time.Time // a write wanted it while unverified: probe it fast
 	dataFailure time.Time
+	health      healthTrack
 }
 
 type directNonce struct {
@@ -209,6 +210,9 @@ func (path *directPath) run(release func()) {
 		if remote != nil && now.Sub(path.sent) >= path.intervalLocked(now) {
 			slot := &path.probes[path.next]
 			path.next = (path.next + 1) % directNonces
+			if !slot.at.IsZero() && !path.ack.IsZero() {
+				path.health.lost(now) // its probe of a round ago went unanswered
+			}
 			rand.Read(slot.value[:])
 			slot.at, path.sent = now, now
 			probe = slot.value[:]
@@ -249,6 +253,7 @@ func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRe
 	if len(data) >= directDataSize {
 		path.data = now
 	}
+	path.health.load(now, len(data))
 	path.mu.Unlock()
 	if canRelay && inCooldown {
 		return false
@@ -293,6 +298,7 @@ func (path *directPath) readLoop() {
 					}
 					path.ack, path.latency = now, now.Sub(probe.at)
 					path.probes[index].at = time.Time{}
+					path.health.answered(now, path.latency)
 					break
 				}
 			}

@@ -279,6 +279,11 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	device, want := splitMemberAddr(target)
 	env := append([]byte{envQUIC}, buffer...)
 	if route, ok := link.pickRoute(device, want); ok && link.sendRoute(device, route, env) {
+		if route.kind != RouteDirect {
+			link.steer.mu.Lock()
+			link.steer.destLocked(device).state(route.id).health.load(time.Now(), len(env))
+			link.steer.mu.Unlock()
+		}
 		return len(buffer), nil
 	}
 	// no route decided or it failed just now: any line

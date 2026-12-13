@@ -77,6 +77,7 @@ type routeState struct {
 	missed    int
 	refused   bool // a relay answered that it refuses (budget, relay off)
 	firstSeen time.Time
+	health    healthTrack
 }
 
 type destState struct {
@@ -386,6 +387,7 @@ func (link *memberLink) ackProbe(nonce [16]byte) {
 	}
 	st := dest.state(probe.route)
 	st.ack, st.rtt, st.missed, st.refused = now, now.Sub(probe.sent), 0, false
+	st.health.answered(now, st.rtt)
 }
 
 // heardRelayed: a packet from device came through a relay within onlineTTL.
@@ -606,9 +608,16 @@ func (link *memberLink) planLocked(device DeviceID, now time.Time) steerPlan {
 	plan.order, _ = orderRoutes(plan.routes, cfg)
 	link.steer.mu.Lock()
 	dest := link.steer.destLocked(device)
+	answering := map[string]bool{}
+	sound := false
 	for _, route := range plan.routes {
 		ok, _ := link.routeUsableLocked(device, route, dest.routes[route.id], now)
-		plan.usable[route.id] = ok
+		answering[route.id] = ok
+		plan.usable[route.id] = ok && !link.routeDegradedLocked(device, route, dest.routes[route.id])
+		sound = sound || plan.usable[route.id] && slices.Contains(plan.order, route.id)
+	}
+	if !sound {
+		plan.usable = answering // every answering route is degraded: the least bad still carries
 	}
 	link.steer.mu.Unlock()
 	return plan
@@ -661,6 +670,9 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 		if now.Sub(st.sent) >= interval {
 			if !st.sent.IsZero() && st.ack.Before(st.sent) {
 				st.missed++
+				if !st.refused {
+					st.health.lost(now)
+				}
 			}
 			st.sent = now
 			due = append(due, route)
