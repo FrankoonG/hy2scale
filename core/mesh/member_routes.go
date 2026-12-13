@@ -36,6 +36,24 @@ const (
 	bestRelays    = 3
 )
 
+// unnamedRoom stands for a room without a node id (a MemoryRoom) in route
+// ids and paths: "room:~", "~/@X".
+const unnamedRoom = "~"
+
+func roomKey(id string) string {
+	if id == unnamedRoom {
+		return ""
+	}
+	return id
+}
+
+func roomRouteName(key string) string {
+	if key == "" {
+		return unnamedRoom
+	}
+	return key
+}
+
 // Route kinds and ids of the paths to a member.
 const (
 	RouteDirect = "direct"
@@ -296,7 +314,7 @@ func (link *memberLink) sendLine(device DeviceID, room string, env []byte) bool 
 	var plane *relay
 	var tag Tag
 	if room != "" {
-		if candidate := link.current.rooms[room]; candidate != nil && !candidate.public && !candidate.assisted {
+		if candidate := link.current.rooms[roomKey(room)]; candidate != nil && !candidate.public && !candidate.assisted {
 			if live := candidate.presence[device]; candidate.validPeerLocked(device, live.tag) {
 				plane, tag = candidate, live.tag
 			}
@@ -413,7 +431,8 @@ func (link *memberLink) routesLocked(device DeviceID) []linkRoute {
 	}
 	slices.Sort(rooms)
 	for _, id := range rooms {
-		routes = append(routes, linkRoute{id: RouteRoom + ":" + id, kind: RouteRoom, room: id})
+		name := roomRouteName(id)
+		routes = append(routes, linkRoute{id: RouteRoom + ":" + name, kind: RouteRoom, room: name})
 	}
 	var relays []DeviceID
 	for candidate, record := range current.records {
@@ -479,7 +498,7 @@ func (link *memberLink) routeUsableLocked(device DeviceID, route linkRoute, st *
 		}
 		return false, ReasonNoDirect
 	case RouteRoom:
-		plane := current.rooms[route.room]
+		plane := current.rooms[roomKey(route.room)]
 		if plane == nil || !plane.validPeerLocked(device, plane.presence[device].tag) {
 			return false, ReasonNotInRoom
 		}

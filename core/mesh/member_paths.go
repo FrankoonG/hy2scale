@@ -404,6 +404,7 @@ func (controller *Controller) SetMemberPaths(id string, device DeviceID, cfg Mem
 	if current == nil {
 		return controlError(ControlNotFound, "network not found")
 	}
+	cfg = dropGoneCustom(cfg)
 	if reason, err := controller.manager.validateMemberPaths(current, device, cfg); err != nil {
 		if err == ErrMembershipNotFound {
 			return controlError(ControlNotFound, "member not found")
@@ -507,6 +508,27 @@ func (manager *Manager) RelayUsage() RelayUsage {
 	usage.Kbps = int(total * 8 / 5 / 1000)
 	slices.SortFunc(usage.Pairs, func(a, b RelayPair) int { return b.Kbps - a.Kbps })
 	return usage
+}
+
+// dropGoneCustom removes ids of custom paths no longer in Custom from the
+// lists (a list read before the path was deleted). Built-in ids that are not
+// current (a room gone, relay turned off) stay: they apply when they return.
+func dropGoneCustom(cfg MemberPathConfig) MemberPathConfig {
+	keep := func(ids []string) []string {
+		if ids == nil {
+			return nil
+		}
+		out := []string{}
+		for _, id := range ids {
+			if path, custom := strings.CutPrefix(id, RouteCustom+":"); custom && !slices.Contains(cfg.Custom, path) {
+				continue
+			}
+			out = append(out, id)
+		}
+		return out
+	}
+	cfg.Order, cfg.Preferred, cfg.Disabled = keep(cfg.Order), keep(cfg.Preferred), keep(cfg.Disabled)
+	return cfg
 }
 
 func cloneMemberPaths(cfg MemberPathConfig) MemberPathConfig {

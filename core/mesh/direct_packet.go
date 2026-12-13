@@ -160,13 +160,11 @@ func (path *directPath) verifiedLocked(now time.Time) bool {
 	if !path.healthyLocked(now) {
 		return false
 	}
+	// answered recently: at the data cadence within a second, at the idle
+	// cadence within its period; a standby's slow answers are too old
 	limit := max(time.Second, 3*path.latency)
-	switch path.intervalLocked(now) {
-	case directProbeData:
-	case directProbeIdle:
+	if path.intervalLocked(now) == directProbeIdle {
 		limit = max(2500*time.Millisecond, 3*path.latency)
-	default:
-		return false
 	}
 	return now.Sub(path.ack) < limit
 }

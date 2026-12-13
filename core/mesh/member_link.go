@@ -620,8 +620,9 @@ func (link *memberLink) open(ctx context.Context, device DeviceID, kind byte, so
 			flow, err = openFlowStream(ctx, stream, kind, source, target)
 		}
 		// The connection itself died under the request (the peer no longer
-		// knew it and answered with a stateless reset): once more, fresh.
-		if err != nil && attempt == 0 && ctx.Err() == nil && conn.conn.Context().Err() != nil {
+		// knew it and answered with a stateless reset): again on another, a
+		// few times (both ends may have left a dead one: dialed and accepted).
+		if err != nil && attempt < 3 && ctx.Err() == nil && conn.conn.Context().Err() != nil {
 			continue
 		}
 		return flow, err
