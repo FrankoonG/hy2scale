@@ -235,15 +235,17 @@ func (s *Server) getBuildInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, m := range info.Deps {
-			// Skip replaced / anonymous — keep the resolved identity.
-			resolved := m
-			if m.Replace != nil {
-				resolved = m.Replace
+			// The resolved identity; an in-tree copy (a directory replace,
+			// third_party/) is listed as the upstream module and the version
+			// it is based on. This project's own modules are not dependencies.
+			resolved := dep{Path: m.Path, Version: m.Version}
+			if r := m.Replace; r != nil && r.Version != "" {
+				resolved = dep{Path: r.Path, Version: r.Version}
 			}
-			if resolved.Path == "" || resolved.Version == "" {
+			if resolved.Path == "" || resolved.Version == "" || strings.HasPrefix(resolved.Path, "github.com/FrankoonG/hy2scale") {
 				continue
 			}
-			goDeps = append(goDeps, dep{Path: resolved.Path, Version: resolved.Version})
+			goDeps = append(goDeps, resolved)
 		}
 	}
 	sort.Slice(goDeps, func(i, j int) bool { return goDeps[i].Path < goDeps[j].Path })
