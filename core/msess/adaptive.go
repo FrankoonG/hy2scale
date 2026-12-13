@@ -77,6 +77,12 @@ var (
 	BudgetShare = 0.25
 	SatMin      = 25 * time.Millisecond
 	SatShare    = 0.2
+	// A session whose data waits at its sender — more than max(BacklogMin,
+	// BacklogTime × its rate) taken by no carrier — is saturated too: a
+	// sender that keeps the path's queue short (BBR) leaves the excess here
+	// instead of in the path's queue.
+	BacklogMin  = float64(256 << 10)
+	BacklogTime = 300 * time.Millisecond
 	// ICapStep: the interactive path's bulk cap grows by this share of its
 	// peak rate (at least ICapMinStep) per CapEvery while within budget.
 	ICapStep    = 0.05
@@ -763,7 +769,7 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 			return
 		}
 		q, base, ok := pm.queueLocked(act, now)
-		if ok && q > satDelay(base) {
+		if ok && q > satDelay(base) || pm.backloggedLocked() {
 			if a.satFrom.IsZero() {
 				a.satFrom = now
 			}
@@ -816,6 +822,9 @@ func (pm *pathMgr) saturatedLocked(now time.Time) bool {
 		if act == nil || act.dead || a.stage == 0 && a.rate < WarmRate {
 			return false
 		}
+		if pm.backloggedLocked() {
+			return true
+		}
 		q, base, ok := pm.queueLocked(act, now)
 		if a.stage == 0 || act.path == a.inter && a.protect {
 			// (stage 1 still on the interactive path: its carrier joins)
@@ -823,17 +832,36 @@ func (pm *pathMgr) saturatedLocked(now time.Time) bool {
 		}
 		return ok && q > satDelay(base)
 	}
+	backlog := pm.backloggedLocked()
 	n := 0
 	for _, sf := range s.subs {
 		if sf.dead || !sf.carry || sf.path == a.inter && a.protect {
 			continue
 		}
-		if q, base, ok := pm.queueLocked(sf, now); !ok || q <= satDelay(base) {
+		if q, base, ok := pm.queueLocked(sf, now); !backlog && (!ok || q <= satDelay(base)) {
 			return false
 		}
 		n++
 	}
 	return n > 0
+}
+
+// backloggedLocked: the session's data waits at its sender, taken by no
+// carrier: more than max(BacklogMin, BacklogTime × its rate) never sent or
+// due again (see BacklogMin).
+func (pm *pathMgr) backloggedLocked() bool {
+	s := pm.s
+	if s.packet {
+		return false
+	}
+	var unsent uint64
+	if end := s.sBase + uint64(s.sq.Len()); end > max(s.sNext, s.sBase) {
+		unsent = end - max(s.sNext, s.sBase)
+	}
+	for _, sp := range s.retx {
+		unsent += uint64(sp.n)
+	}
+	return float64(unsent) >= max(BacklogMin, BacklogTime.Seconds()*pm.ad.rate)
 }
 
 // queueLocked: the queueing delay sf's data meets — the path's (its probes
