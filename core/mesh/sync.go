@@ -20,6 +20,8 @@ type memberMessage struct {
 	Proof    []byte   `json:"proof,omitempty"`
 	Rooms    []string `json:"rooms,omitempty"`
 	ProofTag *Tag     `json:"proof_tag,omitempty"`
+	// Lanes: the public relays the member uses ("kind address").
+	Lanes []string `json:"lanes,omitempty"`
 }
 
 type roomAnnouncement struct {
@@ -215,7 +217,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			defer stop()
 			_ = stream.Send(sendCtx, Tag{}, aead.Seal([]byte{0}, nil, body, frameAAD(wireID.RoomID, tag)))
 		}
-		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms))})
+		current.mu.Lock()
+		lanes := slices.Clone(current.lanesInUse)
+		current.mu.Unlock()
+		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms))})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {
@@ -279,6 +284,9 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	}
 	current.mergeLocked(message.Record)
 	member := current.records[message.Record.Device]
+	if len(message.Lanes) != 0 && message.ProofTag == nil && member.Device != current.device {
+		current.noteLaneHintsLocked(message.Lanes, now)
+	}
 	if !plane.public && message.Time > current.announced[member.Device].time {
 		forward := message
 		if forward.ProofTag == nil {

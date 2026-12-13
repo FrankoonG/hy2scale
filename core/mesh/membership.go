@@ -149,6 +149,9 @@ type Invite struct {
 	PossessionKey    DeviceID            `json:"possession_key" yaml:"possession_key"`
 	DERP             []string            `json:"derp,omitempty" yaml:"derp,omitempty"`
 	DHTBootstrap     []netip.AddrPort    `json:"dht_bootstrap,omitempty" yaml:"dht_bootstrap,omitempty"`
+	// Lanes: public relays the issuer uses ("kind address"); a newcomer
+	// joins them too.
+	Lanes []string `json:"lanes,omitempty" yaml:"lanes,omitempty"`
 	Settings         *MembershipSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 	IssuedAt         int64               `json:"issued_at" yaml:"issued_at"`
 	ExpiresAt        int64               `json:"expires_at" yaml:"expires_at"`
@@ -293,10 +296,10 @@ func (ledger *Membership) IssueInvite(author ed25519.PrivateKey, derp []string, 
 }
 
 func (ledger *Membership) IssueInviteWithApproval(author ed25519.PrivateKey, derp []string, now, expires time.Time, requiresApproval bool) (string, error) {
-	return ledger.issueInvite(author, derp, nil, now, expires, requiresApproval)
+	return ledger.issueInvite(author, derp, nil, nil, now, expires, requiresApproval)
 }
 
-func (ledger *Membership) issueInvite(author ed25519.PrivateKey, derp []string, bootstrap []netip.AddrPort, now, expires time.Time, requiresApproval bool) (string, error) {
+func (ledger *Membership) issueInvite(author ed25519.PrivateKey, derp []string, bootstrap []netip.AddrPort, lanes []string, now, expires time.Time, requiresApproval bool) (string, error) {
 	issuer, err := MembershipDeviceID(author)
 	if err != nil {
 		return "", err
@@ -316,7 +319,7 @@ func (ledger *Membership) issueInvite(author ed25519.PrivateKey, derp []string, 
 	invite := Invite{
 		NetworkID: state.NetworkID, Founder: state.Founder, Issuer: issuer,
 		PossessionKey: hex.EncodeToString(public), DERP: slices.Clone(derp),
-		DHTBootstrap: slices.Clone(bootstrap),
+		DHTBootstrap: slices.Clone(bootstrap), Lanes: slices.Clone(lanes[:min(len(lanes), maxLaneAnnounce)]),
 		Settings:     &state.Settings,
 		IssuedAt:     now.UnixMilli(), ExpiresAt: expires.UnixMilli(), RequiresApproval: requiresApproval,
 	}

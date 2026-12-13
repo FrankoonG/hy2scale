@@ -15,6 +15,7 @@ type publicTransport struct {
 	newLane   func(PublicEndpoint) (Lane, error)
 	mu        sync.Mutex
 	lanes     map[string]Lane
+	failing   map[string]time.Time // relays failing since (cleared on success)
 	stop      context.CancelFunc
 	directory atomic.Pointer[DHTDirectory]
 }
@@ -89,29 +90,44 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 	wanted := make(map[publicRoute]RendezvousScope)
 	endpoints := make(map[string]PublicEndpoint)
 	period := publicPeriodAt(now)
-	if public != nil && len(scopes) != 0 {
-		var nostr, mqtt int
+	var inUse []string
+	if public != nil {
+		var active []PublicEndpoint
 		for _, endpoint := range public.catalog.ActiveEndpoints() {
-			switch endpoint.Kind {
-			case PublicNostr:
-				if nostr >= 2 {
-					continue
-				}
-				nostr++
-			case PublicMQTT:
-				if mqtt != 0 {
-					continue
-				}
-				mqtt++
-			default:
-				continue
+			if endpoint.Kind == PublicNostr || endpoint.Kind == PublicMQTT {
+				active = append(active, endpoint)
 			}
-			endpoints[endpoint.ID] = endpoint
-			for _, scope := range scopes {
+		}
+		current.mu.Lock()
+		hints := current.laneHintsLocked(now)
+		current.mu.Unlock()
+		// the relays this device announces (presence, invites): those it
+		// ranks first for the member data room, whether that room is in use
+		// yet or not (a new network's first invite); every other scope (an
+		// invite's lobby) is also served on them
+		var own []laneHint
+		if wireID.RoomID != (RoomID{}) && current.publicWantedLocked() {
+			for _, endpoint := range public.chooseLanes(active, nil, RendezvousScope{Room: wireID.RoomID, Secret: wireID.frame}, now) {
+				own = append(own, laneHint{kind: endpoint.Kind, address: endpoint.Address, seen: now})
+				if len(inUse) < maxLaneAnnounce {
+					inUse = append(inUse, laneToken(endpoint))
+				}
+			}
+		}
+		for _, scope := range scopes {
+			scopeHints := hints
+			if scope.Room != wireID.RoomID {
+				scopeHints = append(slices.Clone(own), hints...)
+			}
+			for _, endpoint := range public.chooseLanes(active, scopeHints, scope, now) {
+				endpoints[endpoint.ID] = endpoint
 				wanted[publicRoute{endpoint.ID, scope.Room}] = scope
 			}
 		}
 	}
+	current.mu.Lock()
+	current.lanesInUse = inUse
+	current.mu.Unlock()
 	for route, room := range rooms {
 		if room.owner != public || room.period != period || wanted[route] != room.scope {
 			room.stop()
@@ -167,6 +183,7 @@ func (manager *Manager) runPublicLobby(ctx context.Context, current *network, pu
 			member := scope.Room == wireID.RoomID
 			stream, openErr := openPublicRoom(ctx, lane, scope, start, member)
 			err = openErr
+			public.noteLaneResult(endpoint.ID, err == nil, time.Now())
 			if err == nil {
 				stamp, latency := time.Now(), time.Since(start).Milliseconds()
 				public.catalog.SetHealth(endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
@@ -199,4 +216,19 @@ func (manager *Manager) runPublicLobby(ctx context.Context, current *network, pu
 		timer.Stop()
 		delay = min(delay*2, time.Minute)
 	}
+}
+
+// publicWantedLocked: this network may use public rendezvous at all (the
+// relays it would use are worth announcing even before any scope needs them).
+func (current *network) publicWantedLocked() bool {
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	return current.cfg.Enabled && current.publicEnabledLocked() && current.lobbyEnabledLocked()
+}
+
+func boolOrder(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

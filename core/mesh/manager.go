@@ -83,6 +83,8 @@ type Manager struct {
 type network struct {
 	manager                             *Manager
 	link                                *memberLink
+	laneHints                           map[string]laneHint // relays members announced
+	lanesInUse                          []string            // public relays this device uses for the network
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
 	packetLink                          *PacketLink
 	rangeConflict                       string

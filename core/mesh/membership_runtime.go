@@ -455,7 +455,7 @@ func (manager *Manager) IssueInviteWithApproval(id, expires string, requiresAppr
 				bootstrap = dhtBootstrapHints(directory.RoutingTable(), directory.usable)
 			}
 		}
-		token, err = ledger.issueInvite(current.key, current.cfg.DERP, bootstrap, now, until, requiresApproval)
+		token, err = ledger.issueInvite(current.key, current.cfg.DERP, bootstrap, current.lanesInUse, now, until, requiresApproval)
 		if err != nil {
 			return false, err
 		}

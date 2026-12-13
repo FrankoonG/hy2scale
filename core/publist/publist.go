@@ -233,10 +233,17 @@ func ParseSource(b []byte) (*List, error) {
 				return nil, bad(err.Error())
 			}
 			e := Entry{Address: item}
+			retired := false
 			for _, f := range flags {
-				if f == "needs-permission" {
+				switch f {
+				case "needs-permission":
 					e.NeedsPermission = true
+				case "retired": // gone or unusable: every client skips it
+					retired = true
 				}
+			}
+			if retired {
+				continue
 			}
 			switch section {
 			case "nostr":
