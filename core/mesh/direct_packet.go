@@ -15,8 +15,10 @@ const (
 	directProbe
 	directAck
 	directControl
-	directRoom // a packet of the signalling room's own QUIC
-	directLost = 3 * time.Second
+	directRoom      // a packet of the signalling room's own QUIC
+	directRetire    // rotation: the sender asks to retire this path (direct_rotate.go)
+	directRetireAck // rotation: the receiver retires it too
+	directLost      = 3 * time.Second
 )
 
 // Probe cadence by role: a path carrying data is probed often so a silent
@@ -63,6 +65,7 @@ type directPath struct {
 	wanted      time.Time // a write wanted it while unverified: probe it fast
 	dataFailure time.Time
 	health      healthTrack
+	rotation    pathRotation
 }
 
 type directNonce struct {
@@ -70,21 +73,24 @@ type directNonce struct {
 	at    time.Time
 }
 
-func (link *memberLink) installDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) {
-	link.startDirect(plane, device, local, tag, socket, remote, release, key)
+// installDirect starts the initiator's punched path; rotatable: both NATs
+// keep their port per destination, so this side may rotate it.
+func (link *memberLink) installDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte, rotatable bool) {
+	link.startDirect(plane, device, local, tag, socket, remote, release, key, rotatable)
 }
 
 func (link *memberLink) listenDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, key [32]byte) <-chan struct{} {
-	return link.startDirect(plane, device, local, tag, socket, nil, nil, key)
+	return link.startDirect(plane, device, local, tag, socket, nil, nil, key, false)
 }
 
-func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) <-chan struct{} {
+func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte, rotatable bool) <-chan struct{} {
 	block, _ := aes.NewCipher(key[:])
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		panic(err)
 	}
-	path := &directPath{link: link, device: device, local: local, tag: tag, plane: plane, roomTag: tag, public: plane != nil && plane.public, socket: socket, aead: aead, remote: remote, done: make(chan struct{})}
+	path := &directPath{link: link, device: device, local: local, tag: tag, plane: plane, roomTag: tag, public: plane != nil && plane.public, socket: socket, aead: aead, remote: remote, done: make(chan struct{}),
+		rotation: newPathRotation(rotatable)}
 	link.mu.Lock()
 	accepted := link.ctx.Err() == nil && device != "" && len(link.paths[device]) < 4 && len(link.paths) < 128
 	if accepted {
@@ -219,7 +225,7 @@ func (path *directPath) run(release func()) {
 		}
 		path.mu.Unlock()
 		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || lost || !link.peerAllowed(path.device) ||
-			public && !link.manager.publicActive() {
+			public && !link.manager.publicActive() || path.retireDue(now) {
 			return
 		}
 		if probe != nil {
@@ -319,6 +325,8 @@ func (path *directPath) readLoop() {
 			if plane != nil && plane.packets.ctx.Err() == nil {
 				plane.packets.enqueue(roomTag, body)
 			}
+		case directRetire, directRetireAck:
+			path.receiveRetire(kind)
 		case directControl:
 			if plane != nil && plane.packets.ctx.Err() == nil &&
 				len(body) > 0 && len(body) <= publicBodyLimit && body[0] == memberHelpFrame {
@@ -344,7 +352,7 @@ func selectDirect(paths []*directPath, now time.Time, follow bool, accept func(*
 				continue
 			}
 			path.mu.Lock()
-			healthy, received, remote, latency := path.healthyLocked(now), path.received, path.remote, path.latency
+			healthy, received, remote, latency := path.healthyLocked(now) && path.rotation.retiring.IsZero(), path.received, path.remote, path.latency
 			path.mu.Unlock()
 			if healthy && now.Sub(received) < directDataRecent && received.After(ledAt) {
 				led, ledAt, ledRemote, ledLatency = path, received, remote, latency
@@ -364,7 +372,7 @@ func selectDirect(paths []*directPath, now time.Time, follow bool, accept func(*
 			continue
 		}
 		path.mu.Lock()
-		alive, healthy := path.aliveLocked(now), path.healthyLocked(now)
+		alive, healthy := path.aliveLocked(now), path.healthyLocked(now) && path.rotation.retiring.IsZero() // a retiring path only when no other
 		picked, ack, latency, remote := path.picked, path.ack, path.latency, path.remote
 		path.mu.Unlock()
 		if !alive {

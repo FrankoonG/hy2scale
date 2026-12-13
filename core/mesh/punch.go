@@ -200,6 +200,9 @@ func (plane *relay) runPunch(tag Tag) {
 		if count, ipv4, ipv6 = link.aliveDirects(device); count > 0 {
 			link.rebind(plane, device, tag) // a path outliving its room serves this one
 		}
+		if count >= directPaths {
+			link.rotateDirect(device)
+		}
 	}
 	if count >= directPaths || bytes.Compare(local[:], tag[:]) >= 0 {
 		return
@@ -240,6 +243,7 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 	defer cancel()
 	local := plane.packets.stream.Tag()
 	var attempt [16]byte
+	var nats [2]*punch.NAT // this side's and the target's, as the punch learnt them
 	call := func(ctx context.Context, path []string, req punch.Msg, timeout time.Duration) (punch.Reply, error) {
 		id, ok := punchToken(req.Nonce)
 		if !ok || req.Op != "punch" || len(path) != 1 || path[0] != device {
@@ -261,6 +265,7 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 		}
 		select {
 		case reply := <-pending.reply:
+			nats = [2]*punch.NAT{req.NAT, reply.NAT}
 			return reply, nil
 		case <-ctx.Done():
 			return punch.Reply{}, ctx.Err()
@@ -292,7 +297,7 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 		return
 	}
 	result.Stop()
-	link.installDirect(plane, device, local, tag, result.Sock, result.Addr, result.Release, key)
+	link.installDirect(plane, device, local, tag, result.Sock, result.Addr, result.Release, key, natEasy(nats[0]) && natEasy(nats[1]))
 }
 
 func (plane *relay) receivePunch(frame Frame) {
