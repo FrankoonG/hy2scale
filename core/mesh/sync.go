@@ -228,6 +228,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
+		case <-plane.announce:
 		}
 		timer.Stop()
 	}
@@ -284,6 +285,12 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	previous := plane.presence[member.Device]
 	if member.Device != "" && message.ProofTag == nil && message.Time > previous.time {
 		plane.presence[member.Device] = presence{tag: frame.Sender, time: message.Time, seen: now}
+		if previous.tag != frame.Sender || now.Sub(previous.seen) >= onlineTTL {
+			select { // it may dial at once: let it hear this device too
+			case plane.announce <- struct{}{}:
+			default:
+			}
+		}
 		if now.UnixMilli()-member.LastSeen >= 60_000 || now.Sub(previous.seen) >= onlineTTL {
 			member.LastSeen = now.UnixMilli()
 			current.mergeLocked(member)

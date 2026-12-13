@@ -53,6 +53,10 @@ type relay struct {
 	listener  *quic.Listener
 	cert      tls.Certificate
 	active    chan struct{}
+	// waiting bounds connections held while their sender's presence arrives.
+	waiting chan struct{}
+	// announce asks the presence loop to send now (a peer was first seen).
+	announce chan struct{}
 	mu        sync.Mutex
 	clients   map[Tag]*quic.Conn
 	punch     punchState
@@ -80,7 +84,7 @@ func newRelay(ctx context.Context, manager *Manager, current *network, wireID Id
 		transport.Close()
 		return nil, err
 	}
-	return &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, 128), clients: make(map[Tag]*quic.Conn)}, nil
+	return &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, 128), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn)}, nil
 }
 
 func quicRelayConfig() *quic.Config {
@@ -101,11 +105,61 @@ func (plane *relay) serve() {
 		}
 		remote, ok := connection.RemoteAddr().(relayAddr)
 		public := peerPublic(connection.ConnectionState().TLS)
-		if !ok || len(public) == 0 || !plane.validPeer(hex.EncodeToString(public), Tag(remote)) {
+		if !ok || len(public) == 0 {
 			connection.CloseWithError(1, "unknown member")
 			continue
 		}
-		go plane.serveConnection(ctx, connection, hex.EncodeToString(public), Tag(remote))
+		device, tag := hex.EncodeToString(public), Tag(remote)
+		if plane.validPeer(device, tag) {
+			go plane.serveConnection(ctx, connection, device, tag)
+			continue
+		}
+		// A member can dial as soon as it hears this device, a moment before
+		// this device hears it: hold the connection until its presence arrives.
+		if !plane.memberPeer(device, tag) {
+			connection.CloseWithError(1, "unknown member")
+			continue
+		}
+		select {
+		case plane.waiting <- struct{}{}:
+			go func() {
+				defer func() { <-plane.waiting }()
+				if !plane.awaitPeer(ctx, device, tag) {
+					connection.CloseWithError(1, "unknown member")
+					return
+				}
+				plane.serveConnection(ctx, connection, device, tag)
+			}()
+		default:
+			connection.CloseWithError(1, "unknown member")
+		}
+	}
+}
+
+// presenceWait is how long a member's connection is held for its presence; a
+// presence is sent every second, and at once to a newly seen member.
+const presenceWait = 3 * time.Second
+
+func (plane *relay) memberPeer(device DeviceID, tag Tag) bool {
+	plane.current.mu.Lock()
+	defer plane.current.mu.Unlock()
+	return tag != (Tag{}) && plane.packets.ctx.Err() == nil && plane.current.memberLocked(device)
+}
+
+func (plane *relay) awaitPeer(ctx context.Context, device DeviceID, tag Tag) bool {
+	ctx, cancel := context.WithTimeout(ctx, presenceWait)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if plane.validPeer(device, tag) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
 	}
 }
 
