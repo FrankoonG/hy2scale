@@ -282,10 +282,10 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 		return len(buffer), nil
 	}
 	// no route decided or it failed just now: any line
-	path, remote, healthy := link.healthyDirect(device)
-	if path != nil && healthy && path.writeData(remote, directData, env, true) {
+	if link.sendDirect(device, env) {
 		return len(buffer), nil
 	}
+	path, remote, healthy := link.healthyDirect(device)
 	link.current.mu.Lock()
 	plane, tag := link.relayLineLocked(device)
 	link.current.mu.Unlock()

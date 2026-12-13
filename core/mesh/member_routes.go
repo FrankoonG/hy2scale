@@ -331,12 +331,35 @@ func (link *memberLink) sendLine(device DeviceID, room string, env []byte) bool 
 	return plane.packets.sendLink(ctx, tag, env) == nil
 }
 
+// sendDirect sends env over the direct path to device: verified (answering
+// at the fast cadence) it alone; healthy but not yet re-verified (it was idle
+// or standby) both over it and over a relay line until its fast probe is
+// answered, one round trip later — QUIC drops the duplicate, and a path that
+// died while idle costs nothing.
+func (link *memberLink) sendDirect(device DeviceID, env []byte) bool {
+	path, remote, verified := link.healthyDirect(device)
+	if path == nil {
+		return false
+	}
+	if verified {
+		return path.writeData(remote, directData, env, true)
+	}
+	path.mu.Lock()
+	healthy := path.healthyLocked(time.Now())
+	path.mu.Unlock()
+	if !healthy {
+		return false
+	}
+	direct := path.writeData(remote, directData, env, false)
+	relayed := link.sendLine(device, "", env)
+	return direct || relayed
+}
+
 // sendRoute sends env to device over one of its routes.
 func (link *memberLink) sendRoute(device DeviceID, route linkRoute, env []byte) bool {
 	switch route.kind {
 	case RouteDirect:
-		path, remote, healthy := link.healthyDirect(device)
-		return path != nil && healthy && path.writeData(remote, directData, env, true)
+		return link.sendDirect(device, env)
 	case RouteRoom:
 		return link.sendLine(device, route.room, env)
 	default:
