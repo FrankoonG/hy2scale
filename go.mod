@@ -40,6 +40,9 @@ exclude golang.zx2c4.com/wireguard/tun/netstack v0.0.0-20220703234212-c31a7b1ab4
 
 replace github.com/xen0bit/veepin => ./third_party/veepin
 
+// hysteria core v2.14.0 with one BBR change (third_party/hysteria-core/HY2SCALE.md).
+replace github.com/apernet/hysteria/core/v2 => ./third_party/hysteria-core
+
 // The shared core (protocol, client, msess) is its own module so other
 // projects can use it; this repository builds against the in-tree copy.
 replace github.com/FrankoonG/hy2scale/core => ./core
