@@ -96,9 +96,21 @@ type TreeConfig struct {
 	// Peers: configured outbound peers, published as offline while not
 	// connected.
 	Peers []ConfiguredPeer
+	// NestAll: every path is nested-enabled, listed in Paths or not (a
+	// client that takes whatever its gateways publish). Disabled paths, the
+	// limits and rule 1 apply as always, and a gateway still publishes only
+	// what it has nested itself (rule 3).
+	NestAll bool
 }
 
+// Nested: path is nested-enabled here — the one predicate for showing a
+// path's children and routing through it (rule 2).
+func (c *TreeConfig) Nested(path string) bool { return c.nested(path) }
+
 func (c *TreeConfig) nested(path string) bool {
+	if c.NestAll {
+		return true
+	}
 	p, ok := c.Paths[path]
 	return ok && p.Nested
 }
