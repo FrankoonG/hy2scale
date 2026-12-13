@@ -63,6 +63,9 @@ type Config struct {
 	Access Access
 	// MaxChain bounds the via chains of node access (nil: 5).
 	MaxChain func() int
+	// BBRProfile: the BBR profile the server sends with to a client that
+	// asked for no Brutal rate ("" = standard).
+	BBRProfile string
 }
 
 // New builds the server; ctx bounds the streams it serves.
@@ -83,8 +86,9 @@ func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyser
 			MaxConnectionReceiveWindow:     16777216,
 			MaxIncomingStreams:             4096,
 		},
-		Authenticator: cfg.Auth,
-		Outbound:      ob,
+		Authenticator:    cfg.Auth,
+		Outbound:         ob,
+		CongestionConfig: hyserver.CongestionConfig{BBRProfile: cfg.BBRProfile},
 	})
 }
 

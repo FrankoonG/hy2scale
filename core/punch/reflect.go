@@ -310,7 +310,7 @@ func QuicProbe(sock net.PacketConn, raddr *net.UDPAddr, token string, timeout ti
 		ConnFactory: OneConn{sock},
 		ServerAddr:  raddr,
 		Auth:        ProbeAuthPrefix + token,
-		TLSConfig:   hyclient.TLSConfig{InsecureSkipVerify: true, ServerName: "hy2scale"},
+		TLSConfig:   hyclient.TLSConfig{InsecureSkipVerify: true, ServerName: raddr.IP.String()}, // an IP: no SNI is sent
 		QUICConfig:  hyclient.QUICConfig{MaxIdleTimeout: timeout},
 	})
 	if err == nil {

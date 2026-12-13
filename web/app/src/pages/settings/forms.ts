@@ -36,6 +36,7 @@ export interface SystemValues extends Record<NumKey, string> {
   accept_punch: boolean;
   punch_portmap: boolean;
   punch_birthday: boolean;
+  bbr_profile: string;
   accept_shared_users: boolean;
   derp: boolean;
   dns_resolver_enabled: boolean;
@@ -66,6 +67,7 @@ function systemFrom(s?: UISettings): SystemValues {
     accept_punch: !!s?.accept_punch,
     punch_portmap: s?.punch_portmap !== false,
     punch_birthday: s?.punch_birthday !== false,
+    bbr_profile: s?.bbr_profile || '',
     accept_shared_users: !!s?.accept_shared_users,
     derp: !!s?.derp,
     dns_resolver_enabled: !!s?.dns_resolver_enabled,
@@ -84,7 +86,7 @@ function systemFrom(s?: UISettings): SystemValues {
 /** System sub-pages, each saving only its own fields. */
 export type SystemSection = 'network' | 'public' | 'dns' | 'nested' | 'update';
 const SECTION_KEYS: Record<SystemSection, (keyof SystemValues)[]> = {
-  network: ['relay_admin_passthrough', 'accept_punch', 'punch_portmap', 'punch_birthday', 'derp', 'accept_shared_users', 'path_loss_grace_s',
+  network: ['relay_admin_passthrough', 'accept_punch', 'punch_portmap', 'punch_birthday', 'bbr_profile', 'derp', 'accept_shared_users', 'path_loss_grace_s',
     'public_host', 'mdns_enabled', 'mdns_name'],
   public: ['public_method', 'public_interval', 'public_servers'],
   dns: ['dns', 'dns_resolver_enabled', 'dns_resolver_cache_ttl', 'dns_resolver_negative_ttl', 'dns_resolver_cache_size', 'dns_resolver_query_timeout_ms'],
@@ -142,6 +144,7 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
         accept_punch: v.accept_punch,
         punch_portmap: v.punch_portmap,
         punch_birthday: v.punch_birthday,
+        bbr_profile: v.bbr_profile,
         accept_shared_users: v.accept_shared_users,
         derp: v.derp,
         path_loss_grace_s: intOr(v.path_loss_grace_s, 'path_loss_grace_s'),

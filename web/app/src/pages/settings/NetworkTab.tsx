@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Card, Button, Input, Toggle, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
+import { Card, Button, Input, Toggle, Select, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
 import type { UISettings } from '@/api';
 import type { SystemForm } from './forms';
 
@@ -24,6 +24,15 @@ export default function NetworkTab({ sys, settings }: { sys: SystemForm; setting
         </FormGroup>
         <FormGroup label={t('settings.punchBirthday')} hint={t('settings.punchBirthdayDesc')}>
           <Toggle checked={v.punch_birthday} onChange={(e) => set('punch_birthday', e.target.checked)} data-testid="punch-birthday-node" />
+        </FormGroup>
+        <FormGroup label={t('settings.bbrProfile')} hint={t('settings.bbrProfileDesc')}>
+          <Select value={v.bbr_profile} onChange={(e) => set('bbr_profile', e.target.value)}
+            options={[
+              { value: '', label: t('nodes.bbrStandard') },
+              { value: 'conservative', label: t('nodes.bbrConservative') },
+              { value: 'aggressive', label: t('nodes.bbrAggressive') },
+            ]}
+            data-testid="bbr-profile-node" />
         </FormGroup>
         <FormGroup label={t('settings.derp')} hint={t('settings.derpDesc')}>
           <Toggle checked={v.derp} onChange={(e) => set('derp', e.target.checked)} data-testid="derp" />

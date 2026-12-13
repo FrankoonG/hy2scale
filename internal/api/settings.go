@@ -73,6 +73,7 @@ func (s *Server) nodeSettings(cfg app.Config) map[string]any {
 		"derp":               cfg.DERP,
 		"punch_portmap":      !cfg.PunchNoPortMap,
 		"punch_birthday":     !cfg.PunchNoBirthday,
+		"bbr_profile":        cfg.BBRProfile,
 		"accept_shared_users": cfg.AcceptSharedUsers,
 		// automatic update (autoupdate.go)
 		"auto_update_enabled":    cfg.AutoUpdate.Enabled,
@@ -158,6 +159,7 @@ type settingsBody struct {
 	DERP                  *bool   `json:"derp"`
 	PunchPortmap          *bool   `json:"punch_portmap"`
 	PunchBirthday         *bool   `json:"punch_birthday"`
+	BBRProfile            *string `json:"bbr_profile"`
 	AcceptSharedUsers     *bool   `json:"accept_shared_users"`
 	AutoUpdateEnabled     *bool   `json:"auto_update_enabled"`
 	AutoUpdateTime        *string `json:"auto_update_time"`
@@ -228,7 +230,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	if own&ownNode == 0 {
 		body.DNS, body.PathLossGraceS, body.AcceptPunch, body.RelayAdminPassthrough = nil, nil, nil, nil
 		body.AcceptSharedUsers = nil
-		body.PunchPortmap, body.PunchBirthday = nil, nil
+		body.PunchPortmap, body.PunchBirthday, body.BBRProfile = nil, nil, nil
 		body.AutoUpdateEnabled, body.AutoUpdateTime, body.AutoUpdateFromPeers = nil, nil, nil
 		body.MaxNestedDepth, body.MaxResponseNodes, body.MaxCacheEntries, body.MaxResponseBytes, body.MaxFetchFanOut = nil, nil, nil, nil, nil
 		body.DNSResolverEnabled, body.DNSResolverCacheTTL, body.DNSResolverNegativeTTL = nil, nil, nil
@@ -259,6 +261,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		body.MDNSName = &n
 	}
+	if body.BBRProfile != nil && !app.ValidBBRProfile(*body.BBRProfile) {
+		http.Error(w, `bbr_profile must be "", standard, conservative or aggressive`, 400)
+		return
+	}
+	bbrChanged := body.BBRProfile != nil && *body.BBRProfile != s.app.Store().Get().BBRProfile
 	if body.AutoUpdateTime != nil {
 		if _, err := time.Parse("15:04", *body.AutoUpdateTime); err != nil || len(*body.AutoUpdateTime) != 5 {
 			http.Error(w, "auto_update_time must be HH:MM", 400)
@@ -320,6 +327,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		if body.PunchBirthday != nil {
 			c.PunchNoBirthday = !*body.PunchBirthday
+		}
+		if body.BBRProfile != nil {
+			c.BBRProfile = *body.BBRProfile
 		}
 		if body.AcceptSharedUsers != nil {
 			c.AcceptSharedUsers = *body.AcceptSharedUsers
@@ -388,6 +398,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	}
 	if body.DERP != nil {
 		s.app.ApplyDERP()
+	}
+	if bbrChanged {
+		go s.app.ApplyBBRProfile() // connections reconnect with the new profile
 	}
 	if body.MDNSEnabled != nil || body.MDNSName != nil {
 		go s.app.ApplyMDNS()

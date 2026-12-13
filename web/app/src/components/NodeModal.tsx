@@ -168,9 +168,9 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
 
   const [password, setPassword] = useState('');
   const [fastOpen, setFastOpen] = useState(false);
-  // Brutal congestion control: ON = client honours an explicit
-  // upload/download ceiling (max_tx / max_rx). OFF = let the server
-  // decide, and don't bother showing the ceiling inputs at all.
+  // Brutal congestion control: ON = fixed upload/download rates (max_tx /
+  // max_rx); a direction without a rate, and every direction when OFF,
+  // sends with BBR (upload: this entry's profile or the node's).
   const [brutal, setBrutal] = useState(false);
   const [bbrProfile, setBbrProfile] = useState<'' | 'standard' | 'conservative' | 'aggressive'>('');
   const [maxTx, setMaxTx] = useState('');
@@ -679,21 +679,25 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
               </label>
             </div>
           </FormGroup>
-          <FormGroup label={t('nodes.bbrProfile')}>
-            <Select
-              value={bbrProfile}
-              onChange={(e) => setBbrProfile(e.target.value as any)}
-              options={[
-                { value: '', label: t('nodes.bbrStandard') },
-                { value: 'conservative', label: t('nodes.bbrConservative') },
-                { value: 'aggressive', label: t('nodes.bbrAggressive') },
-              ]}
-            />
-          </FormGroup>
+          {/* BBR only sends where no Brutal upload rate is set */}
+          {!(brutal && parseFloat(maxTx) > 0) && (
+            <FormGroup label={t('nodes.bbrProfileUp')}>
+              <Select
+                value={bbrProfile}
+                onChange={(e) => setBbrProfile(e.target.value as any)}
+                options={[
+                  { value: '', label: t('nodes.bbrNodeDefault') },
+                  { value: 'standard', label: t('nodes.bbrStandard') },
+                  { value: 'conservative', label: t('nodes.bbrConservative') },
+                  { value: 'aggressive', label: t('nodes.bbrAggressive') },
+                ]}
+                data-testid="bbr-profile"
+              />
+            </FormGroup>
+          )}
         </FormGrid>
 
-        {/* Bandwidth — only meaningful when Brutal is on; otherwise the
-            server picks bandwidth and the inputs add noise. */}
+        {/* Brutal rates: shown when Brutal is on; an empty one = BBR */}
         {brutal && (
           <FormGrid>
             <FormGroup label={t('nodes.upload')}>

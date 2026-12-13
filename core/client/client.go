@@ -70,11 +70,11 @@ type Config struct {
 	// that moves to another of those ports every HopInterval.
 	Server   string
 	Password string
-	// TLS: SNI (default "hy2scale"), Insecure, CA (PEM).
+	// TLS: SNI (default: the server's host, see ServerName), Insecure, CA (PEM).
 	SNI      string
 	Insecure bool
 	CA       string
-	// Bandwidth hints in bytes/sec (0 = 1 Gbps).
+	// Brutal rates in bytes/sec per direction (0 = not set: BBR).
 	MaxTx, MaxRx uint64
 	// Instance identifies this client across its connections; Name is shown
 	// to the gateway's operator.
@@ -100,23 +100,14 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	tc := hyclient.TLSConfig{InsecureSkipVerify: cfg.Insecure, ServerName: cfg.SNI}
-	if tc.ServerName == "" {
-		tc.ServerName = "hy2scale"
-	}
+	tc := hyclient.TLSConfig{InsecureSkipVerify: cfg.Insecure, ServerName: ServerName(cfg.SNI, cfg.Server)}
 	if cfg.CA != "" {
 		pool := x509.NewCertPool()
 		pool.AppendCertsFromPEM([]byte(cfg.CA))
 		tc.RootCAs = pool
 	}
 	_ = tls.VersionTLS13
-	tx, rx := cfg.MaxTx, cfg.MaxRx
-	if tx == 0 {
-		tx = 125000000
-	}
-	if rx == 0 {
-		rx = 125000000
-	}
+	tx, rx := cfg.MaxTx, cfg.MaxRx // 0: BBR for that direction
 	c, _, err := hyclient.NewClient(&hyclient.Config{
 		ConnFactory: conns,
 		ServerAddr:  addr,
@@ -361,3 +352,20 @@ func (u *udpConn) RemoteAddr() net.Addr               { a, _ := net.ResolveUDPAd
 func (u *udpConn) SetDeadline(t time.Time) error      { return nil }
 func (u *udpConn) SetReadDeadline(t time.Time) error  { return nil }
 func (u *udpConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// ServerName is the TLS server name for a server at addr ("host:port", the
+// ports possibly a list or range, or a bare host): sni when set, else the
+// host. A host name goes out as the SNI and the certificate is checked
+// against it; an IP address is never sent as the SNI (Go leaves IP
+// literals out of the ClientHello) but the certificate is still checked
+// against it.
+func ServerName(sni, addr string) string {
+	if sni != "" {
+		return sni
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	return strings.Trim(host, "[]")
+}

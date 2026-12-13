@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/audit"
+	coreclient "github.com/FrankoonG/hy2scale/core/client"
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/netfilter"
 	"github.com/FrankoonG/hy2scale/core/publist"
@@ -226,6 +227,11 @@ type Config struct {
 	// PunchNoBirthday: this node never takes part in the birthday method
 	// (many sockets or random ports when a NAT is hard).
 	PunchNoBirthday bool `yaml:"punch_no_birthday,omitempty" json:"punch_no_birthday,omitempty"`
+	// BBRProfile: the BBR profile this node sends with wherever it does not
+	// send with Brutal — on its own connections (an entry's bbr_profile
+	// overrides it) and on those other nodes and clients open to its hy2
+	// server. "" = standard.
+	BBRProfile string `yaml:"bbr_profile,omitempty" json:"bbr_profile,omitempty"`
 	// DERP: this node serves rooms of access clients that reach it through
 	// the mesh, and reflects their probes (core/proto/room.go). Off by
 	// default.
@@ -1586,7 +1592,8 @@ func (a *App) newHy2Server(ctx context.Context, conn net.PacketConn, cert tls.Ce
 	auth hyserver.Authenticator, events server.ConnEvents) (hyserver.Server, error) {
 	return server.New(ctx, a.node, a.exit, server.Config{
 		Conn: conn, Cert: cert, Auth: auth, Events: events,
-		Users:    &nodeOutbound{app: a, node: a.node, ctx: ctx},
+		BBRProfile: a.store.Get().BBRProfile,
+		Users:      &nodeOutbound{app: a, node: a.node, ctx: ctx},
 		LocalTCP: a.relayLocalTCP,
 		Access:   accessGrants{a},
 		MaxChain: func() int { return a.tree.Limits().MaxDepth },
@@ -1725,10 +1732,7 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 
 		tlsCfg := hyclient.TLSConfig{
 			InsecureSkipVerify: cl.Insecure,
-			ServerName:         cl.SNI,
-		}
-		if tlsCfg.ServerName == "" {
-			tlsCfg.ServerName = "hy2scale"
+			ServerName:         coreclient.ServerName(cl.SNI, extraAddr),
 		}
 		if cl.CA != "" {
 			pool := x509.NewCertPool()
@@ -1753,12 +1757,12 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 				MaxConnectionReceiveWindow:     16777216,
 			},
 			CongestionConfig: hyclient.CongestionConfig{
-				BBRProfile: cl.BBRProfile,
+				BBRProfile: a.bbrProfile(cl),
 			},
-			BandwidthConfig: hyclient.BandwidthConfig{
-				MaxTx: 125000000,
-				MaxRx: 125000000,
-			},
+			BandwidthConfig: func() hyclient.BandwidthConfig {
+				tx, rx := bandwidthOf(cl)
+				return hyclient.BandwidthConfig{MaxTx: tx, MaxRx: rx}
+			}(),
 		})
 		dialDone(err == nil)
 		if err != nil {
@@ -1889,10 +1893,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 	// TLS
 	tlsCfg := hyclient.TLSConfig{
 		InsecureSkipVerify: cl.Insecure,
-		ServerName:         cl.SNI,
-	}
-	if tlsCfg.ServerName == "" {
-		tlsCfg.ServerName = "hy2scale"
+		ServerName:         coreclient.ServerName(cl.SNI, dialAddr),
 	}
 	if cl.CA != "" {
 		pool := x509.NewCertPool()
@@ -1900,15 +1901,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 		tlsCfg.RootCAs = pool
 	}
 
-	// Bandwidth
-	maxTx := uint64(125000000) // 1Gbps default
-	maxRx := uint64(125000000)
-	if cl.MaxTx > 0 {
-		maxTx = uint64(cl.MaxTx)
-	}
-	if cl.MaxRx > 0 {
-		maxRx = uint64(cl.MaxRx)
-	}
+	maxTx, maxRx := bandwidthOf(cl)
 
 	// QUIC windows. Defaults match the server-side hy2 listener
 	// (8 MB stream / 16 MB connection) — see the comment on
@@ -1944,7 +1937,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 			MaxConnectionReceiveWindow:     mcw,
 		},
 		CongestionConfig: hyclient.CongestionConfig{
-			BBRProfile: cl.BBRProfile,
+			BBRProfile: a.bbrProfile(cl),
 		},
 		BandwidthConfig: hyclient.BandwidthConfig{
 			MaxTx: maxTx,
@@ -2067,7 +2060,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 				MaxConnectionReceiveWindow:     mcw,
 			},
 			CongestionConfig: hyclient.CongestionConfig{
-				BBRProfile: cl.BBRProfile,
+				BBRProfile: a.bbrProfile(cl),
 			},
 			BandwidthConfig: hyclient.BandwidthConfig{MaxTx: maxTx, MaxRx: maxRx},
 			FastOpen:        cl.FastOpen,
@@ -2813,4 +2806,42 @@ func (b addrBook) PrimaryAddr(peer string) string {
 		}
 	}
 	return ""
+}
+
+// bandwidthOf: the Brutal rates of an entry in bytes/s, per direction. 0
+// (not set) sends none for that direction: hysteria then uses BBR (with
+// the entry's BBR profile) instead of Brutal.
+func bandwidthOf(cl ClientEntry) (tx, rx uint64) {
+	return uint64(max(cl.MaxTx, 0)), uint64(max(cl.MaxRx, 0))
+}
+
+// bbrProfile: the BBR profile a connection of entry cl sends with when it
+// does not send with Brutal: the entry's own, else this node's.
+func (a *App) bbrProfile(cl ClientEntry) string {
+	if cl.BBRProfile != "" {
+		return cl.BBRProfile
+	}
+	return a.store.Get().BBRProfile
+}
+
+// ValidBBRProfile: a BBR profile name hysteria knows ("" = standard).
+func ValidBBRProfile(p string) bool {
+	switch p {
+	case "", "standard", "conservative", "aggressive":
+		return true
+	}
+	return false
+}
+
+// ApplyBBRProfile applies a change of this node's BBR profile: the hy2
+// server restarts (connections others opened to it reconnect) and this
+// node's connections without a profile of their own reconnect.
+func (a *App) ApplyBBRProfile() {
+	a.RestartServer()
+	for _, cl := range a.store.Get().Clients {
+		if cl.BBRProfile == "" && !cl.Disabled {
+			a.StopClient(cl.Addr)
+			a.StartClient(cl)
+		}
+	}
 }
