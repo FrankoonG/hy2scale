@@ -191,7 +191,8 @@ func (current *network) packetMemberLocked(device DeviceID, addresses map[Device
 	}
 	if device == current.device {
 		member.Online, member.Path = current.cfg.Enabled, "local"
-	} else if latency, direct := current.link.outboundDirect(device); current.cfg.Enabled && (direct || current.link != nil && current.link.reachableLocked(device)) {
+	} else if latency, direct := current.link.outboundDirect(device); current.cfg.Enabled && current.link != nil &&
+		(current.link.directSeen(device) || current.link.reachableLocked(device) && current.link.peerOnlineLocked(device)) {
 		member.Online, member.Path = true, "relayed"
 		if direct {
 			member.Path, member.Latency = "direct", latency

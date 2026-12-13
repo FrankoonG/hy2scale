@@ -7,8 +7,8 @@ import (
 	"log"
 	mrand "math/rand/v2"
 	"net"
-	"slices"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +16,8 @@ import (
 	"github.com/FrankoonG/hy2scale/core/audit"
 	"github.com/FrankoonG/hy2scale/core/msess"
 	relay "github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/pathorder"
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
@@ -145,7 +147,7 @@ func (e *Engine) dialExitWithPaths(ctx context.Context, exitVia string, exitPath
 	if conn, ok, err := e.dialMsess(ctx, exitVia, exitPaths, exitMode, addr); ok {
 		return conn, err
 	}
-	paths := exitPaths
+	paths := pathorder.Order(exitPaths, policy.PreferredOf(qualityOf(ctx)))
 	if len(paths) == 0 {
 		paths = []string{exitVia}
 	}

@@ -122,19 +122,20 @@ func openMemberFlow(ctx context.Context, current *network, kind byte, source, ta
 	ipv4 := current.id.AllocateIPv4(current.snapshotLocked())
 	var device DeviceID
 	var link *memberLink
+	reachable := false
 	if current.ownsLocked(current.device, source.Addr(), ipv4) && source.Addr().BitLen() == target.Addr().BitLen() {
 		for candidate := range current.records {
 			if !current.ownsLocked(candidate, target.Addr(), ipv4) {
 				continue
 			}
-			if member := current.linkLocked(); member != nil && member.reachableLocked(candidate) {
-				link, device = member, candidate
+			if member := current.linkLocked(); member != nil && member.peerAllowedLocked(candidate) {
+				link, device, reachable = member, candidate, member.reachableLocked(candidate)
 				break
 			}
 		}
 	}
 	current.mu.Unlock()
-	if device == "" {
+	if device == "" || !reachable && !link.warm(ctx, device) {
 		return nil, ErrUnreachable
 	}
 	return link.open(ctx, device, kind, source, target)

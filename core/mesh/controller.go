@@ -298,7 +298,11 @@ func (controller *Controller) Forget(id, device string) error {
 	}
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
-	return classifyControlError(controller.manager.ForgetMember(id, device))
+	err := controller.manager.ForgetMember(id, device)
+	if err == nil {
+		controller.pruneMemberPathsLocked(id)
+	}
+	return classifyControlError(err)
 }
 
 func (controller *Controller) Role(id, device, role string) error {
@@ -345,5 +349,32 @@ func (controller *Controller) change(id, kind, device, value string) error {
 	if err == nil && kind == "leave" && controller.reconcile != nil {
 		controller.reconcile()
 	}
+	if err == nil && kind == "remove" {
+		controller.pruneMemberPathsLocked(id)
+	}
 	return classifyControlError(err)
+}
+
+// pruneMemberPathsLocked drops this device's path settings for devices that
+// are no longer members of network id (controller.mu held).
+func (controller *Controller) pruneMemberPathsLocked(id string) {
+	current := controller.manager.networkByID(id)
+	if current == nil {
+		return
+	}
+	_ = controller.edit(func(target *Config) error {
+		index := networkIndex(*target, id)
+		if index < 0 {
+			return nil
+		}
+		network := &target.Networks[index]
+		current.mu.Lock()
+		for device := range network.MemberPaths {
+			if !current.memberLocked(DeviceID(device)) {
+				delete(network.MemberPaths, device)
+			}
+		}
+		current.mu.Unlock()
+		return nil
+	})
 }

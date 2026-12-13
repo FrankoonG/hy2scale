@@ -34,10 +34,30 @@ type Quality struct {
 	// aggregate: bulk first only on paths near the interactive one, the far
 	// ones after this many seconds of saturation (0 = every path at once)
 	FarAfterS int `yaml:"far_after_s,omitempty" json:"far_after_s,omitempty"`
+	// Preferred: the exit paths (as listed) used first — quality fails over
+	// within them in list order before the others, aggregate spreads over
+	// the usable ones; the others only when none of them is usable
+	// (core/pathorder). Empty = all paths in list order.
+	Preferred []string `yaml:"preferred,omitempty" json:"preferred,omitempty"`
 }
 
 // Empty: nothing set.
-func (q *Quality) Empty() bool { return q == nil || *q == (Quality{}) }
+func (q *Quality) Empty() bool {
+	if q == nil {
+		return true
+	}
+	return q.BadRatio == 0 && q.BadExtraMS == nil && q.LossLive == 0 && q.LossNew == 0 && q.StuckMS == 0 &&
+		q.BaselineMin == 0 && q.UpS == 0 && q.StuckUpS == 0 && q.MaxUpS == 0 && q.Standby == nil &&
+		q.InteractiveShare == nil && q.FarAfterS == 0 && len(q.Preferred) == 0
+}
+
+// PreferredOf: the preferred exit paths of q (nil-safe).
+func PreferredOf(q *Quality) []string {
+	if q == nil {
+		return nil
+	}
+	return q.Preferred
+}
 
 func isAggregate(mode string) bool { return mode == "aggregate" || mode == "speed" }
 

@@ -149,8 +149,11 @@ func (manager *Manager) memberRoute(path string) (*network, *relay, []DeviceID, 
 	defer current.mu.Unlock()
 	// One member without a pinned node: the member link, whatever carries it.
 	if nodeID == "" && len(devices) == 1 {
-		if link := current.linkLocked(); link != nil && current.cfg.Enabled && link.reachableLocked(devices[0]) {
-			return current, nil, devices, nil
+		if link := current.linkLocked(); link != nil && current.cfg.Enabled {
+			if link.reachableLocked(devices[0]) {
+				return current, nil, devices, nil
+			}
+			link.watch(devices[0]) // its member relays get probed
 		}
 		return nil, nil, nil, fmt.Errorf("member is not reachable")
 	}

@@ -60,6 +60,7 @@ type directPath struct {
 	picked      time.Time // last chosen for a write
 	data        time.Time // last data-sized write
 	received    time.Time // last data-sized packet from the peer
+	wanted      time.Time // a write wanted it while unverified: probe it fast
 	dataFailure time.Time
 }
 
@@ -105,7 +106,8 @@ func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Ta
 // intervalLocked is the probe cadence for the path's current role.
 func (path *directPath) intervalLocked(now time.Time) time.Duration {
 	switch {
-	case path.ack.IsZero() || now.Sub(path.data) < directDataRecent || now.Sub(path.received) < directDataRecent:
+	case path.ack.IsZero() || now.Sub(path.data) < directDataRecent || now.Sub(path.received) < directDataRecent ||
+		now.Sub(path.wanted) < directDataRecent:
 		return directProbeData
 	case now.Sub(path.picked) < directPickRecent:
 		return directProbeIdle
@@ -137,8 +139,36 @@ func (path *directPath) healthyLocked(now time.Time) bool {
 	if !path.aliveLocked(now) {
 		return false
 	}
-	grace := max(400*time.Millisecond, 3*path.latency)
-	return now.Sub(path.ack) < path.intervalLocked(now)+grace
+	// overdue: probes past their answer time (RTT allowed for) and unanswered.
+	// At most one: a silent path carrying data turns unhealthy within about a
+	// second; a standby turned primary is judged by its fresh probes, not by
+	// the age of its last (slow cadence) answer.
+	grace := max(400*time.Millisecond, 2*path.latency)
+	overdue := 0
+	for _, probe := range path.probes {
+		if !probe.at.IsZero() && probe.at.After(path.ackedSent) && now.Sub(probe.at) > grace {
+			overdue++
+		}
+	}
+	return overdue <= 1
+}
+
+// verifiedLocked: answering at the fast cadence now — a path writes carry
+// data on. A slowly probed path (standby, or idle) is not verified until a
+// fast probe it gets when wanted is answered, one round trip later.
+func (path *directPath) verifiedLocked(now time.Time) bool {
+	if !path.healthyLocked(now) {
+		return false
+	}
+	limit := max(time.Second, 3*path.latency)
+	switch path.intervalLocked(now) {
+	case directProbeData:
+	case directProbeIdle:
+		limit = max(2500*time.Millisecond, 3*path.latency)
+	default:
+		return false
+	}
+	return now.Sub(path.ack) < limit
 }
 
 func (path *directPath) run(release func()) {
@@ -229,7 +259,7 @@ func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRe
 	path.mu.Lock()
 	if err != nil {
 		path.dataFailure = time.Now()
-	} else if time.Since(path.dataFailure) >= directLost || !canRelay {
+	} else if len(data) >= directDataSize && time.Since(path.dataFailure) >= directLost || !canRelay { // small writes passing prove nothing about data
 		path.dataFailure = time.Time{}
 	}
 	path.mu.Unlock()
@@ -280,7 +310,7 @@ func (path *directPath) readLoop() {
 				path.write(remote, directAck, body)
 			}
 		case directData:
-			path.link.enqueue(path.device, body)
+			path.link.receiveEnvelope(linkLine{path: path}, path.device, body)
 		case directRoom:
 			if plane != nil && plane.packets.ctx.Err() == nil {
 				plane.packets.enqueue(roomTag, body)
@@ -476,10 +506,26 @@ func (link *memberLink) healthyDirect(device DeviceID) (path *directPath, remote
 	if path == nil {
 		return nil, nil, false
 	}
+	now := time.Now()
 	path.mu.Lock()
-	healthy = path.healthyLocked(time.Now())
+	healthy = path.verifiedLocked(now)
+	if !healthy {
+		path.wanted = now // verify it now: probe it fast
+	}
 	path.mu.Unlock()
 	return path, remote, healthy
+}
+
+// directUsable: a path to device not known to be bad (the direct route can be
+// chosen; packets wait for it to be verified, crossing a relay meanwhile).
+func (link *memberLink) directUsable(device DeviceID) bool {
+	path, _, _ := link.direct(device)
+	if path == nil {
+		return false
+	}
+	path.mu.Lock()
+	defer path.mu.Unlock()
+	return path.healthyLocked(time.Now())
 }
 
 // keepChecking keeps an unhealthy path on the idle probe cadence while
@@ -487,6 +533,7 @@ func (link *memberLink) healthyDirect(device DeviceID) (path *directPath, remote
 func (path *directPath) keepChecking() {
 	path.mu.Lock()
 	path.picked = time.Now()
+	path.wanted = path.picked
 	path.mu.Unlock()
 }
 
@@ -497,7 +544,7 @@ func (link *memberLink) outboundDirect(device DeviceID) (time.Duration, bool) {
 	}
 	path.mu.Lock()
 	defer path.mu.Unlock()
-	return latency, path.dataFailure.IsZero() && time.Since(path.ack) < onlineTTL
+	return latency, path.dataFailure.IsZero() && path.aliveLocked(time.Now())
 }
 
 // directSeen: some path to device was acknowledged within onlineTTL.

@@ -148,8 +148,19 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 				}
 			}
 			if cfg.Mode == ModeAdaptive {
-				// light first: the group's interactive path leads
-				group = adaptiveOrder(group, pr.Interactive(group, &cfg.Tuning))
+				// light first: the group's interactive path leads, chosen
+				// among the usable preferred paths when there are any
+				tier := group
+				var preferred []Path
+				for _, p := range group {
+					if p.Preferred && pr.HealthFor(p.Name, &cfg.Tuning).State.Usable() {
+						preferred = append(preferred, p)
+					}
+				}
+				if len(preferred) != 0 {
+					tier = preferred
+				}
+				group = adaptiveOrder(group, pr.Interactive(tier, &cfg.Tuning))
 			}
 			for _, p := range group {
 				switch h := pr.HealthFor(p.Name, &cfg.Tuning); {

@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,7 @@ type linkDatagram struct {
 }
 
 type linkConn struct {
+	route    string // aggregate: the route its packets take ("" = the device's chosen route)
 	conn     *quic.Conn
 	dialer   DeviceID
 	since    time.Time
@@ -71,6 +73,7 @@ type memberLink struct {
 	dialing     map[DeviceID]chan struct{}
 	active      chan struct{}
 	waiting     chan struct{}
+	steer       steering
 }
 
 // linkLocked returns the network's member link, starting it on first use.
@@ -107,6 +110,7 @@ func newMemberLink(current *network) (*memberLink, error) {
 	}
 	go link.serve()
 	go link.tend()
+	go link.steerLoop()
 	context.AfterFunc(ctx, func() {
 		link.transport.Close()
 	})
@@ -150,7 +154,7 @@ func (link *memberLink) peerOnlineLocked(device DeviceID) bool {
 			return true
 		}
 	}
-	return link.directSeen(device)
+	return link.directSeen(device) || link.heardRelayed(device)
 }
 
 func (link *memberLink) peerOnline(device DeviceID) bool {
@@ -167,8 +171,21 @@ func (link *memberLink) reachableLocked(device DeviceID) bool {
 	if path, _, _ := link.direct(device); path != nil {
 		return true
 	}
-	plane, _ := link.relayLineLocked(device)
-	return plane != nil
+	if plane, _ := link.relayLineLocked(device); plane != nil {
+		return true
+	}
+	// a member relay or custom path acknowledged recently
+	now := time.Now()
+	link.steer.mu.Lock()
+	defer link.steer.mu.Unlock()
+	if dest := link.steer.dests[device]; dest != nil {
+		for id, st := range dest.routes {
+			if (strings.HasPrefix(id, RouteMember+":") || strings.HasPrefix(id, RouteCustom+":")) && !st.ack.IsZero() && now.Sub(st.ack) < probeFresh {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // relayLineLocked picks the room that relays link packets to device: node
@@ -212,7 +229,7 @@ func (plane *relay) receiveLink(frame Frame) {
 	}
 	current.mu.Unlock()
 	if link != nil {
-		link.enqueue(device, body)
+		link.receiveEnvelope(linkLine{plane: plane, tag: frame.Sender}, device, body)
 	}
 }
 
@@ -259,9 +276,14 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	if link.ctx.Err() != nil {
 		return 0, net.ErrClosed
 	}
-	device := DeviceID(target)
+	device, want := splitMemberAddr(target)
+	env := append([]byte{envQUIC}, buffer...)
+	if route, ok := link.pickRoute(device, want); ok && link.sendRoute(device, route, env) {
+		return len(buffer), nil
+	}
+	// no route decided or it failed just now: any line
 	path, remote, healthy := link.healthyDirect(device)
-	if path != nil && healthy && path.writeData(remote, directData, buffer, true) {
+	if path != nil && healthy && path.writeData(remote, directData, env, true) {
 		return len(buffer), nil
 	}
 	link.current.mu.Lock()
@@ -270,7 +292,7 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	if plane == nil {
 		// no relay: an unhealthy direct path is still the best chance
 		if path != nil && !healthy {
-			path.writeData(remote, directData, buffer, false)
+			path.writeData(remote, directData, env, false)
 		}
 		return len(buffer), nil // no line now: QUIC retransmits once one is back
 	}
@@ -285,7 +307,7 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	if ctx.Err() != nil {
 		return 0, os.ErrDeadlineExceeded
 	}
-	_ = plane.packets.sendLink(ctx, tag, buffer)
+	_ = plane.packets.sendLink(ctx, tag, env)
 	return len(buffer), nil
 }
 
@@ -334,7 +356,7 @@ func (link *memberLink) preferredLocked(device DeviceID) *linkConn {
 	var best *linkConn
 	want := linkDialer(link.current.device, device)
 	for _, conn := range link.conns[device] {
-		if conn.conn.Context().Err() != nil {
+		if conn.conn.Context().Err() != nil || conn.route != "" {
 			continue
 		}
 		if best == nil || (conn.dialer == want) != (best.dialer == want) && conn.dialer == want ||
@@ -355,6 +377,9 @@ func (link *memberLink) adopt(device DeviceID, connection *quic.Conn, dialer Dev
 }
 
 func (link *memberLink) connect(ctx context.Context, device DeviceID) (*linkConn, error) {
+	if route := link.aggregateRoute(device); route != "" {
+		return link.connectRoute(ctx, device, route)
+	}
 	for {
 		link.mu.Lock()
 		if conn := link.preferredLocked(device); conn != nil {
@@ -388,12 +413,33 @@ func (link *memberLink) connect(ctx context.Context, device DeviceID) (*linkConn
 	}
 }
 
+// connectRoute is the aggregate connection to device whose packets take route.
+func (link *memberLink) connectRoute(ctx context.Context, device DeviceID, route string) (*linkConn, error) {
+	link.mu.Lock()
+	for _, conn := range link.conns[device] {
+		if conn.route == route && conn.conn.Context().Err() == nil {
+			link.mu.Unlock()
+			return conn, nil
+		}
+	}
+	link.mu.Unlock()
+	return link.dialRoute(ctx, device, route)
+}
+
 func (link *memberLink) dial(ctx context.Context, device DeviceID) (*linkConn, error) {
+	return link.dialRoute(ctx, device, "")
+}
+
+func (link *memberLink) dialRoute(ctx context.Context, device DeviceID, route string) (*linkConn, error) {
 	public, ok := parseDevice(device)
 	if !ok {
 		return nil, ErrUnreachable
 	}
-	connection, err := link.transport.Dial(ctx, memberAddr(device), &tls.Config{
+	addr := memberAddr(device)
+	if route != "" {
+		addr = memberAddr(string(device) + "|" + route)
+	}
+	connection, err := link.transport.Dial(ctx, addr, &tls.Config{
 		Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if !bytes.Equal(public, peerPublic(state)) {
@@ -405,7 +451,9 @@ func (link *memberLink) dial(ctx context.Context, device DeviceID) (*linkConn, e
 	if err != nil {
 		return nil, err
 	}
-	return link.adopt(device, connection, link.current.device, false), nil
+	conn := link.adopt(device, connection, link.current.device, false)
+	conn.route = route
+	return conn, nil
 }
 
 func (link *memberLink) serve() {

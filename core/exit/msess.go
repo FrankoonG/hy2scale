@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/audit"
 	"github.com/FrankoonG/hy2scale/core/msess"
 	relay "github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/pathorder"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
 )
@@ -161,7 +163,7 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 	default:
 		return nil, false, nil
 	}
-	paths := e.msessPaths(exitVia, exitPaths, RestrictOf(ctx), expandOf(ctx))
+	paths := e.msessPaths(exitVia, exitPaths, RestrictOf(ctx), expandOf(ctx), policy.PreferredOf(qualityOf(ctx)))
 	if len(paths) == 0 {
 		return nil, false, nil
 	}
@@ -242,22 +244,27 @@ func (e *Engine) dialMsessKind(ctx context.Context, exitVia string, exitPaths []
 // (or exit_via), a bare node name expanded with its one-intermediate
 // alternatives as expand says (Route.Expand), split per QUIC connection for
 // multi-address first hops, minus exits known not to speak msess.
-func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict, expand *bool) []msess.Path {
+func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict, expand *bool, preferred []string) []msess.Path {
 	specs := exitPaths
 	if len(specs) == 0 {
 		specs = []string{exitVia}
 	}
 	alts := expands(expand, specs)
+	specs = pathorder.Order(specs, preferred) // the preferred group first
 	var chains [][]string
 	seen := map[string]bool{}
+	fromPreferred := map[string]bool{}
+	current := false
 	add := func(parts []string) {
 		k := strings.Join(parts, "/")
 		if !seen[k] {
 			seen[k] = true
 			chains = append(chains, parts)
+			fromPreferred[k] = current
 		}
 	}
 	for _, sp := range specs {
+		current = slices.Contains(preferred, sp)
 		if sp == "" || e.isExitPathDisabled(sp) {
 			continue
 		}
@@ -283,7 +290,11 @@ func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict
 	var out []msess.Path
 	for _, parts := range chains {
 		if !e.msessLegacy(parts) {
-			out = append(out, e.msessCarriers(parts, r)...)
+			carriers := e.msessCarriers(parts, r)
+			for index := range carriers {
+				carriers[index].Preferred = fromPreferred[strings.Join(parts, "/")]
+			}
+			out = append(out, carriers...)
 		}
 	}
 	return out

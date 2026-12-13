@@ -296,7 +296,7 @@ type LiveGroup struct {
 	Exit       string     `json:"exit"`
 	Conns      int        `json:"conns"`
 	Rate       float64    `json:"rate"`
-	Usage      uint64     `json:"usage"` // bytes over UsageWindow
+	Usage      uint64     `json:"usage"`          // bytes over UsageWindow
 	Bulk       int        `json:"bulk,omitempty"` // aggregate: connections moved to bulk paths
 	Paths      []LivePath `json:"paths"`
 }
@@ -430,7 +430,7 @@ func (e *Engine) idleGroup(in *LiveIdle) *LiveGroup {
 	default:
 		return nil
 	}
-	paths := e.msessPaths(in.ExitVia, in.Paths, 0, in.Expand)
+	paths := e.msessPaths(in.ExitVia, in.Paths, 0, in.Expand, policy.PreferredOf(in.Quality))
 	if len(paths) == 0 {
 		return nil
 	}

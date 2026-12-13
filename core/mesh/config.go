@@ -11,6 +11,8 @@ type Config struct {
 	DeviceSeed string          `yaml:"device_seed,omitempty" json:"-"`
 	DeviceName string          `yaml:"device_name,omitempty" json:"-"`
 	Networks   []NetworkConfig `yaml:"networks,omitempty" json:"-"`
+	// RelayBudget bounds what this device relays for other members.
+	RelayBudget RelayBudget `yaml:"relay_budget,omitempty" json:"relay_budget"`
 }
 
 type NetworkConfig struct {
@@ -24,6 +26,8 @@ type NetworkConfig struct {
 	DERP       []string         `yaml:"derp,omitempty" json:"derp"`
 	Exit       *ExitConfig      `yaml:"exit,omitempty" json:"exit"`
 	Members    []Record         `yaml:"members,omitempty" json:"-"`
+	// MemberPaths: this device's settings for its paths to each member (by device).
+	MemberPaths map[string]MemberPathConfig `yaml:"member_paths,omitempty" json:"-"`
 }
 
 type ExitConfig struct {
@@ -39,6 +43,13 @@ func (cfg Config) Clone() Config {
 		network.DERP = slices.Clone(network.DERP)
 		network.Members = slices.Clone(network.Members)
 		network.Membership = network.Membership.clone()
+		if network.MemberPaths != nil {
+			paths := make(map[string]MemberPathConfig, len(network.MemberPaths))
+			for device, cfg := range network.MemberPaths {
+				paths[device] = cloneMemberPaths(cfg)
+			}
+			network.MemberPaths = paths
+		}
 		if network.Exit != nil {
 			exit := *network.Exit
 			exit.Prefixes = slices.Clone(exit.Prefixes)

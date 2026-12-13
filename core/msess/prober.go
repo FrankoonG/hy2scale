@@ -16,6 +16,9 @@ import (
 type Path struct {
 	Name string // unique per route/carrier, e.g. "x@0", "a/x"
 	Exit string // terminal node identity
+	// Preferred: from a preferred exit path (aggregate spreads over these
+	// while one is usable; quality has them first in order).
+	Preferred bool
 	// Dial opens a raw StreamMsess relay stream along this route.
 	Dial func(ctx context.Context) (net.Conn, error)
 	// Open, when set, opens a subflow whose relay request already carries
@@ -84,8 +87,8 @@ type probeState struct {
 	loadAt      time.Time
 	loadedUntil time.Time
 	carryUntil  time.Time
-	peakRate    float64 // bytes/s, decaying (PeakDecay)
-	loadRate    float64 // bytes/s over the last load window
+	peakRate    float64   // bytes/s, decaying (PeakDecay)
+	loadRate    float64   // bytes/s over the last load window
 	gatedUntil  time.Time // behind an adaptive gate (adaptive.go) until then
 	ad          *adaptivePath
 	firstAt     time.Time // first sample

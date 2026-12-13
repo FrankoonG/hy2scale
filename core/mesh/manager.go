@@ -52,10 +52,15 @@ type MemberView struct {
 	LatencyMS  *int64         `json:"latency_ms"`
 	LastSeen   *time.Time     `json:"last_seen"`
 	Role       MembershipRole `json:"role"`
+	// PathMode: the mode of this device's paths to the member; RelayOnly:
+	// online, but only through member relays (Path "member_relay").
+	PathMode  MemberPathMode `json:"path_mode,omitempty"`
+	RelayOnly bool           `json:"relay_only"`
 }
 
 type Manager struct {
 	publicLanes       atomic.Pointer[publicTransport]
+	budget            atomic.Pointer[RelayBudget]
 	rangeTxnMu        sync.Mutex
 	rangeMu           sync.Mutex
 	rangeClaims       map[RoomID]rangeClaim
@@ -162,6 +167,8 @@ func (manager *Manager) Apply(cfg Config) error {
 	if err != nil {
 		return err
 	}
+	budget := cfg.RelayBudget
+	manager.budget.Store(&budget)
 	var key ed25519.PrivateKey
 	var device DeviceID
 	if len(cfg.Networks) != 0 {
@@ -342,12 +349,20 @@ func (manager *Manager) List() []NetworkView {
 			}
 			if record.Device == current.device {
 				member.Online, member.Path = config.Enabled, "local"
-			} else if latency, direct := current.link.outboundDirect(record.Device); config.Enabled && (plane != nil || direct) {
-				member.Online, member.Path = true, "relayed"
-				view.State, view.Reason = "online", ""
-				if direct {
-					ms := latency.Milliseconds()
-					member.Path, member.LatencyMS = "direct", &ms
+			} else {
+				member.PathMode = normalizedConfig(config.MemberPaths[string(record.Device)]).Mode
+				// online: seen now (presence, a direct answer within onlineTTL);
+				// the label says direct while a direct path is alive
+				if latency, direct := current.link.outboundDirect(record.Device); config.Enabled && (plane != nil || current.link.directSeen(record.Device)) {
+					member.Online, member.Path = true, "relayed"
+					view.State, view.Reason = "online", ""
+					if direct {
+						ms := latency.Milliseconds()
+						member.Path, member.LatencyMS = "direct", &ms
+					}
+				} else if config.Enabled && current.link != nil && current.link.reachableLocked(record.Device) && current.link.peerOnlineLocked(record.Device) {
+					member.Online, member.Path, member.RelayOnly = true, "member_relay", true
+					view.State, view.Reason = "online", ""
 				}
 			}
 			view.Members = append(view.Members, member)

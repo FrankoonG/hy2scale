@@ -531,6 +531,32 @@ func adaptiveOrder(group []Path, inter string) []Path {
 }
 
 // evalAdaptiveLocked is the adaptive path manager step (pm.mu and s.mu).
+// preferredUpLocked: some preferred path is usable — aggregate then uses
+// only the preferred paths (core/pathorder's tier).
+func (pm *pathMgr) preferredUpLocked(now time.Time) bool {
+	pr, tn := pm.cfg.Prober, &pm.cfg.Tuning
+	for _, p := range pm.paths {
+		if p.Preferred && pm.readyLocked(p.Name, now) && pr.HealthFor(p.Name, tn).State.Usable() {
+			return true
+		}
+	}
+	return false
+}
+
+// preferredTierLocked: the paths aggregate may use now.
+func (pm *pathMgr) preferredTierLocked(now time.Time) []Path {
+	if !pm.preferredUpLocked(now) {
+		return pm.paths
+	}
+	var tier []Path
+	for _, p := range pm.paths {
+		if p.Preferred {
+			tier = append(tier, p)
+		}
+	}
+	return tier
+}
+
 func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	s := pm.s
 	pr := pm.cfg.Prober
@@ -543,7 +569,7 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	// the interactive path, re-checked now and then (light sessions follow)
 	if now.Sub(a.interAt) >= 5*time.Second || a.inter == "" {
 		a.interAt = now
-		if in := pr.Interactive(pm.paths, tn); in != "" && in != a.inter {
+		if in := pr.Interactive(pm.preferredTierLocked(now), tn); in != "" && in != a.inter {
 			a.inter = in
 			pm.paths = adaptiveOrder(pm.paths, in)
 		}
@@ -624,9 +650,11 @@ func (pm *pathMgr) evalAdaptiveLocked(now time.Time) {
 	// a bulk path's RTT and loss under this node's own traffic say little:
 	// a path it carries over is unusable only once it failed (a stall shows
 	// on the carrier)
+	preferredUp := pm.preferredUpLocked(now)
 	healthy := func(p Path) bool {
 		h := pr.HealthFor(p.Name, tn)
-		return ready(p) && !h.Failed && (h.State.Usable() || pr.carrying(p.Name) || pr.recentOK(p.Name, tn))
+		return ready(p) && !h.Failed && (h.State.Usable() || pr.carrying(p.Name) || pr.recentOK(p.Name, tn)) &&
+			(!preferredUp || p.Preferred)
 	}
 	bulkCands := func() bool {
 		for _, p := range pm.paths {

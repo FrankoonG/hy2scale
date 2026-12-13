@@ -106,15 +106,16 @@ func dialMemberExit(ctx context.Context, current *network, device DeviceID, path
 	var plane *relay
 	var live presence
 	var link *memberLink
+	reachable := false
 	if path != "" {
 		plane, live = current.peerLocked(device, path)
-	} else if member := current.linkLocked(); member != nil && member.reachableLocked(device) {
-		link = member
+	} else if member := current.linkLocked(); member != nil && member.peerAllowedLocked(device) {
+		link, reachable = member, member.reachableLocked(device)
 	}
 	allowed := current.cfg.Enabled && (plane != nil || link != nil) && current.records[device].Exit.Value == "true"
 	source := current.id.DeviceIPv6(current.device)
 	current.mu.Unlock()
-	if !allowed || !source.IsValid() {
+	if !allowed || !source.IsValid() || link != nil && !reachable && !link.warm(ctx, device) {
 		return nil, ErrUnreachable
 	}
 	var flow *relayFlow
