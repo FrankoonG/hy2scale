@@ -74,7 +74,9 @@ func ServeSpeed(c net.Conn) {
 // speedSink discards until end, reporting progress; returns the bytes.
 func speedSink(c net.Conn, start, end time.Time) int64 {
 	var got atomic.Int64
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		buf := make([]byte, speedChunk)
 		for {
 			k, err := c.Read(buf)
@@ -104,8 +106,17 @@ func speedSink(c net.Conn, start, end time.Time) int64 {
 				return got.Load()
 			}
 		case <-fin.C:
-			report('F', end)
-			return got.Load()
+			n := got.Load()
+			if report('F', end) == nil {
+				// the client closes once it has the final report; closing
+				// first, while its data still arrives, can tear the relayed
+				// stream down before the report gets there
+				select {
+				case <-closed:
+				case <-time.After(3 * time.Second):
+				}
+			}
+			return n
 		}
 	}
 }
