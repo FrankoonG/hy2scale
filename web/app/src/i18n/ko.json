@@ -789,6 +789,7 @@
   "exit.addPath": "+ 출구 경로 추가",
   "exit.completePaths": "경로 채우기",
   "exit.completePathsHint": "이 노드로 가는 빠진 경로 {{count}}개 추가",
+  "exit.preferred": "우선",
   "exit.expand": "모든 경로",
   "exit.expandHint": "\"/\" 없는 노드 이름은 다른 노드 하나를 거치는 경로도 사용",
   "exit.issue.loop": "{{node}} 경로에서 반복됨",

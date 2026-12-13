@@ -789,6 +789,7 @@
   "exit.addPath": "+ 添加出口路径",
   "exit.completePaths": "补全路径",
   "exit.completePathsHint": "补充到该节点缺少的 {{count}} 条路径",
+  "exit.preferred": "优先",
   "exit.expand": "匹配全部路径",
   "exit.expandHint": "不带“/”的节点名同时使用经一个中间节点的路径",
   "exit.issue.loop": "{{node}} 在路径中重复",

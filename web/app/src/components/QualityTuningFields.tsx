@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Collapsible, FormGrid, FormGroup, Hint, Input } from '@hy2scale/ui';
 import type { QualityTuning } from '@/api/types';
 
-type Key = keyof QualityTuning;
+type Key = Exclude<keyof QualityTuning, 'preferred'>; // the numeric settings
 
 /** The automatic values (placeholders) and accepted ranges (core/policy/quality.go). */
 type Field = { key: Key; label: string; auto: number | string; min: number; max: number; step?: number; prefix?: string; suffix: string };
@@ -81,7 +81,8 @@ export function QualityTuningFields({ value, onChange, mode = 'quality' }: {
   const set = (k: Key, v: string) => {
     const next = { ...draft, [k]: v };
     setDraft(next);
-    const q = fromDraft(next);
+    let q = fromDraft(next);
+    if (value?.preferred) q = { ...(q || {}), preferred: value.preferred }; // kept: set on the path rows
     lastRef.current = JSON.stringify(q ?? null);
     onChange(q);
   };

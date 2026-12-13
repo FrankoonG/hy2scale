@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Autocomplete, FormGroup, Select, SortableList } from '@hy2scale/ui';
+import { Autocomplete, FormGroup, IconButton, IconStar, Select, SortableList } from '@hy2scale/ui';
 import { useExitPaths } from '@/hooks/useExitPaths';
 import { useNodeStore } from '@/store/node';
 import { getPathStatusOf, type PathStatus, type TopologyNode } from '@/api';
@@ -247,6 +247,16 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
     setItems(newItems);
   }, []);
 
+  // the preferred group (exit_quality.preferred): used first in list order,
+  // the others only when none of them is usable
+  const preferred = value.quality?.preferred ?? [];
+  const togglePreferred = (path: string) => {
+    const next = preferred.includes(path) ? preferred.filter((p) => p !== path) : [...preferred, path];
+    const q = { ...(value.quality || {}), preferred: next.length ? next : undefined };
+    if (!next.length) delete q.preferred;
+    onChange({ paths: items.map((it) => it.value), mode, quality: Object.keys(q).length ? q : undefined, iface: value.iface, expand: value.expand });
+  };
+
   const setMode = useCallback((m: '' | 'quality' | 'aggregate') => {
     const paths = items.map((it) => it.value);
     onChange({ paths, mode: m, quality: value.quality, iface: value.iface, expand: value.expand ?? (m && hasBare(paths) ? loneRef.current : undefined) });
@@ -370,6 +380,7 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
           const p = item.value.trim();
           const issue = p ? pathIssue(statuses.get(p), p, topology, selfId, selfName, bareDirect) : null;
           const note = issue ? t(issue.key, { node: issue.node }) : '';
+          const isPreferred = !!p && preferred.includes(p);
           return (
             <div className={issue ? 'exit-path-row warn' : 'exit-path-row'} title={note || undefined} data-testid={issue ? 'exit-path-warn' : undefined}>
               <Autocomplete
@@ -378,6 +389,11 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
                 onChange={(val) => updateItem(item.id, val)}
                 placeholder={placeholder ?? t('users.exitViaHint')}
               />
+              {tuning && !!mode && filledItems.length > 1 && p && (
+                <IconButton icon={IconStar} variant="subtle" label={t('exit.preferred')} active={isPreferred}
+                  className={isPreferred ? 'exit-pref on' : 'exit-pref'} aria-pressed={isPreferred}
+                  data-testid="exit-preferred" onClick={() => togglePreferred(p)} />
+              )}
             </div>
           );
         }}
@@ -401,8 +417,14 @@ export function ExitPathList({ value, onChange, label, placeholder, recent, tuni
 }
 
 /** The settings kept for a mode: quality and aggregate only; interactive_share and far_after_s only for aggregate. */
-function tuningFor(mode: ExitPathValue['mode'], q?: QualityTuning): QualityTuning | undefined {
+function tuningFor(mode: ExitPathValue['mode'], q?: QualityTuning, paths: string[] = []): QualityTuning | undefined {
   if (!q || (mode !== 'quality' && mode !== 'aggregate')) return undefined;
+  if (q.preferred) {
+    const kept = q.preferred.filter((p) => paths.includes(p));
+    q = { ...q, preferred: kept.length ? kept : undefined };
+    if (!kept.length) delete q.preferred;
+    if (!Object.keys(q).length) return undefined;
+  }
   if (mode === 'aggregate' || (q.interactive_share === undefined && q.far_after_s === undefined)) return q;
   const { interactive_share: _drop, far_after_s: _drop2, ...rest } = q;
   return Object.keys(rest).length ? rest : undefined;
@@ -415,7 +437,7 @@ export function exitPathToApi(val: ExitPathValue) {
     exit_via: filtered[0] || '',
     exit_paths: filtered.length > 1 ? filtered : undefined,
     exit_mode: val.mode || undefined,
-    exit_quality: tuningFor(val.mode, val.quality),
+    exit_quality: tuningFor(val.mode, val.quality, filtered),
     exit_iface: commonExit(val.paths) ? val.iface || '' : '',
     exit_expand: val.mode && hasBare(filtered) ? val.expand : undefined,
   };

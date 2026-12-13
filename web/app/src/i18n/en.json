@@ -789,6 +789,7 @@
   "exit.addPath": "+ Add exit path",
   "exit.completePaths": "Complete paths",
   "exit.completePathsHint": "Add {{count}} missing paths to this node",
+  "exit.preferred": "Preferred",
   "exit.expand": "All routes",
   "exit.expandHint": "A bare node name also uses routes through one other node",
   "exit.issue.loop": "{{node}} repeats in the path",

@@ -168,6 +168,8 @@ export interface QualityTuning {
   interactive_share?: number;
   /** aggregate: near paths first, far ones after this many seconds saturated (absent/0 = off) */
   far_after_s?: number;
+  /** the preferred group: these paths first in list order, the others only when none is usable */
+  preferred?: string[];
 }
 
 export interface UserConfig {
