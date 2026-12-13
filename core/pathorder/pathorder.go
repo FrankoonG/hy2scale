@@ -3,7 +3,10 @@
 // first (keeping its order), and quality is an ordered failover — the first
 // usable path; an earlier path is taken back only after it has stayed usable
 // for the up window, doubled (to a ceiling) when it failed soon after the
-// last move up to it. The windows are those of core/msess.
+// last move up to it. A preferred path is taken back as soon as it is usable
+// (base window 0); one that failed soon after a move up to it waits the up
+// window, doubled on each repeat, halved back to 0 once it holds. The
+// windows are those of core/msess.
 package pathorder
 
 import (
@@ -63,6 +66,8 @@ func Tier(order, preferred []string, usable func(string) bool) []string {
 // Failover chooses one path among an ordered list (quality). Not safe for
 // concurrent use.
 type Failover struct {
+	// Preferred: paths taken back without the base up window.
+	Preferred  []string
 	current    string
 	lastSwitch time.Time
 	since      map[string]time.Time // usable continuously since
@@ -87,7 +92,11 @@ func (f *Failover) Pick(now time.Time, order []string, usable func(string) bool)
 	if now.Sub(f.lastDecay) > time.Minute {
 		f.lastDecay = now
 		for path, window := range f.window {
-			if window /= 2; window <= UpWindow {
+			floor := UpWindow
+			if slices.Contains(f.Preferred, path) {
+				floor = UpWindow / 2 // a preferred path's damping halves on to 0
+			}
+			if window /= 2; window <= floor {
 				delete(f.window, path)
 			} else {
 				f.window[path] = window
@@ -104,7 +113,15 @@ func (f *Failover) Pick(now time.Time, order []string, usable func(string) bool)
 			f.since[path] = now
 		}
 	}
-	windowOf := func(path string) time.Duration { return max(UpWindow, f.window[path]) + f.jitter }
+	windowOf := func(path string) time.Duration {
+		if slices.Contains(f.Preferred, path) {
+			if f.window[path] == 0 {
+				return 0 // a preferred path, not flapping: at once
+			}
+			return f.window[path] + f.jitter
+		}
+		return max(UpWindow, f.window[path]) + f.jitter
+	}
 	ci := slices.Index(order, f.current)
 	if ci < 0 || !state[f.current] {
 		// the current path is gone or unusable: the first usable one, now
@@ -119,7 +136,9 @@ func (f *Failover) Pick(now time.Time, order []string, usable func(string) bool)
 		}
 		return f.current
 	}
-	if now.Sub(f.lastSwitch) < MinSwitchGap {
+	if now.Sub(f.lastSwitch) < MinSwitchGap && !slices.ContainsFunc(order[:ci], func(path string) bool {
+		return state[path] && windowOf(path) == 0 // an immediate preferred return is not held back
+	}) {
 		return f.current
 	}
 	// an earlier path usable for its window: move back up to it
@@ -140,7 +159,11 @@ func (f *Failover) move(now time.Time, ci int, order []string, path string) {
 	if f.current != "" && ci >= 0 && ti > ci {
 		// leaving downwards: damp a path that failed soon after moving up to it
 		if at, ok := f.upAt[f.current]; ok && now.Sub(at) < FlapTime {
-			f.window[f.current] = min(2*max(f.window[f.current], UpWindow), MaxUpWindow)
+			if slices.Contains(f.Preferred, f.current) && f.window[f.current] == 0 {
+				f.window[f.current] = UpWindow // a preferred path's damping starts at the up window
+			} else {
+				f.window[f.current] = min(2*max(f.window[f.current], UpWindow), MaxUpWindow)
+			}
 		}
 	}
 	if ci >= 0 && ti < ci { // a move up (the first choice is not one)

@@ -398,7 +398,9 @@ func (link *memberLink) heardRelayed(device DeviceID) bool {
 // warm probes device's routes now and waits (bounded) for one to answer,
 // for a first flow to a member reachable only through member relays.
 func (link *memberLink) warm(ctx context.Context, device DeviceID) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// the steering loop probes a watched member's routes every second: a
+	// first round lost under load is followed by the next
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	link.steer.mu.Lock()
 	link.steer.destLocked(device).watched = time.Now()
@@ -619,6 +621,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 	usable := func(id string) bool { return plan.usable[id] }
 	link.steer.mu.Lock()
 	dest := link.steer.destLocked(device)
+	dest.failover.Preferred = plan.pref
 	dest.chosen = dest.failover.Pick(now, plan.order, usable)
 	dest.tier = pathorder.Tier(plan.order, plan.pref, usable)
 	// probes: direct paths probe themselves; rooms and the chosen, earlier

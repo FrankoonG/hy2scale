@@ -144,7 +144,11 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 	if now.Sub(pm.lastDecay) > 60*time.Second {
 		pm.lastDecay = now
 		for k, w := range pm.win {
-			if w /= 2; w <= tn.upWindow() {
+			floor := tn.upWindow()
+			if pathByName(pm.paths, k).Preferred {
+				floor /= 2 // a preferred path's damping halves on to 0
+			}
+			if w /= 2; w <= floor {
 				delete(pm.win, k)
 			} else {
 				pm.win[k] = w
@@ -153,6 +157,12 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 	}
 	window := func(name string) time.Duration {
 		w := tn.upWindow()
+		if pathByName(pm.paths, name).Preferred && !pm.leftStuck[name] {
+			if pm.win[name] == 0 {
+				return 0 // a preferred path, not flapping: taken back at once
+			}
+			w = 0
+		}
 		if pm.leftStuck[name] {
 			w = tn.stuckWindow()
 		}
@@ -243,7 +253,11 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		if act != nil && target > ci {
 			// leaving: damp a path that failed soon after we moved up to it
 			if t, ok := pm.upAt[cur]; ok && now.Sub(t) < FlapTime {
-				pm.win[cur] = min(2*max(window(cur)-pm.jitter, tn.upWindow()), tn.maxUpWindow())
+				if pathByName(pm.paths, cur).Preferred && pm.win[cur] == 0 {
+					pm.win[cur] = tn.upWindow() // a preferred path's damping starts at the up window
+				} else {
+					pm.win[cur] = min(2*max(window(cur)-pm.jitter, tn.upWindow()), tn.maxUpWindow())
+				}
 			}
 			pm.leftStuck[cur] = why == "stalled"
 			if why == "stalled" {
