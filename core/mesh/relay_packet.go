@@ -48,7 +48,7 @@ func newRelayPacketConn(ctx context.Context, stream MemberStream, key [32]byte) 
 		panic(err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &relayPacketConn{stream: stream, aead: aead, ctx: ctx, cancel: cancel, inbox: make(chan relayDatagram, 128), helpInbox: make(chan Frame, 16), changed: make(chan struct{})}
+	return &relayPacketConn{stream: stream, aead: aead, ctx: ctx, cancel: cancel, inbox: make(chan relayDatagram, 1024), helpInbox: make(chan Frame, 16), changed: make(chan struct{})}
 }
 
 func (conn *relayPacketConn) offerMemberHelp(frame Frame) {
@@ -122,8 +122,11 @@ func (conn *relayPacketConn) WriteTo(buffer []byte, addr net.Addr) (int, error) 
 		plane.current.mu.Lock()
 		link := plane.current.link
 		plane.current.mu.Unlock()
-		if path, remote := link.roomDirect(plane, Tag(recipient)); path != nil && path.writeData(remote, directRoom, buffer, !conn.controlOnly) {
+		if path, remote, healthy := link.roomHealthy(plane, Tag(recipient)); path != nil && (healthy || conn.controlOnly) &&
+			path.writeData(remote, directRoom, buffer, !conn.controlOnly) {
 			return len(buffer), nil
+		} else if path != nil {
+			path.keepChecking()
 		}
 	}
 	if conn.controlOnly {

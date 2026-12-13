@@ -342,7 +342,7 @@ func (manager *Manager) List() []NetworkView {
 			}
 			if record.Device == current.device {
 				member.Online, member.Path = config.Enabled, "local"
-			} else if latency, direct := current.link.outboundDirect(record.Device); plane != nil || direct {
+			} else if latency, direct := current.link.outboundDirect(record.Device); config.Enabled && (plane != nil || direct) {
 				member.Online, member.Path = true, "relayed"
 				view.State, view.Reason = "online", ""
 				if direct {

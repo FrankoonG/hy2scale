@@ -19,6 +19,21 @@ const (
 	directLost = 3 * time.Second
 )
 
+// Probe cadence by role: a path carrying data is probed often so a silent
+// failure moves traffic to the standby within about a second; the chosen but
+// idle path less; a standby path only often enough to keep its NAT mapping.
+const (
+	directProbeData    = 250 * time.Millisecond
+	directProbeIdle    = time.Second
+	directProbeStandby = 15 * time.Second
+	directDataRecent   = 2 * time.Second  // data written within: the data cadence
+	directPickRecent   = 20 * time.Second // chosen within: the idle cadence, else standby
+	directDataSize     = 200              // smaller writes (keepalives, acks) do not count as data
+	directMissed       = 4                // probes unanswered: the path is lost (after directLost at least)
+	directPaths        = 2                // paths kept per member: a primary and a standby
+	directNonces       = 8
+)
+
 // directPath is a punched UDP path to one member. It belongs to the network's
 // member link, not to the room that signalled it, so closing or rotating that
 // room leaves it up. local and tag are the two room tags of the punch and bind
@@ -38,9 +53,19 @@ type directPath struct {
 	remote      net.Addr
 	ack         time.Time
 	latency     time.Duration
-	sent        time.Time
-	nonce       [16]byte
+	probes      [directNonces]directNonce
+	next        int
+	sent        time.Time // last probe
+	ackedSent   time.Time // send time of the latest acknowledged probe
+	picked      time.Time // last chosen for a write
+	data        time.Time // last data-sized write
+	received    time.Time // last data-sized packet from the peer
 	dataFailure time.Time
+}
+
+type directNonce struct {
+	value [16]byte
+	at    time.Time
 }
 
 func (link *memberLink) installDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte) {
@@ -77,6 +102,45 @@ func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Ta
 	return path.done
 }
 
+// intervalLocked is the probe cadence for the path's current role.
+func (path *directPath) intervalLocked(now time.Time) time.Duration {
+	switch {
+	case path.ack.IsZero() || now.Sub(path.data) < directDataRecent || now.Sub(path.received) < directDataRecent:
+		return directProbeData
+	case now.Sub(path.picked) < directPickRecent:
+		return directProbeIdle
+	default:
+		return directProbeStandby
+	}
+}
+
+// missedLocked counts the probes sent since the latest acknowledged one.
+func (path *directPath) missedLocked() int {
+	missed := 0
+	for _, probe := range path.probes {
+		if !probe.at.IsZero() && probe.at.After(path.ackedSent) {
+			missed++
+		}
+	}
+	return missed
+}
+
+// aliveLocked: acknowledged, and not yet given up on.
+func (path *directPath) aliveLocked(now time.Time) bool {
+	return path.remote != nil && !path.ack.IsZero() &&
+		!(path.missedLocked() >= directMissed && now.Sub(path.ack) >= directLost)
+}
+
+// healthyLocked: answering its probes now. A silent primary stops being
+// healthy after about a second of data cadence; RTT is allowed for.
+func (path *directPath) healthyLocked(now time.Time) bool {
+	if !path.aliveLocked(now) {
+		return false
+	}
+	grace := max(400*time.Millisecond, 3*path.latency)
+	return now.Sub(path.ack) < path.intervalLocked(now)+grace
+}
+
 func (path *directPath) run(release func()) {
 	link := path.link
 	defer link.pathWorkers.Done()
@@ -105,27 +169,29 @@ func (path *directPath) run(release func()) {
 		}
 		link.mu.Unlock()
 	}()
-	tick := time.NewTicker(500 * time.Millisecond)
+	tick := time.NewTicker(directProbeData)
 	defer tick.Stop()
 	started := time.Now()
 	for {
 		now := time.Now()
 		path.mu.Lock()
-		ack, remote := path.ack, path.remote
-		if remote != nil {
-			if path.sent.IsZero() || now.Sub(path.sent) > time.Second {
-				rand.Read(path.nonce[:])
-				path.sent = now
-			}
+		ack, remote, public := path.ack, path.remote, path.public
+		lost := !ack.IsZero() && !path.aliveLocked(now)
+		var probe []byte
+		if remote != nil && now.Sub(path.sent) >= path.intervalLocked(now) {
+			slot := &path.probes[path.next]
+			path.next = (path.next + 1) % directNonces
+			rand.Read(slot.value[:])
+			slot.at, path.sent = now, now
+			probe = slot.value[:]
 		}
-		nonce, public := path.nonce, path.public
 		path.mu.Unlock()
-		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || (!ack.IsZero() && now.Sub(ack) >= directLost) || !link.peerAllowed(path.device) ||
+		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || lost || !link.peerAllowed(path.device) ||
 			public && !link.manager.publicActive() {
 			return
 		}
-		if remote != nil {
-			path.write(remote, directProbe, nonce[:])
+		if probe != nil {
+			path.write(remote, directProbe, probe)
 		}
 		select {
 		case <-link.ctx.Done():
@@ -148,8 +214,13 @@ func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
 }
 
 func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRelay bool) bool {
+	now := time.Now()
 	path.mu.Lock()
-	inCooldown := time.Since(path.dataFailure) < directLost
+	inCooldown := now.Sub(path.dataFailure) < directLost
+	path.picked = now
+	if len(data) >= directDataSize {
+		path.data = now
+	}
 	path.mu.Unlock()
 	if canRelay && inCooldown {
 		return false
@@ -178,23 +249,34 @@ func (path *directPath) readLoop() {
 		}
 		kind, body := data[0], data[1:]
 		path.mu.Lock()
-		if path.remote == nil && kind == directProbe && len(body) == len(path.nonce) {
+		if path.remote == nil && kind == directProbe && len(body) == 16 {
 			path.remote = remote
 		}
 		if path.remote == nil || path.remote.String() != remote.String() {
 			path.mu.Unlock()
 			continue
 		}
-		if kind == directAck && !path.sent.IsZero() && bytes.Equal(body, path.nonce[:]) {
-			path.ack = time.Now()
-			path.latency = path.ack.Sub(path.sent)
-			path.sent = time.Time{}
+		if kind == directAck && len(body) == 16 {
+			for index, probe := range path.probes {
+				if !probe.at.IsZero() && bytes.Equal(body, probe.value[:]) {
+					now := time.Now()
+					if probe.at.After(path.ackedSent) {
+						path.ackedSent = probe.at
+					}
+					path.ack, path.latency = now, now.Sub(probe.at)
+					path.probes[index].at = time.Time{}
+					break
+				}
+			}
+		}
+		if (kind == directData || kind == directRoom) && len(body) >= directDataSize {
+			path.received = time.Now()
 		}
 		plane, roomTag := path.plane, path.roomTag
 		path.mu.Unlock()
 		switch kind {
 		case directProbe:
-			if len(body) == len(path.nonce) {
+			if len(body) == 16 {
 				path.write(remote, directAck, body)
 			}
 		case directData:
@@ -212,22 +294,104 @@ func (path *directPath) readLoop() {
 	}
 }
 
-// direct returns a live path to device (acknowledged within directLost).
+// selectDirect picks the path for the next write among candidates: a healthy
+// one, keeping the one last chosen (no flapping), else the lowest latency;
+// with none healthy, the one acknowledged most recently. Both ends must use
+// the same path or both stay busy: the end with the larger device follows,
+// preferring the healthy path its peer last sent data on.
+func selectDirect(paths []*directPath, now time.Time, follow bool, accept func(*directPath) bool) (*directPath, net.Addr, time.Duration) {
+	if follow {
+		var led *directPath
+		var ledAt time.Time
+		var ledRemote net.Addr
+		var ledLatency time.Duration
+		for _, path := range paths {
+			if accept != nil && !accept(path) {
+				continue
+			}
+			path.mu.Lock()
+			healthy, received, remote, latency := path.healthyLocked(now), path.received, path.remote, path.latency
+			path.mu.Unlock()
+			if healthy && now.Sub(received) < directDataRecent && received.After(ledAt) {
+				led, ledAt, ledRemote, ledLatency = path, received, remote, latency
+			}
+		}
+		if led != nil {
+			return led, ledRemote, ledLatency
+		}
+	}
+	var best *directPath
+	var bestHealthy bool
+	var bestPicked, bestAck time.Time
+	var bestLatency time.Duration
+	var bestRemote net.Addr
+	for _, path := range paths {
+		if accept != nil && !accept(path) {
+			continue
+		}
+		path.mu.Lock()
+		alive, healthy := path.aliveLocked(now), path.healthyLocked(now)
+		picked, ack, latency, remote := path.picked, path.ack, path.latency, path.remote
+		path.mu.Unlock()
+		if !alive {
+			continue
+		}
+		better := best == nil
+		if !better && healthy != bestHealthy {
+			better = healthy
+		} else if !better && healthy {
+			switch {
+			case picked.After(bestPicked) && now.Sub(picked) < directPickRecent:
+				better = true
+			case now.Sub(picked) >= directPickRecent && now.Sub(bestPicked) >= directPickRecent:
+				better = latency < bestLatency
+			}
+		} else if !better {
+			better = ack.After(bestAck)
+		}
+		if better {
+			best, bestHealthy, bestPicked, bestAck, bestLatency, bestRemote = path, healthy, picked, ack, latency, remote
+		}
+	}
+	if best == nil {
+		return nil, nil, 0
+	}
+	return best, bestRemote, bestLatency
+}
+
+// direct returns the path to device to write on next, if any is alive.
 func (link *memberLink) direct(device DeviceID) (*directPath, net.Addr, time.Duration) {
 	if link == nil {
 		return nil, nil, 0
 	}
 	link.mu.Lock()
 	defer link.mu.Unlock()
+	return selectDirect(link.paths[device], time.Now(), link.current.device > device, nil)
+}
+
+// aliveDirects counts device's alive paths and returns their remote families.
+func (link *memberLink) aliveDirects(device DeviceID) (count int, ipv4, ipv6 bool) {
+	if link == nil {
+		return 0, false, false
+	}
+	now := time.Now()
+	link.mu.Lock()
+	defer link.mu.Unlock()
 	for _, path := range link.paths[device] {
 		path.mu.Lock()
-		remote, ack, latency := path.remote, path.ack, path.latency
+		alive, remote := path.aliveLocked(now), path.remote
 		path.mu.Unlock()
-		if remote != nil && time.Since(ack) < directLost {
-			return path, remote, latency
+		if !alive {
+			continue
+		}
+		count++
+		if udp, ok := remote.(*net.UDPAddr); ok && udp.IP.To4() != nil {
+			ipv4 = true
+		} else {
+			ipv6 = true
 		}
 	}
-	return nil, nil, 0
+	return count, ipv4, ipv6
 }
 
 // roomDirect is a live path signalled by plane to the member holding tag
@@ -238,17 +402,34 @@ func (link *memberLink) roomDirect(plane *relay, tag Tag) (*directPath, net.Addr
 	}
 	link.mu.Lock()
 	defer link.mu.Unlock()
+	var candidates []*directPath
 	for _, paths := range link.paths {
 		for _, path := range paths {
 			path.mu.Lock()
-			remote, ack, matches := path.remote, path.ack, path.plane == plane && path.roomTag == tag
+			matches := path.plane == plane && path.roomTag == tag
 			path.mu.Unlock()
-			if matches && remote != nil && time.Since(ack) < directLost {
-				return path, remote
+			if matches {
+				candidates = append(candidates, path)
 			}
 		}
 	}
-	return nil, nil
+	var follow bool
+	if len(candidates) != 0 {
+		follow = link.current.device > candidates[0].device
+	}
+	path, remote, _ := selectDirect(candidates, time.Now(), follow, nil)
+	return path, remote
+}
+
+// roomHealthy: roomDirect, and whether that path answers its probes now.
+func (link *memberLink) roomHealthy(plane *relay, tag Tag) (*directPath, net.Addr, bool) {
+	path, remote := link.roomDirect(plane, tag)
+	if path == nil {
+		return nil, nil, false
+	}
+	path.mu.Lock()
+	defer path.mu.Unlock()
+	return path, remote, path.healthyLocked(time.Now())
 }
 
 // rebind attaches device's paths whose room is gone to plane, where device
@@ -276,15 +457,37 @@ func (link *memberLink) planeDirect(plane *relay, device DeviceID) (*directPath,
 	}
 	link.mu.Lock()
 	defer link.mu.Unlock()
-	for _, path := range link.paths[device] {
+	path, remote, _ := selectDirect(link.paths[device], time.Now(), link.current.device > device, func(path *directPath) bool {
 		path.mu.Lock()
-		remote, ack, matches := path.remote, path.ack, path.plane == plane
-		path.mu.Unlock()
-		if matches && remote != nil && time.Since(ack) < directLost {
-			return path, remote
-		}
+		defer path.mu.Unlock()
+		return path.plane == plane
+	})
+	return path, remote
+}
+
+// outboundDirect: the next write to device goes direct, and the path was
+// acknowledged within onlineTTL (a slowly probed standby keeps a path alive
+// longer, but does not by itself show the member online).
+// healthyDirect is a path to device that answers its probes now, or, when
+// there is none, the alive path it would otherwise use (healthy=false): a
+// caller with another line prefers that line over an unhealthy path.
+func (link *memberLink) healthyDirect(device DeviceID) (path *directPath, remote net.Addr, healthy bool) {
+	path, remote, _ = link.direct(device)
+	if path == nil {
+		return nil, nil, false
 	}
-	return nil, nil
+	path.mu.Lock()
+	healthy = path.healthyLocked(time.Now())
+	path.mu.Unlock()
+	return path, remote, healthy
+}
+
+// keepChecking keeps an unhealthy path on the idle probe cadence while
+// traffic goes elsewhere, so it is found again soon after it recovers.
+func (path *directPath) keepChecking() {
+	path.mu.Lock()
+	path.picked = time.Now()
+	path.mu.Unlock()
 }
 
 func (link *memberLink) outboundDirect(device DeviceID) (time.Duration, bool) {
@@ -294,5 +497,23 @@ func (link *memberLink) outboundDirect(device DeviceID) (time.Duration, bool) {
 	}
 	path.mu.Lock()
 	defer path.mu.Unlock()
-	return latency, path.dataFailure.IsZero()
+	return latency, path.dataFailure.IsZero() && time.Since(path.ack) < onlineTTL
+}
+
+// directSeen: some path to device was acknowledged within onlineTTL.
+func (link *memberLink) directSeen(device DeviceID) bool {
+	if link == nil {
+		return false
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	for _, path := range link.paths[device] {
+		path.mu.Lock()
+		seen := path.remote != nil && !path.ack.IsZero() && time.Since(path.ack) < onlineTTL
+		path.mu.Unlock()
+		if seen {
+			return true
+		}
+	}
+	return false
 }

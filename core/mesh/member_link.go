@@ -3,7 +3,10 @@ package mesh
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -91,11 +94,11 @@ func newMemberLink(current *network) (*memberLink, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(current.ctx)
-	link := &memberLink{current: current, manager: current.manager, ctx: ctx, cancel: cancel, inbox: make(chan linkDatagram, 256),
+	link := &memberLink{current: current, manager: current.manager, ctx: ctx, cancel: cancel, inbox: make(chan linkDatagram, 2048),
 		changed: make(chan struct{}), paths: make(map[DeviceID][]*directPath), conns: make(map[DeviceID][]*linkConn),
-		dialing: make(map[DeviceID]chan struct{}), active: make(chan struct{}, 256), waiting: make(chan struct{}, 16),
+		dialing: make(map[DeviceID]chan struct{}), active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16),
 		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}}
-	link.transport = &quic.Transport{Conn: link}
+	link.transport = &quic.Transport{Conn: link, StatelessResetKey: statelessResetKey(current.key, "member-link/"+current.id.RoomID.String())}
 	link.listener, err = link.transport.Listen(&tls.Config{Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, ClientAuth: tls.RequireAnyClientCert}, quicRelayConfig())
 	if err != nil {
 		cancel()
@@ -108,6 +111,21 @@ func newMemberLink(current *network) (*memberLink, error) {
 		link.transport.Close()
 	})
 	return link, nil
+}
+
+// statelessResetKey is stable for this device and scope across restarts: a
+// peer whose connection this end no longer knows (it closed while no line
+// carried the close, or this process restarted) gets a stateless reset on
+// its next packet and redials at once instead of waiting out the idle
+// timeout on a dead connection.
+func statelessResetKey(key ed25519.PrivateKey, scope string) *quic.StatelessResetKey {
+	derived, err := hkdf.Key(sha256.New, key.Seed(), nil, domain+"stateless-reset/"+scope, 32)
+	if err != nil {
+		return nil
+	}
+	var reset quic.StatelessResetKey
+	copy(reset[:], derived)
+	return &reset
 }
 
 // peerAllowedLocked: device is another member of this enabled network.
@@ -132,8 +150,7 @@ func (link *memberLink) peerOnlineLocked(device DeviceID) bool {
 			return true
 		}
 	}
-	path, _, _ := link.direct(device)
-	return path != nil
+	return link.directSeen(device)
 }
 
 func (link *memberLink) peerOnline(device DeviceID) bool {
@@ -243,14 +260,22 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	device := DeviceID(target)
-	if path, remote, _ := link.direct(device); path != nil && path.writeData(remote, directData, buffer, true) {
+	path, remote, healthy := link.healthyDirect(device)
+	if path != nil && healthy && path.writeData(remote, directData, buffer, true) {
 		return len(buffer), nil
 	}
 	link.current.mu.Lock()
 	plane, tag := link.relayLineLocked(device)
 	link.current.mu.Unlock()
 	if plane == nil {
+		// no relay: an unhealthy direct path is still the best chance
+		if path != nil && !healthy {
+			path.writeData(remote, directData, buffer, false)
+		}
 		return len(buffer), nil // no line now: QUIC retransmits once one is back
+	}
+	if path != nil && !healthy {
+		path.keepChecking()
 	}
 	link.mu.Lock()
 	deadline := link.write
@@ -535,16 +560,24 @@ func (link *memberLink) tend() {
 func (link *memberLink) open(ctx context.Context, device DeviceID, kind byte, source, target netip.AddrPort) (*relayFlow, error) {
 	ctx, cancel := context.WithTimeout(ctx, flowSetupTimeout)
 	defer cancel()
-	conn, err := link.connect(ctx, device)
-	if err != nil {
-		return nil, err
+	for attempt := 0; ; attempt++ {
+		conn, err := link.connect(ctx, device)
+		if err != nil {
+			return nil, err
+		}
+		var flow *relayFlow
+		stream, err := conn.conn.OpenStreamSync(ctx)
+		if err == nil {
+			conn.track(stream)
+			flow, err = openFlowStream(ctx, stream, kind, source, target)
+		}
+		// The connection itself died under the request (the peer no longer
+		// knew it and answered with a stateless reset): once more, fresh.
+		if err != nil && attempt == 0 && ctx.Err() == nil && conn.conn.Context().Err() != nil {
+			continue
+		}
+		return flow, err
 	}
-	stream, err := conn.conn.OpenStreamSync(ctx)
-	if err != nil {
-		return nil, err
-	}
-	conn.track(stream)
-	return openFlowStream(ctx, stream, kind, source, target)
 }
 
 // sendDatagram sends one raw IP packet to device over the link.

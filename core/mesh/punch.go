@@ -28,6 +28,7 @@ const (
 	punchMaxActive     = 8
 	punchFreshness     = 2 * onlineTTL
 	punchRetry         = 12 * time.Second
+	punchStandbyRetry  = 30 * time.Second // a member already direct: punch its standby path this often
 	punchAnswerRetry   = 10 * time.Second
 	punchTimeout       = 30 * time.Second
 	punchWindow        = 5 * time.Second
@@ -48,10 +49,11 @@ type punchState struct {
 }
 
 type punchPeer struct {
-	busy        bool
-	next        time.Time
-	lastRequest int64
-	pending     *punchPending
+	standbyTries int
+	busy         bool
+	next         time.Time
+	lastRequest  int64
+	pending      *punchPending
 }
 
 type punchPending struct {
@@ -187,24 +189,41 @@ func (plane *relay) runPunch(tag Tag) {
 	if device == "" {
 		return
 	}
+	// A member keeps two direct paths, a primary and a standby on another
+	// socket, of the other address family when there is one.
+	var count int
+	var ipv4, ipv6 bool
 	if link := plane.memberLink(); link != nil {
-		if path, _, _ := link.direct(device); path != nil {
+		if count, ipv4, ipv6 = link.aliveDirects(device); count > 0 {
 			link.rebind(plane, device, tag) // a path outliving its room serves this one
-			return
 		}
 	}
-	if bytes.Compare(local[:], tag[:]) >= 0 {
+	if count >= directPaths || bytes.Compare(local[:], tag[:]) >= 0 {
 		return
 	}
+	now := time.Now()
 	plane.punch.mu.Lock()
-	peer := plane.punch.beginLocked(device, time.Now(), 0)
+	peer := plane.punch.beginLocked(device, now, 0)
+	family := ""
+	if peer != nil && count > 0 {
+		peer.next = now.Add(punchStandbyRetry)
+		if peer.standbyTries%2 == 0 && ipv4 != ipv6 {
+			family = punch.IPv6
+			if ipv6 {
+				family = punch.IPv4
+			}
+		}
+		peer.standbyTries++
+	} else if peer != nil {
+		peer.standbyTries = 0
+	}
 	plane.punch.mu.Unlock()
 	if peer != nil {
-		go plane.initiatePunch(device, tag, peer)
+		go plane.initiatePunch(device, tag, peer, family)
 	}
 }
 
-func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer) {
+func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, family string) {
 	defer plane.punch.finish(peer)
 	ctx, cancel := context.WithTimeout(plane.packets.ctx, punchTimeout)
 	defer cancel()
@@ -237,8 +256,13 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer) {
 		}
 	}
 	initiator := punch.Initiator{Name: plane.current.device, Gatherer: plane.punchGatherer(call), Birthday: punch.Birthday{Disable: true}}
-	result, err := initiator.Punch(ctx, punch.Request{Target: device, Signal: [][]string{{device}}, Window: punchWindow})
+	result, err := initiator.Punch(ctx, punch.Request{Target: device, Signal: [][]string{{device}}, Family: family, Window: punchWindow})
 	if err != nil {
+		if family != "" { // the other family failed: try any family next, soon
+			plane.punch.mu.Lock()
+			peer.next = time.Now()
+			plane.punch.mu.Unlock()
+		}
 		return
 	}
 	token, ok := punchToken(result.Token)

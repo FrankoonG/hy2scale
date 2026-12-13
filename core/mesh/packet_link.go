@@ -94,7 +94,7 @@ func (manager *Manager) PacketLink(id string) (*PacketLink, error) {
 		if current.packetLink != nil {
 			return current.packetLink, nil
 		}
-		link := &PacketLink{network: current, ctx: current.ctx, output: make(chan []byte, 256), active: make(chan struct{}, 128)}
+		link := &PacketLink{network: current, ctx: current.ctx, output: make(chan []byte, 256), active: make(chan struct{}, memberFlowLimit)}
 		var err error
 		link.stack, err = newPacketStack(link)
 		if err != nil {
@@ -191,7 +191,7 @@ func (current *network) packetMemberLocked(device DeviceID, addresses map[Device
 	}
 	if device == current.device {
 		member.Online, member.Path = current.cfg.Enabled, "local"
-	} else if latency, direct := current.link.outboundDirect(device); direct || current.link != nil && current.link.reachableLocked(device) {
+	} else if latency, direct := current.link.outboundDirect(device); current.cfg.Enabled && (direct || current.link != nil && current.link.reachableLocked(device)) {
 		member.Online, member.Path = true, "relayed"
 		if direct {
 			member.Path, member.Latency = "direct", latency

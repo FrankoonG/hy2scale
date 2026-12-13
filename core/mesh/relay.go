@@ -77,20 +77,28 @@ func newRelay(ctx context.Context, manager *Manager, current *network, wireID Id
 	}
 	packets := newRelayPacketConn(ctx, stream, [32]byte(key))
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}
-	transport := &quic.Transport{Conn: packets}
+	transport := &quic.Transport{Conn: packets, StatelessResetKey: statelessResetKey(current.key, "room/"+wireID.RoomID.String())}
 	listener, err := transport.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{relayALPN}, ClientAuth: tls.RequireAnyClientCert}, quicRelayConfig())
 	if err != nil {
 		packets.Close()
 		transport.Close()
 		return nil, err
 	}
-	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, 128), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn)}
+	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn)}
 	packets.plane = plane
 	return plane, nil
 }
 
+// Members of a network trust each other (one person's devices, a family):
+// limits between them are sized for using a member as an exit, not tight
+// caps. Protection against outsiders sits at admission instead.
+const (
+	memberStreamLimit = 4096 // concurrent QUIC streams per member connection
+	memberFlowLimit   = 4096 // concurrent flows served per carrier
+)
+
 func quicRelayConfig() *quic.Config {
-	return &quic.Config{InitialPacketSize: 1200, DisablePathMTUDiscovery: true, MaxIncomingStreams: 32, MaxIncomingUniStreams: -1, MaxIdleTimeout: 45 * time.Second, KeepAlivePeriod: 15 * time.Second, EnableDatagrams: true}
+	return &quic.Config{InitialPacketSize: 1200, DisablePathMTUDiscovery: true, MaxIncomingStreams: memberStreamLimit, MaxIncomingUniStreams: -1, MaxIdleTimeout: 45 * time.Second, KeepAlivePeriod: 15 * time.Second, EnableDatagrams: true}
 }
 
 func (plane *relay) close() {
