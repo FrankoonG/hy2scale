@@ -65,34 +65,68 @@ func (manager *Manager) resolveMemberPath(path string) (RoomID, []DeviceID, erro
 	if len(hops) == 0 {
 		return RoomID{}, nil, fmt.Errorf("path has no client-network member")
 	}
+	// The path's network is the one holding every hop (a qualified hop
+	// restricts it to its network): exactly one, or the path is ambiguous.
 	var room RoomID
-	var devices []DeviceID
-	for index, hop := range hops {
-		name, network, _ := splitMember(hop)
-		var selected *NetworkView
-		var peer MemberView
-		for networkIndex := range networks {
-			view := &networks[networkIndex]
+	var selected *NetworkView
+	var peers []MemberView
+	found := make([]bool, len(hops))
+	for networkIndex := range networks {
+		view := &networks[networkIndex]
+		var members []MemberView
+		holds, duplicate := true, ""
+		for index, hop := range hops {
+			name, network, _ := splitMember(hop)
 			if network != "" && network != view.Name {
+				holds = false
 				continue
 			}
+			var match []MemberView
 			for _, candidate := range view.Members {
-				if candidate.Name != name {
-					continue
+				if candidate.Name == name {
+					match = append(match, candidate)
 				}
-				if selected != nil {
-					return room, nil, fmt.Errorf("ambiguous member %s; qualify by network or rename duplicates in the same network", hop)
-				}
-				selected, peer = view, candidate
+			}
+			if len(match) == 0 {
+				holds = false
+				continue
+			}
+			found[index] = true
+			if len(match) > 1 && duplicate == "" {
+				duplicate = hop
+			}
+			members = append(members, match[0])
+		}
+		if !holds {
+			continue
+		}
+		if duplicate != "" {
+			return room, nil, fmt.Errorf("ambiguous member %s; rename duplicates in the same network", duplicate)
+		}
+		if selected != nil {
+			return room, nil, fmt.Errorf("ambiguous member path %s: its members share more than one network; qualify a hop by network", path)
+		}
+		selected, peers = view, members
+	}
+	if selected == nil {
+		for index, hop := range hops {
+			if !found[index] {
+				return room, nil, fmt.Errorf("unknown member %s", hop)
 			}
 		}
+		for _, hop := range hops {
+			if _, network, _ := splitMember(hop); network != "" {
+				return room, nil, fmt.Errorf("members of %s are not all in network %s", path, network)
+			}
+		}
+		return room, nil, fmt.Errorf("member relay hops must share a client network")
+	}
+	var devices []DeviceID
+	for index, hop := range hops {
+		peer := peers[index]
 		switch {
-		case selected == nil:
-			return room, nil, fmt.Errorf("unknown member %s", hop)
 		case peer.Device == selected.Device || slices.Contains(devices, peer.Device):
 			return room, nil, fmt.Errorf("repeated or local member hop %s", hop)
-		case index != 0 && selected.ID != room.String():
-			return room, nil, fmt.Errorf("member relay hops must share a client network")
 		case !selected.Enabled:
 			return room, nil, fmt.Errorf("network for %s is disabled", hop)
 		case !peer.Online:
