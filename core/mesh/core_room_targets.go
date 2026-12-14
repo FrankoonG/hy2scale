@@ -25,6 +25,22 @@ type CoreRoom struct {
 	Dial    func(context.Context, string) (net.Conn, error)
 }
 
+// coreRoom returns provider itself. A room type that embeds *CoreRoom (to
+// add PunchRoom, for example) gets it promoted and is run as node rooms too.
+// (Unexported on purpose: an embedded *CoreRoom is a field named CoreRoom,
+// which would hide a promoted method of that name.)
+func (provider *CoreRoom) coreRoom() *CoreRoom { return provider }
+
+// coreRoomOf: the node rooms of room — a *CoreRoom or a type embedding one.
+func coreRoomOf(room Room) (*CoreRoom, bool) {
+	if r, ok := room.(interface{ coreRoom() *CoreRoom }); ok {
+		if provider := r.coreRoom(); provider != nil {
+			return provider, true
+		}
+	}
+	return nil, false
+}
+
 func (provider *CoreRoom) Join(ctx context.Context, id RoomID) (MemberStream, error) {
 	targets := ChooseRoomTargets(id, provider.Targets(), nil, nil)
 	if len(targets) == 0 {

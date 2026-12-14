@@ -148,7 +148,7 @@ func (manager *Manager) parseCustomPathDetail(current *network, device DeviceID,
 	room := ""
 	if first > 0 {
 		nodePath := strings.Join(segments[:first], "/")
-		if provider, ok := manager.room.(*CoreRoom); ok {
+		if provider, ok := coreRoomOf(manager.room); ok {
 			for _, target := range provider.Targets() {
 				if target.Path == nodePath && target.DERP {
 					room = target.NodeID
@@ -274,7 +274,7 @@ func (manager *Manager) MemberPaths(network string, device DeviceID) (MemberPath
 			}
 		case RouteRoom:
 			path.Path = route.room + "/" + target
-			if provider, ok := manager.room.(*CoreRoom); ok {
+			if provider, ok := coreRoomOf(manager.room); ok {
 				for _, candidate := range provider.Targets() {
 					if candidate.NodeID == route.room {
 						path.Path = candidate.Path + "/" + target

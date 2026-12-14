@@ -156,7 +156,7 @@ func (manager *Manager) memberRoute(path string) (*network, *relay, []DeviceID, 
 	if prefix, _, found := strings.Cut(path, "/"+proto.ClientSegmentPrefix); found && !strings.HasPrefix(path, proto.ClientSegmentPrefix) {
 		nodePath = prefix
 		if manager != nil {
-			if provider, ok := manager.room.(*CoreRoom); ok {
+			if provider, ok := coreRoomOf(manager.room); ok {
 				for _, candidate := range provider.Targets() {
 					if candidate.Path == nodePath && candidate.DERP {
 						nodeID = candidate.NodeID

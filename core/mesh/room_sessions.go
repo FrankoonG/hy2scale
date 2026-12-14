@@ -28,7 +28,7 @@ func (manager *Manager) runRooms(current *network) {
 	publicRooms := make(map[publicRoute]publicRoom)
 	var extra string
 	var probe RoomTarget
-	provider, realRooms := manager.room.(*CoreRoom)
+	provider, realRooms := coreRoomOf(manager.room)
 	for current.ctx.Err() == nil {
 		manager.persist(current)
 		manager.retryRangeConflict(current)
