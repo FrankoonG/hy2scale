@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/congestion"
 	quic "github.com/apernet/quic-go"
 )
 
@@ -113,6 +114,7 @@ func (plane *relay) serve() {
 		if err != nil {
 			return
 		}
+		congestion.UseBBR(connection, plane.manager.bbrProfile())
 		remote, ok := connection.RemoteAddr().(relayAddr)
 		public := peerPublic(connection.ConnectionState().TLS)
 		if !ok || len(public) == 0 {
@@ -380,6 +382,7 @@ func (plane *relay) connect(ctx context.Context, device DeviceID, tag Tag) (*qui
 	if err != nil {
 		return nil, err
 	}
+	congestion.UseBBR(connection, plane.manager.bbrProfile())
 	plane.mu.Lock()
 	for previousTag, previous := range plane.clients {
 		if previous.Context().Err() != nil {

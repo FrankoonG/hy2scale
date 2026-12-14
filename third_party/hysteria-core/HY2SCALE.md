@@ -14,3 +14,7 @@ unchanged except for:
 
 Modules using `github.com/FrankoonG/hy2scale/core` get this only with the same
 `replace github.com/apernet/hysteria/core/v2 => …` in their own go.mod.
+
+`core/congestion` holds a second copy of `internal/congestion` (bbr, brutal,
+common) with the same change, for the QUIC connections core opens itself
+(member links). Apply any change to both.

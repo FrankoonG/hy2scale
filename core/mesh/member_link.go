@@ -53,6 +53,7 @@ type linkConn struct {
 	spareAt  atomic.Int64 // when it stopped being the preferred connection (unix ms; 0 = preferred)
 	device   DeviceID
 	accepted bool
+	cc       atomic.Pointer[string] // how this device sends on it (congestion.go)
 }
 
 type memberLink struct {
@@ -372,12 +373,14 @@ func (link *memberLink) preferredLocked(device DeviceID) *linkConn {
 	return best
 }
 
-func (link *memberLink) adopt(device DeviceID, connection *quic.Conn, dialer DeviceID, accepted bool) *linkConn {
-	conn := &linkConn{conn: connection, dialer: dialer, since: time.Now(), device: device, accepted: accepted}
+func (link *memberLink) adopt(device DeviceID, connection *quic.Conn, dialer DeviceID, accepted bool, route string) *linkConn {
+	conn := &linkConn{route: route, conn: connection, dialer: dialer, since: time.Now(), device: device, accepted: accepted}
 	link.mu.Lock()
 	link.conns[device] = append(slices.DeleteFunc(link.conns[device], func(item *linkConn) bool { return item.conn.Context().Err() != nil }), conn)
 	link.mu.Unlock()
 	go link.serveConnection(conn)
+	link.refreshCongestion(device)
+	go link.sendPairOn(link.ctx, connection, device)
 	return conn
 }
 
@@ -456,9 +459,7 @@ func (link *memberLink) dialRoute(ctx context.Context, device DeviceID, route st
 	if err != nil {
 		return nil, err
 	}
-	conn := link.adopt(device, connection, link.current.device, false)
-	conn.route = route
-	return conn, nil
+	return link.adopt(device, connection, link.current.device, false, route), nil
 }
 
 func (link *memberLink) serve() {
@@ -475,7 +476,7 @@ func (link *memberLink) serve() {
 			continue
 		}
 		if link.peerOnline(device) {
-			link.adopt(device, connection, device, true)
+			link.adopt(device, connection, device, true, "")
 			continue
 		}
 		select {
@@ -486,7 +487,7 @@ func (link *memberLink) serve() {
 					connection.CloseWithError(1, "unknown member")
 					return
 				}
-				link.adopt(device, connection, device, true)
+				link.adopt(device, connection, device, true, "")
 			}()
 		default:
 			connection.CloseWithError(1, "unknown member")
@@ -552,6 +553,10 @@ func (link *memberLink) serveFlow(ctx context.Context, stream *quic.Stream, devi
 	}
 	if request[0] == protocolMemberRelay {
 		stream.Write([]byte{0})
+		return
+	}
+	if request[0] == protocolPairCongestion {
+		link.servePair(stream, device)
 		return
 	}
 	link.current.serveFlowRequest(ctx, link.manager, &relayFlow{Stream: stream}, device, func() bool { return link.peerOnlineLocked(device) }, request)

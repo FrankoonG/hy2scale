@@ -74,7 +74,9 @@ func NewController(manager *Manager, store ControllerStore, apply func(Config) e
 	if store.Lock == nil {
 		store.Lock = &sync.Mutex{}
 	}
-	return &Controller{manager: manager, store: store, apply: apply, reconcile: reconcile}
+	controller := &Controller{manager: manager, store: store, apply: apply, reconcile: reconcile}
+	controller.persistPairs()
+	return controller
 }
 
 func (controller *Controller) ready() error {
@@ -372,6 +374,11 @@ func (controller *Controller) pruneMemberPathsLocked(id string) {
 		for device := range network.MemberPaths {
 			if !current.memberLocked(DeviceID(device)) {
 				delete(network.MemberPaths, device)
+			}
+		}
+		for device := range network.MemberCongestion {
+			if !current.memberLocked(DeviceID(device)) {
+				delete(network.MemberCongestion, device)
 			}
 		}
 		current.mu.Unlock()

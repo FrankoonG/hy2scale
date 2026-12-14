@@ -631,7 +631,11 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 	link.steer.mu.Lock()
 	dest := link.steer.destLocked(device)
 	dest.failover.Preferred = plan.pref
+	before := dest.chosen
 	dest.chosen = dest.failover.Pick(now, plan.order, usable)
+	if dest.chosen != before {
+		defer link.refreshCongestion(device) // (after steer.mu is released)
+	}
 	dest.tier = pathorder.Tier(plan.order, plan.pref, usable)
 	// probes: direct paths probe themselves; rooms and the chosen, earlier
 	// and best member relays often, the other member relays seldom

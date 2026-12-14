@@ -66,6 +66,8 @@ type Manager struct {
 	publicLanes       atomic.Pointer[publicTransport]
 	budget            atomic.Pointer[RelayBudget]
 	direct            atomic.Pointer[DirectSettings]
+	profile           atomic.Pointer[string] // this device's outbound BBR profile (Config.BBRProfile)
+	pairPersist       atomic.Pointer[func(string, DeviceID, PairCongestion)]
 	publicSelf        atomic.Pointer[[2]netip.Addr] // this device's public IPv4, IPv6 (SetPublicAddrs)
 	birthday          birthdayGate
 	rangeTxnMu        sync.Mutex
@@ -114,6 +116,7 @@ type network struct {
 	records                             map[DeviceID]Record
 	announced                           map[DeviceID]roomAnnouncement
 	public                              map[DeviceID]publicAddrs // members' announced public addresses
+	pairs                               map[DeviceID]PairCongestion // congestion records with members (congestion.go)
 	revision                            uint64
 	saved                               uint64
 	membership                          *Membership
@@ -181,6 +184,9 @@ func (manager *Manager) Apply(cfg Config) error {
 	manager.budget.Store(&budget)
 	direct := cfg.Direct
 	manager.direct.Store(&direct)
+	profile := cfg.BBRProfile
+	manager.profile.Store(&profile)
+	defer func() { go manager.refreshCongestionAll() }()
 	var key ed25519.PrivateKey
 	var device DeviceID
 	if len(cfg.Networks) != 0 {
@@ -235,6 +241,10 @@ func (manager *Manager) Apply(cfg Config) error {
 			}
 		}
 		current.refreshMembershipSelfLocked()
+		for _, pair := range config.MemberCongestion {
+			current.acceptPairLocked(pair)
+		}
+		current.cfg.MemberCongestion = nil // kept in current.pairs
 		if start && config.Membership.Invite != "" &&
 			(config.Membership.PendingJoin == nil || config.Membership.JoinAdmitter != restored.state.JoinAdmitter) {
 			manager.refreshMembershipLocked(current)

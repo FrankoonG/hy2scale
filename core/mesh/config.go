@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+
+	"github.com/FrankoonG/hy2scale/core/congestion"
 )
 
 type Config struct {
@@ -15,6 +17,9 @@ type Config struct {
 	RelayBudget RelayBudget `yaml:"relay_budget,omitempty" json:"relay_budget"`
 	// Direct: optional ways this device makes direct paths to members.
 	Direct DirectSettings `yaml:"direct,omitempty" json:"direct"`
+	// BBRProfile: this device's outbound BBR profile for member connections
+	// ("" = standard, conservative, aggressive).
+	BBRProfile string `yaml:"bbr_profile,omitempty" json:"bbr_profile"`
 }
 
 type NetworkConfig struct {
@@ -30,6 +35,9 @@ type NetworkConfig struct {
 	Members    []Record         `yaml:"members,omitempty" json:"-"`
 	// MemberPaths: this device's settings for its paths to each member (by device).
 	MemberPaths map[string]MemberPathConfig `yaml:"member_paths,omitempty" json:"-"`
+	// MemberCongestion: the congestion records of this device's pairs with
+	// each member (by device; congestion.go).
+	MemberCongestion map[string]PairCongestion `yaml:"member_congestion,omitempty" json:"-"`
 }
 
 type ExitConfig struct {
@@ -51,6 +59,13 @@ func (cfg Config) Clone() Config {
 				paths[device] = cloneMemberPaths(cfg)
 			}
 			network.MemberPaths = paths
+		}
+		if network.MemberCongestion != nil {
+			pairs := make(map[string]PairCongestion, len(network.MemberCongestion))
+			for device, pair := range network.MemberCongestion {
+				pairs[device] = pair.clone()
+			}
+			network.MemberCongestion = pairs
 		}
 		if network.Exit != nil {
 			exit := *network.Exit
@@ -82,6 +97,9 @@ func validateConfig(cfg Config) (map[string]restoredNetwork, error) {
 		if keyErr != nil {
 			return nil, keyErr
 		}
+	}
+	if !congestion.ValidProfile(cfg.BBRProfile) {
+		return nil, errors.New("unknown BBR profile")
 	}
 	derived := make(map[string]restoredNetwork)
 	rooms := make(map[RoomID]bool)
