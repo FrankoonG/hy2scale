@@ -360,6 +360,11 @@ type MemberSendView struct {
 	Route string `json:"route"`
 	// Mode: "bbr", "bbr (conservative)", "brutal 20 Mbps".
 	Mode string `json:"mode"`
+	// Relay (member and custom routes): how this device sends its first hop
+	// now, "forward" or "terminate"; Hop: how it sends on that hop when
+	// terminated (the hop's own connection).
+	Relay string `json:"relay,omitempty"`
+	Hop   string `json:"hop,omitempty"`
 }
 
 // MemberCongestionView is the congestion setting of this device and a member.
@@ -424,6 +429,9 @@ func (manager *Manager) MemberCongestion(network string, device DeviceID) (Membe
 			view.Active = append(view.Active, MemberSendView{Route: route, Mode: *mode})
 		}
 		link.mu.Unlock()
+		for index := range view.Active {
+			view.Active[index].Relay, view.Active[index].Hop = link.relayInfo(device, view.Active[index].Route)
+		}
 	}
 	return view, nil
 }

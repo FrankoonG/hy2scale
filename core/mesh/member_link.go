@@ -54,6 +54,7 @@ type linkConn struct {
 	device   DeviceID
 	accepted bool
 	cc       atomic.Pointer[string] // how this device sends on it (congestion.go)
+	hopLimit atomic.Int64           // largest hop datagram it takes (0 = not learned)
 }
 
 type memberLink struct {
@@ -75,6 +76,7 @@ type memberLink struct {
 	active      chan struct{}
 	waiting     chan struct{}
 	steer       steering
+	hops        map[DeviceID]*hopSender // terminated hops by next member (member_relay_terminate.go; mu)
 }
 
 // linkLocked returns the network's member link, starting it on first use.
@@ -648,6 +650,22 @@ func (link *memberLink) sendDatagram(ctx context.Context, device DeviceID, packe
 	return conn.conn.SendDatagram(packet)
 }
 
+// receiveDatagrams: raw IP packets for the packet link, and terminated relay
+// hops (member_relay_terminate.go).
 func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID) {
-	link.current.receiveDatagrams(connection, device, func() bool { return link.peerOnlineLocked(device) })
+	valid := func() bool { return link.peerOnlineLocked(device) }
+	var hops hopAssembler
+	for {
+		packet, err := connection.ReceiveDatagram(connection.Context())
+		if err != nil {
+			return
+		}
+		if len(packet) != 0 && packet[0] == hopDatagram {
+			if env := hops.add(packet, time.Now()); len(env) != 0 && (env[0] == envForward || env[0] == envForwarded) {
+				link.receiveEnvelope(linkLine{link: link, hop: device}, device, env)
+			}
+			continue
+		}
+		link.current.receiveDatagram(connection, device, valid, packet)
+	}
 }

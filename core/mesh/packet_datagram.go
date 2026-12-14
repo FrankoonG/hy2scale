@@ -68,22 +68,27 @@ func (current *network) receiveDatagrams(conn *quic.Conn, device DeviceID, valid
 		if err != nil {
 			return
 		}
-		source, target, family, protocol := packetEndpoints(packet)
-		if family == 0 || !rawIPProtocol(protocol) || (family == header.IPv4ProtocolNumber && !header.IPv4(packet).IsChecksumValid()) {
-			continue
-		}
-		current.mu.Lock()
-		link := current.packetLink
-		addresses := current.id.AllocateIPv4(current.snapshotLocked())
-		allowed := link != nil && validLocked() && current.routesLocked(target) &&
-			current.memberLocked(current.device) && current.ownsLocked(device, source, addresses) && current.ownsLocked(current.device, target, addresses)
-		var flow Flow
-		if allowed {
-			flow = Flow{current.id.RoomID, current.packetMemberLocked(device, addresses), source, netip.AddrPortFrom(target, 0), "ip:" + strconv.Itoa(int(protocol))}
-		}
-		current.mu.Unlock()
-		if allowed && link.datagramsEnabled() && link.admit(conn.Context(), flow, false) {
-			link.emit(packet)
-		}
+		current.receiveDatagram(conn, device, validLocked, packet)
+	}
+}
+
+// receiveDatagram handles one raw IP packet from device.
+func (current *network) receiveDatagram(conn *quic.Conn, device DeviceID, validLocked func() bool, packet []byte) {
+	source, target, family, protocol := packetEndpoints(packet)
+	if family == 0 || !rawIPProtocol(protocol) || (family == header.IPv4ProtocolNumber && !header.IPv4(packet).IsChecksumValid()) {
+		return
+	}
+	current.mu.Lock()
+	link := current.packetLink
+	addresses := current.id.AllocateIPv4(current.snapshotLocked())
+	allowed := link != nil && validLocked() && current.routesLocked(target) &&
+		current.memberLocked(current.device) && current.ownsLocked(device, source, addresses) && current.ownsLocked(current.device, target, addresses)
+	var flow Flow
+	if allowed {
+		flow = Flow{current.id.RoomID, current.packetMemberLocked(device, addresses), source, netip.AddrPortFrom(target, 0), "ip:" + strconv.Itoa(int(protocol))}
+	}
+	current.mu.Unlock()
+	if allowed && link.datagramsEnabled() && link.admit(conn.Context(), flow, false) {
+		link.emit(packet)
 	}
 }

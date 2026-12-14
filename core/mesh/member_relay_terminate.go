@@ -1,0 +1,325 @@
+package mesh
+
+import (
+	"encoding/binary"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	quic "github.com/apernet/quic-go"
+)
+
+// Member relays carry the member link's packets in one of two ways
+// (Config.MemberRelay):
+//
+//   - forward (the default): the relay passes each envelope on over a line
+//     (a direct path or a room) as it is; only the two ends' connection
+//     controls congestion.
+//   - terminate: each hop rides the member link connection of that hop's
+//     two members, as QUIC datagrams. Every hop is then paced by its own
+//     connection's controller, so a pair's congestion setting applies to the
+//     hop between them (congestion.go). The two ends' connection still
+//     carries the content end to end; a relay sees envelopes, not content.
+//
+// The sender of each hop decides: it terminates the hop when its own mode is
+// terminate, the next member announced it can receive such hops, and the
+// connection to it runs over a direct path or a room (never over a member
+// relay itself). Otherwise the hop is forwarded. A member therefore relays
+// in its own mode whatever the previous hop used, and members without the
+// capability (older versions) only ever see forwarded hops.
+
+const (
+	MemberRelayForward   = "forward"
+	MemberRelayTerminate = "terminate"
+
+	capRelayTerminate = "relay-terminate" // announced: receives terminated hops
+
+	// A hop datagram: [hopDatagram][id 4][index][count][fragment]. Raw IP
+	// packets on the link start with 0x4_ or 0x6_; older members drop it.
+	hopDatagram   = 0x01
+	hopHeader     = 7
+	hopQueueLen   = 256 // envelopes waiting per next member; more are dropped
+	hopIdle       = 30 * time.Second
+	hopReassembly = 2 * time.Second
+	hopPending    = 64 // envelopes being reassembled per connection
+)
+
+func validMemberRelay(mode string) bool {
+	return mode == "" || mode == MemberRelayForward || mode == MemberRelayTerminate
+}
+
+func (manager *Manager) memberRelayMode() string {
+	if mode := manager.relayMode.Load(); mode != nil && *mode != "" {
+		return *mode
+	}
+	return MemberRelayForward
+}
+
+// noteCapsLocked records the capabilities device announced at millis (a
+// newer announcement only; current.mu held).
+func (current *network) noteCapsLocked(device DeviceID, caps []string, millis int64) {
+	if previous, ok := current.caps[device]; ok && previous.time >= millis {
+		return
+	}
+	if current.caps == nil {
+		current.caps = make(map[DeviceID]memberCaps)
+	}
+	if len(caps) > 16 {
+		caps = caps[:16]
+	}
+	current.caps[device] = memberCaps{list: slices.Clone(caps), time: millis}
+}
+
+type memberCaps struct {
+	list []string
+	time int64
+}
+
+func (current *network) capableLocked(device DeviceID, capability string) bool {
+	return slices.Contains(current.caps[device].list, capability)
+}
+
+// terminateHop: the hop to next is terminated (see above); dial: start a
+// connection to next when there is none (the hop is forwarded meanwhile).
+func (link *memberLink) terminateHop(next DeviceID, room string, dial bool) bool {
+	if room != "" || link.manager.memberRelayMode() != MemberRelayTerminate {
+		return false
+	}
+	link.current.mu.Lock()
+	ok := link.peerAllowedLocked(next) && link.current.capableLocked(next, capRelayTerminate)
+	link.current.mu.Unlock()
+	if !ok {
+		return false
+	}
+	link.steer.mu.Lock()
+	chosen := ""
+	if dest := link.steer.dests[next]; dest != nil {
+		chosen = dest.chosen
+	}
+	link.steer.mu.Unlock()
+	if kind := routeKind(chosen); kind == RouteMember || kind == RouteCustom {
+		return false
+	}
+	link.mu.Lock()
+	conn := link.preferredLocked(next)
+	link.mu.Unlock()
+	if conn == nil {
+		if dial {
+			go link.connect(link.ctx, next)
+		}
+		return false
+	}
+	return conn.conn.ConnectionState().SupportsDatagrams.Remote
+}
+
+// sendHop sends env to the next member of a relayed route: a relay
+// envelope over that hop's connection when terminated, else over a line.
+func (link *memberLink) sendHop(next DeviceID, room string, env []byte) bool {
+	if len(env) != 0 && (env[0] == envForward || env[0] == envForwarded) && link.terminateHop(next, room, true) {
+		link.queueHop(next, env)
+		return true // queued or dropped like a full router queue: no other line
+	}
+	return link.sendLine(next, room, env)
+}
+
+type hopSender struct {
+	queue chan []byte
+	id    atomic.Uint32
+}
+
+func (link *memberLink) queueHop(next DeviceID, env []byte) {
+	link.mu.Lock()
+	sender := link.hops[next]
+	if sender == nil {
+		if link.hops == nil {
+			link.hops = make(map[DeviceID]*hopSender)
+		}
+		sender = &hopSender{queue: make(chan []byte, hopQueueLen)}
+		link.hops[next] = sender
+		go link.runHop(next, sender)
+	}
+	link.mu.Unlock()
+	select {
+	case sender.queue <- slices.Clone(env):
+	default:
+	}
+}
+
+// runHop sends the envelopes queued for next over its connection.
+func (link *memberLink) runHop(next DeviceID, sender *hopSender) {
+	idle := time.NewTimer(hopIdle)
+	defer idle.Stop()
+	for {
+		select {
+		case <-link.ctx.Done():
+			return
+		case <-idle.C:
+			link.mu.Lock()
+			if len(sender.queue) == 0 {
+				delete(link.hops, next)
+				link.mu.Unlock()
+				return
+			}
+			link.mu.Unlock()
+			idle.Reset(hopIdle)
+		case env := <-sender.queue:
+			idle.Reset(hopIdle)
+			link.mu.Lock()
+			conn := link.preferredLocked(next)
+			link.mu.Unlock()
+			if conn != nil {
+				conn.sendHopDatagram(env, sender.id.Add(1))
+			}
+		}
+	}
+}
+
+// sendHopDatagram sends env as one or more hop datagrams (blocking while the
+// connection's datagram queue is full: its controller paces the hop).
+func (conn *linkConn) sendHopDatagram(env []byte, id uint32) {
+	limit := int(conn.hopLimit.Load())
+	if limit == 0 || len(env)+hopHeader <= limit {
+		err := conn.conn.SendDatagram(hopFrame(id, 0, 1, env))
+		var tooLarge *quic.DatagramTooLargeError
+		if !errors.As(err, &tooLarge) {
+			return
+		}
+		limit = int(tooLarge.MaxDatagramPayloadSize)
+		conn.hopLimit.Store(int64(limit))
+	}
+	size := limit - hopHeader
+	if size <= 0 {
+		return
+	}
+	count := (len(env) + size - 1) / size
+	if count > 255 {
+		return
+	}
+	for index := range count {
+		piece := env[index*size : min(len(env), (index+1)*size)]
+		if conn.conn.SendDatagram(hopFrame(id, index, count, piece)) != nil {
+			return
+		}
+	}
+}
+
+func hopFrame(id uint32, index, count int, piece []byte) []byte {
+	frame := make([]byte, hopHeader, hopHeader+len(piece))
+	frame[0] = hopDatagram
+	binary.BigEndian.PutUint32(frame[1:], id)
+	frame[5], frame[6] = byte(index), byte(count)
+	return append(frame, piece...)
+}
+
+// hopAssembler joins the fragments of hop datagrams from one connection.
+type hopAssembler struct {
+	pending map[uint32]*hopParts
+}
+
+type hopParts struct {
+	parts [][]byte
+	got   int
+	at    time.Time
+}
+
+// add takes one hop datagram; returns the envelope once complete.
+func (asm *hopAssembler) add(frame []byte, now time.Time) []byte {
+	if len(frame) <= hopHeader {
+		return nil
+	}
+	id, index, count := binary.BigEndian.Uint32(frame[1:]), int(frame[5]), int(frame[6])
+	piece := frame[hopHeader:]
+	if count == 0 || index >= count {
+		return nil
+	}
+	if count == 1 {
+		return piece
+	}
+	if asm.pending == nil {
+		asm.pending = make(map[uint32]*hopParts)
+	}
+	for key, parts := range asm.pending {
+		if now.Sub(parts.at) > hopReassembly {
+			delete(asm.pending, key)
+		}
+	}
+	parts := asm.pending[id]
+	if parts == nil {
+		if len(asm.pending) >= hopPending {
+			return nil
+		}
+		parts = &hopParts{parts: make([][]byte, count), at: now}
+		asm.pending[id] = parts
+	}
+	if len(parts.parts) != count || parts.parts[index] != nil {
+		return nil
+	}
+	parts.parts[index] = slices.Clone(piece)
+	parts.got++
+	if parts.got < count {
+		return nil
+	}
+	delete(asm.pending, id)
+	var env []byte
+	for _, part := range parts.parts {
+		env = append(env, part...)
+	}
+	return env
+}
+
+// relayInfo: for a relayed route of device, the relay way this device uses
+// for its first hop now and how it sends on that hop ("" when the route is
+// not relayed or the hop is forwarded).
+func (link *memberLink) relayInfo(device DeviceID, route string) (relay, hop string) {
+	kind := routeKind(route)
+	if kind != RouteMember && kind != RouteCustom {
+		return "", ""
+	}
+	var next DeviceID
+	var room string
+	link.current.mu.Lock()
+	for _, candidate := range link.routesLocked(device) {
+		if candidate.id == route && len(candidate.via) != 0 {
+			next, room = candidate.via[0], candidate.room
+		}
+	}
+	link.current.mu.Unlock()
+	if next == "" || !link.terminateHop(next, room, false) {
+		return MemberRelayForward, ""
+	}
+	link.mu.Lock()
+	conn := link.preferredLocked(next)
+	link.mu.Unlock()
+	if conn != nil {
+		if mode := conn.cc.Load(); mode != nil {
+			hop = *mode
+		}
+	}
+	return MemberRelayTerminate, hop
+}
+
+// SetMemberRelay saves and applies the way this device relays and sends
+// over member relays (forward or terminate).
+func (controller *Controller) SetMemberRelay(mode string) error {
+	if err := controller.ready(); err != nil {
+		return err
+	}
+	if !validMemberRelay(mode) {
+		return controlError(ControlBadRequest, "member relay must be forward or terminate")
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	return controller.edit(func(target *Config) error {
+		target.MemberRelay = mode
+		return nil
+	})
+}
+
+// MemberRelay is the way this device relays and sends over member relays.
+func (controller *Controller) MemberRelay() string {
+	if controller == nil || controller.manager == nil {
+		return MemberRelayForward
+	}
+	return controller.manager.memberRelayMode()
+}

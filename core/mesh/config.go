@@ -20,6 +20,9 @@ type Config struct {
 	// BBRProfile: this device's outbound BBR profile for member connections
 	// ("" = standard, conservative, aggressive).
 	BBRProfile string `yaml:"bbr_profile,omitempty" json:"bbr_profile"`
+	// MemberRelay: how this device sends over member relays and relays for
+	// others: ""/forward (the default) or terminate (member_relay_terminate.go).
+	MemberRelay string `yaml:"member_relay,omitempty" json:"member_relay"`
 }
 
 type NetworkConfig struct {
@@ -100,6 +103,9 @@ func validateConfig(cfg Config) (map[string]restoredNetwork, error) {
 	}
 	if !congestion.ValidProfile(cfg.BBRProfile) {
 		return nil, errors.New("unknown BBR profile")
+	}
+	if !validMemberRelay(cfg.MemberRelay) {
+		return nil, errors.New("member relay must be forward or terminate")
 	}
 	derived := make(map[string]restoredNetwork)
 	rooms := make(map[RoomID]bool)

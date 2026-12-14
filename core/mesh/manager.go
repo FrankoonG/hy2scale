@@ -67,6 +67,7 @@ type Manager struct {
 	budget            atomic.Pointer[RelayBudget]
 	direct            atomic.Pointer[DirectSettings]
 	profile           atomic.Pointer[string] // this device's outbound BBR profile (Config.BBRProfile)
+	relayMode         atomic.Pointer[string] // Config.MemberRelay
 	pairPersist       atomic.Pointer[func(string, DeviceID, PairCongestion)]
 	publicSelf        atomic.Pointer[[2]netip.Addr] // this device's public IPv4, IPv6 (SetPublicAddrs)
 	birthday          birthdayGate
@@ -117,6 +118,7 @@ type network struct {
 	announced                           map[DeviceID]roomAnnouncement
 	public                              map[DeviceID]publicAddrs // members' announced public addresses
 	pairs                               map[DeviceID]PairCongestion // congestion records with members (congestion.go)
+	caps                                map[DeviceID]memberCaps     // capabilities members announced
 	revision                            uint64
 	saved                               uint64
 	membership                          *Membership
@@ -186,6 +188,8 @@ func (manager *Manager) Apply(cfg Config) error {
 	manager.direct.Store(&direct)
 	profile := cfg.BBRProfile
 	manager.profile.Store(&profile)
+	relayMode := cfg.MemberRelay
+	manager.relayMode.Store(&relayMode)
 	defer func() { go manager.refreshCongestionAll() }()
 	var key ed25519.PrivateKey
 	var device DeviceID

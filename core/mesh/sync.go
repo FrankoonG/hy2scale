@@ -27,6 +27,9 @@ type memberMessage struct {
 	// PublicProof; with the proof and none, they are unknown.
 	Public      []string `json:"public,omitempty"`
 	PublicProof []byte   `json:"public_proof,omitempty"`
+	// Caps: what the member can do beyond the base protocol (unsigned:
+	// a false claim only fails the claimant's own routes).
+	Caps []string `json:"caps,omitempty"`
 }
 
 type roomAnnouncement struct {
@@ -227,7 +230,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		current.mu.Unlock()
 		addrs := publicList(plane.manager.publicAddrsSelf())
 		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms)),
-			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs))})
+			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: []string{capRelayTerminate}})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {
@@ -296,6 +299,9 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	member := current.records[message.Record.Device]
 	if addrsOK && member.Device != "" {
 		current.notePublicLocked(member.Device, addrs, message.Time)
+	}
+	if message.Time != 0 && member.Device != "" {
+		current.noteCapsLocked(member.Device, message.Caps, message.Time)
 	}
 	if len(message.Lanes) != 0 && message.ProofTag == nil && member.Device != current.device {
 		current.noteLaneHintsLocked(message.Lanes, now)

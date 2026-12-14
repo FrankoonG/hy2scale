@@ -173,9 +173,16 @@ type linkLine struct {
 	path  *directPath
 	plane *relay
 	tag   Tag
+	// a terminated relay hop: the member link connection to hop
+	link *memberLink
+	hop  DeviceID
 }
 
 func (line linkLine) send(env []byte) {
+	if line.hop != "" {
+		line.link.queueHop(line.hop, env)
+		return
+	}
 	if line.path != nil {
 		if remote := line.path.remoteAddr(); remote != nil {
 			line.path.writeData(remote, directData, env, false)
@@ -291,7 +298,7 @@ func (link *memberLink) relayEnvelope(from DeviceID, body []byte) {
 	} else {
 		env = forwardEnvelope(origin, hops[1:], trail, inner)
 	}
-	link.sendLine(next, "", env)
+	link.sendHop(next, "", env)
 }
 
 // sendRelayed sends inner to destination through relays (in order).
@@ -300,7 +307,7 @@ func (link *memberLink) sendRelayed(relays []DeviceID, destination DeviceID, inn
 		return link.sendLine(destination, "", append([]byte{envQUIC}, inner...))
 	}
 	hops := append(slices.Clone(relays[1:]), destination)
-	return link.sendLine(relays[0], "", forwardEnvelope(link.current.device, hops, nil, inner))
+	return link.sendHop(relays[0], "", forwardEnvelope(link.current.device, hops, nil, inner))
 }
 
 // sendLine sends env to the member device over one line: the given room, or
@@ -368,7 +375,7 @@ func (link *memberLink) sendRoute(device DeviceID, route linkRoute, env []byte) 
 			return false
 		}
 		hops := append(slices.Clone(route.via[1:]), device)
-		return link.sendLine(route.via[0], route.room, forwardEnvelope(link.current.device, hops, nil, env))
+		return link.sendHop(route.via[0], route.room, forwardEnvelope(link.current.device, hops, nil, env))
 	}
 }
 
