@@ -353,7 +353,7 @@ func (pm *pathMgr) failoverTargetLocked(now time.Time, live map[string]*subflow,
 				pick = i
 			}
 		}
-		if pick >= 0 && pm.backoff[pm.paths[pick].Name].Sub(now) < 500*time.Millisecond {
+		if pick >= 0 && pm.backoff[pm.paths[pick].Name].Sub(now) < 500*time.Millisecond && (pm.cfg.Prober.joinOpen(pm.paths[pick].Name, now) || pm.lastChanceLocked(now)) {
 			return pick, "no carrier"
 		}
 	}

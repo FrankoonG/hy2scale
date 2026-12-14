@@ -61,6 +61,7 @@ type Prober struct {
 	inter          map[string]string
 	legacyAdaptive map[string]time.Time
 	gates          map[string]*gate
+	joins          map[string]*joinState // join backoff (join_backoff.go)
 	logf           func(string, ...any)
 	closed         bool
 }

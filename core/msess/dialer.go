@@ -349,6 +349,8 @@ type pathMgr struct {
 	ad *adaptState // adaptive aggregate (adaptive.go)
 
 	wantMode Mode // Retarget: the mode to switch to once a carrier exists (0: none)
+
+	lastChanceAt time.Time // the last join past the backoff (join_backoff.go)
 }
 
 // onEvent runs under s.mu: only bookkeeping and goroutine spawns here.
@@ -406,6 +408,9 @@ func (pm *pathMgr) restateRoleLocked(now time.Time) {
 // group rests: a rest is a preference among paths, never the reason a
 // session has none.
 func (pm *pathMgr) readyLocked(name string, now time.Time) bool {
+	if !pm.cfg.Prober.joinOpen(name, now) && !pm.lastChanceLocked(now) {
+		return false // a failed join backs off even as the only path (join_backoff.go)
+	}
 	if !now.Before(pm.backoff[name]) {
 		return true
 	}
@@ -494,6 +499,16 @@ const (
 
 // startJoinLocked dials a join subflow on p in the background.
 func (pm *pathMgr) startJoinLocked(p Path, kind int) {
+	started := time.Now()
+	if !pm.cfg.Prober.joinStart(p.Name, started) {
+		if !pm.lastChanceLocked(started) {
+			if kind == joinStandby {
+				standbyLive.Add(-1)
+			}
+			return // backing off, or another session's trial join holds the path
+		}
+		pm.lastChanceAt = started
+	}
 	pm.dialing[p.Name]++
 	s := pm.s
 	s.nextSub++
@@ -509,6 +524,7 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 		}
 		if errors.Is(err, errModeChanged) {
 			// started before Retarget switched the mode: no fault of the path
+			pm.cfg.Prober.joinRelease(p.Name, started)
 			if kind == joinStandby {
 				standbyLive.Add(-1)
 			}
@@ -522,6 +538,11 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 			}
 			pm.backoff[p.Name] = time.Now().Add(pm.cfg.Prober.PathDown(p.Name, 0))
 			pm.mu.Unlock()
+			if errors.Is(err, errUnknownSession) {
+				pm.cfg.Prober.joinRelease(p.Name, started)
+			} else {
+				pm.cfg.Prober.joinDone(p.Name, started, false)
+			}
 			pm.cfg.Prober.Fail(p.Name)
 			pm.cfg.Logf("[msess] %s: join %s failed: %v", s.sidShort(), p.Name, err)
 			if errors.Is(err, errUnknownSession) {
@@ -530,6 +551,7 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 			return
 		}
 		pm.mu.Unlock()
+		pm.cfg.Prober.joinDone(p.Name, started, true)
 		sf := s.attach(conn, br, id, p.Name)
 		if sf == nil {
 			if kind == joinStandby {
