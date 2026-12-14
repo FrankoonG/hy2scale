@@ -35,7 +35,18 @@ func (n *Node) DialPacket(ctx context.Context, peer, exit string) (net.Conn, err
 	if !slices.ContainsFunc(exits, func(e proto.PacketExit) bool { return e.Name == exit }) {
 		return nil, fmt.Errorf("%w: %s does not offer %s for packet sessions", ErrNoPacketExit, peer, exit)
 	}
-	return n.DialUDP(ctx, peer, proto.WithEgress(proto.WithPacket(proto.PacketTarget, true), exit))
+	c, err := n.DialUDP(ctx, peer, proto.WithEgress(proto.WithPacket(proto.PacketTarget, true), exit))
+	if err != nil {
+		return nil, err
+	}
+	// A one-byte non-packet opens the session at the exit now (hysteria
+	// carries no empty datagram): it takes over the connection entries of
+	// the instance's previous session there. Without it, a device that
+	// reconnects with nothing to send (every segment it got acknowledged)
+	// leaves the exit sending into the session it closed, and neither side
+	// sends again. Exits ignore it (older ones count it as dropped).
+	c.Write([]byte{0})
+	return c, nil
 }
 
 // PacketExits: the interfaces peer offers for packet sessions, with the

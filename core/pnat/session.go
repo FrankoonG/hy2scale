@@ -77,6 +77,11 @@ func (s *Session) Write(b []byte) (int, error) {
 		return 0, errClosedSession
 	default:
 	}
+	if len(b) < 20 {
+		// shorter than any IP header: a client opening its session
+		// (core/node DialPacket), not a packet
+		return len(b), nil
+	}
 	p := make([]byte, len(b))
 	copy(p, b)
 	s.n.outbound(s, p)
