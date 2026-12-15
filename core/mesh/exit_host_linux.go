@@ -10,6 +10,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -17,50 +21,139 @@ const (
 	routeReject  = 0x0200
 )
 
-// readHostRoutes adds the routes of /proc/net/route and /proc/net/ipv6_route:
-// a route without a gateway is a network the host is on (a wider one only on
-// an interface with a hardware address: tun devices carry a proxy's or VPN's
-// split routes), a gateway is a router beside it. A missing file (no IPv6)
-// is no error.
+// readHostRoutes adds every routing table's routes (netlink: main, local and
+// the policy tables a VPN or Tailscale keeps, e.g. table 52), else those of
+// /proc/net/route and /proc/net/ipv6_route (the main table): each route's
+// network, whether reached directly or through a gateway, on any interface
+// (a site-to-site VPN's networks are the host's too), and each gateway.
+// Default routes and the catch-alls a VPN or proxy uses in their place stay
+// out (addPrefix).
 func readHostRoutes(host *ExitHost) error {
-	hardware := map[string]bool{}
-	if interfaces, err := net.Interfaces(); err == nil {
-		for _, iface := range interfaces {
-			hardware[iface.Name] = len(iface.HardwareAddr) != 0
-		}
+	if readNetlinkRoutes(host) {
+		return nil
 	}
 	if data, err := os.ReadFile("/proc/net/route"); err == nil {
-		parseRoutes4(host, data, hardware)
+		parseRoutes4(host, data)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	if data, err := os.ReadFile("/proc/net/ipv6_route"); err == nil {
-		parseRoutes6(host, data, hardware)
+		parseRoutes6(host, data)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	return nil
 }
 
-func addRoute(host *ExitHost, iface string, prefix netip.Prefix, gateway netip.Addr, flags uint64, hardware map[string]bool) {
+// readNetlinkRoutes: false when netlink cannot be read (then /proc).
+func readNetlinkRoutes(host *ExitHost) bool {
+	read := false
+	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
+		data, err := syscall.NetlinkRIB(unix.RTM_GETROUTE, family)
+		if err != nil {
+			continue
+		}
+		messages, err := syscall.ParseNetlinkMessage(data)
+		if err != nil {
+			continue
+		}
+		read = true
+		for index := range messages {
+			message := &messages[index]
+			if message.Header.Type != unix.RTM_NEWROUTE || len(message.Data) < unix.SizeofRtMsg {
+				continue
+			}
+			rt := (*unix.RtMsg)(unsafe.Pointer(&message.Data[0]))
+			attrs, err := syscall.ParseNetlinkRouteAttr(message)
+			if err != nil {
+				continue
+			}
+			var destination netip.Addr
+			var gateways []netip.Addr
+			for _, attr := range attrs {
+				switch attr.Attr.Type {
+				case unix.RTA_DST:
+					destination, _ = netip.AddrFromSlice(attr.Value)
+				case unix.RTA_GATEWAY:
+					if gateway, ok := netip.AddrFromSlice(attr.Value); ok {
+						gateways = append(gateways, gateway)
+					}
+				case unix.RTA_MULTIPATH:
+					gateways = append(gateways, multipathGateways(attr.Value)...)
+				}
+			}
+			if !destination.IsValid() {
+				destination = netip.IPv4Unspecified()
+				if family == unix.AF_INET6 {
+					destination = netip.IPv6Unspecified()
+				}
+			}
+			switch rt.Type {
+			case unix.RTN_UNICAST:
+				for _, gateway := range gateways {
+					host.addGateway(gateway)
+				}
+				if destination.Unmap().IsGlobalUnicast() {
+					host.addPrefix(netip.PrefixFrom(destination, int(rt.Dst_len)))
+				}
+			case unix.RTN_UNREACHABLE, unix.RTN_BLACKHOLE, unix.RTN_PROHIBIT:
+				// a router's delegated prefix: its networks lie inside
+				if destination.Unmap().IsGlobalUnicast() {
+					host.addPrefix(netip.PrefixFrom(destination, int(rt.Dst_len)))
+				}
+			case unix.RTN_LOCAL:
+				if rt.Dst_len == uint8(destination.BitLen()) {
+					host.addAddr(destination)
+				}
+			}
+		}
+	}
+	return read
+}
+
+// multipathGateways: the gateways of an RTA_MULTIPATH attribute (a list of
+// rtnexthop, each followed by its attributes).
+func multipathGateways(value []byte) []netip.Addr {
+	var gateways []netip.Addr
+	for len(value) >= unix.SizeofRtNexthop {
+		length := int(binary.NativeEndian.Uint16(value))
+		if length < unix.SizeofRtNexthop || length > len(value) {
+			break
+		}
+		attrs := value[unix.SizeofRtNexthop:length]
+		for len(attrs) >= 4 {
+			attrLength := int(binary.NativeEndian.Uint16(attrs))
+			attrType := binary.NativeEndian.Uint16(attrs[2:])
+			if attrLength < 4 || attrLength > len(attrs) {
+				break
+			}
+			if attrType == unix.RTA_GATEWAY {
+				if gateway, ok := netip.AddrFromSlice(attrs[4:attrLength]); ok {
+					gateways = append(gateways, gateway)
+				}
+			}
+			attrs = attrs[min(len(attrs), (attrLength+3)&^3):]
+		}
+		value = value[min(len(value), (length+3)&^3):]
+	}
+	return gateways
+}
+
+func addRoute(host *ExitHost, prefix netip.Prefix, gateway netip.Addr, flags uint64) {
 	if flags&routeReject != 0 {
 		return
 	}
 	if flags&routeGateway != 0 {
 		host.addGateway(gateway)
-		return
 	}
-	if !prefix.Addr().IsGlobalUnicast() {
-		return
-	}
-	if prefix.IsSingleIP() || hardware[iface] {
+	if prefix.Addr().IsGlobalUnicast() {
 		host.addPrefix(prefix)
 	}
 }
 
 // /proc/net/route: Iface Destination Gateway Flags RefCnt Use Metric Mask ...,
 // addresses as hex words in host byte order.
-func parseRoutes4(host *ExitHost, data []byte, hardware map[string]bool) {
+func parseRoutes4(host *ExitHost, data []byte) {
 	word := func(text string) (netip.Addr, bool) {
 		value, err := strconv.ParseUint(text, 16, 32)
 		if err != nil {
@@ -86,13 +179,13 @@ func parseRoutes4(host *ExitHost, data []byte, hardware map[string]bool) {
 		}
 		raw := mask.As4()
 		bits, _ := net.IPMask(raw[:]).Size()
-		addRoute(host, fields[0], netip.PrefixFrom(destination, bits), gateway, flags, hardware)
+		addRoute(host, netip.PrefixFrom(destination, bits), gateway, flags)
 	}
 }
 
 // /proc/net/ipv6_route: destination, its length, source, its length, next
 // hop, metric, refcount, use, flags, interface (hex, network order).
-func parseRoutes6(host *ExitHost, data []byte, hardware map[string]bool) {
+func parseRoutes6(host *ExitHost, data []byte) {
 	address := func(text string) (netip.Addr, bool) {
 		raw, err := hex.DecodeString(text)
 		if err != nil || len(raw) != 16 {
@@ -116,6 +209,6 @@ func parseRoutes6(host *ExitHost, data []byte, hardware map[string]bool) {
 		if !next.IsUnspecified() {
 			flags |= routeGateway
 		}
-		addRoute(host, fields[9], netip.PrefixFrom(destination, int(bits)), next, flags, hardware)
+		addRoute(host, netip.PrefixFrom(destination, int(bits)), next, flags)
 	}
 }

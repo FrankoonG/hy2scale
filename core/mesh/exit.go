@@ -80,14 +80,13 @@ var (
 )
 
 // ExitTargetAllowed reports whether an exit reaches address for a member
-// flow (ExitTargetAllowedOn with this host's networks as read from the
-// system; when they cannot be read, only allowLAN admits anything).
+// flow (ExitTargetAllowedOn with this host's networks as far as they can be
+// read from the system).
 func ExitTargetAllowed(address netip.Addr, allowLAN bool) bool {
 	if allowLAN {
 		return ExitTargetAllowedOn(address, true, ExitHost{})
 	}
-	host, ok := currentExitHost()
-	return ok && ExitTargetAllowedOn(address, false, host)
+	return ExitTargetAllowedOn(address, false, currentExitHost())
 }
 
 // ExitTargetAllowedOn reports whether an exit on host reaches address for a

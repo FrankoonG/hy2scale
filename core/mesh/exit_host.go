@@ -69,17 +69,12 @@ func (host *ExitHost) addGateway(address netip.Addr) {
 
 // readExitHost reads this host's interfaces, and where the system offers
 // them its routes (exit_host_linux.go).
-func readExitHost() (ExitHost, error) {
+// What cannot be read is left out, never everything refused: on Android an
+// app may read neither (an embedder there gives them with SetExitHost); the
+// fixed ranges and this device's own public addresses are refused anyway.
+func readExitHost() ExitHost {
 	var host ExitHost
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return host, err
-	}
-	for _, iface := range interfaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			return host, err
-		}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, addr := range addrs {
 			prefix, err := netip.ParsePrefix(addr.String())
 			if err != nil {
@@ -89,10 +84,8 @@ func readExitHost() (ExitHost, error) {
 			host.addPrefix(prefix)
 		}
 	}
-	if err := readHostRoutes(&host); err != nil {
-		return host, err
-	}
-	return host, nil
+	_ = readHostRoutes(&host)
+	return host
 }
 
 // systemExitHost caches readExitHost.
@@ -100,25 +93,24 @@ var systemExitHost struct {
 	sync.Mutex
 	at   time.Time
 	host ExitHost
-	ok   bool
 }
 
 const exitHostTTL = 10 * time.Second
 
-// currentExitHost: this host's networks; ok false when they cannot be read.
-func currentExitHost() (ExitHost, bool) {
+// currentExitHost: this host's networks, as far as they can be read.
+func currentExitHost() ExitHost {
 	systemExitHost.Lock()
 	defer systemExitHost.Unlock()
 	if systemExitHost.at.IsZero() || time.Since(systemExitHost.at) > exitHostTTL {
-		host, err := readExitHost()
-		systemExitHost.host, systemExitHost.ok, systemExitHost.at = host, err == nil, time.Now()
+		systemExitHost.host, systemExitHost.at = readExitHost(), time.Now()
 	}
-	return systemExitHost.host, systemExitHost.ok
+	return systemExitHost.host
 }
 
 // SetExitHost replaces where this device as an exit learns its host's
-// networks (nil: read from the system). The public addresses set with
-// SetPublicAddrs are added to what it returns.
+// networks (nil: read from the system; an error: what it returned still
+// counts). Every public address this device learned it has (SetPublicAddrs,
+// agreed mappings) is added to what it returns.
 func (manager *Manager) SetExitHost(source func() (ExitHost, error)) {
 	if source == nil {
 		manager.exitHost.Store(nil)
@@ -127,21 +119,29 @@ func (manager *Manager) SetExitHost(source func() (ExitHost, error)) {
 	manager.exitHost.Store(&source)
 }
 
-// exitHostNow: this device's host networks (ok false when unknown).
-func (manager *Manager) exitHostNow() (ExitHost, bool) {
+// exitHostNow: this device's host networks.
+func (manager *Manager) exitHostNow() ExitHost {
 	var host ExitHost
-	ok := true
 	if source := manager.exitHost.Load(); source != nil {
-		read, err := (*source)()
-		host, ok = read, err == nil
+		host, _ = (*source)()
 	} else {
-		host, ok = currentExitHost()
+		host = currentExitHost()
 	}
 	host.Addrs = slices.Clone(host.Addrs)
 	for _, addr := range manager.publicAddrsSelf() {
 		host.addAddr(addr)
 	}
-	return host, ok
+	for _, addr := range manager.ownPublicAddrs() {
+		host.addAddr(addr)
+	}
+	return host
+}
+
+// ExitAllows reports whether this device, as an exit, reaches address for a
+// member flow (ExitTargetAllowedOn with its host's networks and every public
+// address it learned it has).
+func (manager *Manager) ExitAllows(address netip.Addr, allowLAN bool) bool {
+	return manager.exitTargetAllowed(address, allowLAN)
 }
 
 // exitTargetAllowed is ExitTargetAllowedOn with this device's host.
@@ -149,6 +149,5 @@ func (manager *Manager) exitTargetAllowed(address netip.Addr, allowLAN bool) boo
 	if allowLAN {
 		return ExitTargetAllowedOn(address, true, ExitHost{})
 	}
-	host, ok := manager.exitHostNow()
-	return ok && ExitTargetAllowedOn(address, false, host)
+	return ExitTargetAllowedOn(address, false, manager.exitHostNow())
 }

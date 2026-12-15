@@ -77,6 +77,7 @@ type Manager struct {
 	pairSaves         pairSaves                                // when members' records were stored (congestion.go)
 	publicSelf        atomic.Pointer[[2]netip.Addr]            // this device's public IPv4, IPv6 (SetPublicAddrs)
 	exitHost          atomic.Pointer[func() (ExitHost, error)] // SetExitHost
+	ownPublic         ownPublic                                // every public address learned (public_addrs.go)
 	birthday          birthdayGate
 	rangeTxnMu        sync.Mutex
 	rangeMu           sync.Mutex
@@ -248,10 +249,10 @@ func (manager *Manager) Apply(cfg Config) error {
 		current.cfg.Code, current.cfg.Members, current.cfg.Membership = "", nil, MembershipConfig{}
 		manager.deriveMembershipLocked(current)
 		for _, record := range config.Members {
-			// this device's own record is kept whatever the clock says
+			// this device's own record is kept up to a day ahead of the clock
 			// (members.go verifyRecord); its stamps then lead the clock
 			if current.memberLocked(record.Device) && !slices.Contains(current.membershipState.Forgotten, record.Device) &&
-				current.id.verifyRecord(record, now, record.Device != device) {
+				current.id.verifyRecord(record, now, recordSkew(record.Device == device)) {
 				current.mergeLocked(record)
 			}
 		}

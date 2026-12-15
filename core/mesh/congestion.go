@@ -44,6 +44,9 @@ const (
 	// congestionSkew: how far ahead of the local clock a received record's
 	// time may be.
 	congestionSkew = 5 * time.Minute
+	// ownRecordSkew: how far ahead of the local clock this device's own
+	// records (congestion, member fields) may be dated
+	ownRecordSkew = 24 * time.Hour
 )
 
 // CongestionSetting is how one direction of a member pair sends on a direct
@@ -158,10 +161,16 @@ func (current *network) acceptRecordLocked(record CongestionRecord, now time.Tim
 	default:
 		return false
 	}
-	// the clock bounds a member's records only: this device's own were
-	// signed here (a router without a clock may boot before the time it
-	// signed them at)
-	if !own && record.Time > now.Add(congestionSkew).UnixMilli() || !record.valid(current.id.RoomID.String()) {
+	// a member's records may be at most congestionSkew ahead of the clock;
+	// this device's own (signed here) a day: a router without a clock may
+	// boot before the time it signed them at, while one dated further ahead
+	// (a clock that jumped once) would date every later edit past what the
+	// members take
+	skew := congestionSkew
+	if own {
+		skew = ownRecordSkew
+	}
+	if record.Time > now.Add(skew).UnixMilli() || !record.valid(current.id.RoomID.String()) {
 		return false
 	}
 	pair := current.pairs[peer]

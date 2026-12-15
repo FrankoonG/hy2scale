@@ -40,16 +40,19 @@ import (
 //
 // A relay must not tell probes from data (it could carry the probes and drop
 // the rest), nor an observer of any line tell this protocol by its sizes:
-// the inner envelope a relay carries is masked under the pair key
-// (maskRelayed), and every probe, answer and refusal is padded to a random
-// size up to a full packet's.
+// the inner envelope a relay carries is masked under the pair key of its two
+// ends (maskRelayed), every envelope on a room or direct line under the pair
+// key of that line's two members (lineMasked), and probes, answers and
+// refusals take sizes drawn like data's (member_shape.go). The data itself
+// is watched end to end too: a route whose QUIC packets go unacknowledged
+// while its probes pass is left (member_stall.go).
 const (
-	envQUIC      = 0 // [QUIC packet]
+	envQUIC      = 0 // [length 2][QUIC packet][padding]
 	envForward   = 1 // [origin 32][n][n×32 hops, the last is the destination][t][t×32 relays so far][masked inner envelope]
 	envForwarded = 2 // [origin 32][t][t×32 relays traversed][masked inner envelope]
 	envProbe     = 3 // [16 nonce][8 time][8 route][padding][16 MAC] (probeTag)
-	envAck       = 4 // the same, nonce, time and route echoed
-	envRefused   = 5 // [32 destination][padding]: the first relay refuses to carry this device's packets to it (relay off, budget)
+	envAck       = 4 // [16 nonce][8 time][8 relays traversed (trailTag)][padding][16 MAC]: nonce and time echoed
+	envRefused   = 5 // [32 destination][padding][16 MAC]: the first relay refuses to carry this device's packets to it (relay off, budget)
 
 	probeNonce = 16
 	probeTime  = 8 // the prober's clock, unix ms
@@ -57,11 +60,10 @@ const (
 	probeMAC   = 16
 	probeHead  = probeNonce + probeTime + probeRoute
 	probeSize  = probeHead + probeMAC // without padding
-	// probes, answers and refusals: random envelope sizes up to a full packet
-	probeMaxSize = 1200
 	// a probe through relays marks its sender heard only within this of the
-	// local clock, its nonce once
-	probeWindow     = 30 * time.Second
+	// local clock, its nonce once; one outside it is answered (its sender's
+	// nonce is its freshness) but changes nothing here
+	probeWindow     = 10 * time.Second
 	probeSeenMax    = 2048 // nonces remembered per member
 	refusalInterval = time.Second
 
@@ -123,6 +125,7 @@ type routeState struct {
 	refused   bool // a relay answered that it refuses (budget, relay off)
 	firstSeen time.Time
 	health    healthTrack
+	stall     stallTrack // end to end (member_stall.go)
 }
 
 type destState struct {
@@ -133,6 +136,10 @@ type destState struct {
 	rr       int
 	written  time.Time
 	watched  time.Time
+	// the connections' QUIC counters at the last sample (member_stall.go)
+	stallSent, stallLost map[*linkConn]uint64
+	stallChosen          string
+	stallSince           time.Time
 }
 
 type pendingProbe struct {
@@ -141,6 +148,7 @@ type pendingProbe struct {
 	first  DeviceID // the first relay of a member or custom route ("" otherwise)
 	sent   time.Time
 	stamp  [probeTime]byte
+	trail  [probeRoute]byte // trailTag of the relays the answer must name
 }
 
 // steering is the member link's per-destination route state.
@@ -332,35 +340,53 @@ func (link *memberLink) probeBody(peer DeviceID, kind byte, head []byte, pad int
 	return append(body, probeTag(key, kind, link.current.device, peer, body)...)
 }
 
-// probePad: padding for a probe or answer, so that its envelope takes a
-// random size up to probeMaxSize (no length marks it out on any line).
-func probePad() int {
-	return randomBelow(probeMaxSize - 1 - probeSize + 1)
-}
-
-func randomBelow(n int) int {
-	var raw [4]byte
-	rand.Read(raw[:])
-	return int(binary.BigEndian.Uint32(raw[:]) % uint32(n))
-}
-
-// probeEnvelope: a probe or answer (kind) for peer with head, padded (nil
-// without a key).
+// probeEnvelope: a probe (sized like a data envelope) or answer (like an
+// acknowledgement) of kind for peer with head (nil without a key).
 func (link *memberLink) probeEnvelope(peer DeviceID, kind byte, head []byte) []byte {
-	body := link.probeBody(peer, kind, head, probePad())
+	size := dataLikeSize(1 + probeSize)
+	if kind == envAck {
+		size = answerSize(1 + probeSize)
+	}
+	body := link.probeBody(peer, kind, head, size-1-probeSize)
 	if body == nil {
 		return nil
 	}
 	return append([]byte{kind}, body...)
 }
 
-// refusalEnvelope: a relay refuses to carry the origin's packets to final:
-// [envRefused][final 32][random padding], up to probeMaxSize.
-func refusalEnvelope(final DeviceID) []byte {
-	env := append([]byte{envRefused}, encodeDevice(final)...)
-	pad := make([]byte, randomBelow(probeMaxSize-len(env)+1))
-	rand.Read(pad)
-	return append(env, pad...)
+// refusalEnvelope: this device as a relay refuses to carry origin's packets
+// to final: [envRefused][final 32][padding][MAC under the pair key with
+// origin], sized like a data envelope (nil without a key).
+func (link *memberLink) refusalEnvelope(origin, final DeviceID) []byte {
+	key, ok := link.pairKey(origin)
+	if !ok {
+		return nil
+	}
+	size := dataLikeSize(1 + 32 + probeMAC)
+	body := make([]byte, size-1-probeMAC, size-1)
+	copy(body, encodeDevice(final))
+	rand.Read(body[32:])
+	return append([]byte{envRefused}, append(body, probeTag(key, envRefused, link.current.device, origin, body)...)...)
+}
+
+// trailTag names the relays a relayed packet traversed, in order (none: a
+// packet over a room or direct line).
+func trailTag(trail []DeviceID) [probeRoute]byte {
+	hash := sha256.New()
+	hash.Write([]byte(domain + "member-trail/"))
+	for _, relay := range trail {
+		hash.Write(encodeDevice(relay))
+	}
+	return [probeRoute]byte(hash.Sum(nil)[:probeRoute])
+}
+
+// answerHead: the head of the answer to a probe with head that traversed
+// trail: its nonce and time, and the trail.
+func answerHead(head []byte, trail []DeviceID) []byte {
+	out := slices.Clone(head[:probeHead])
+	tag := trailTag(trail)
+	copy(out[probeNonce+probeTime:], tag[:])
+	return out
 }
 
 // freshProbe: a relayed probe from device with head counts as hearing it
@@ -495,9 +521,10 @@ type linkLine struct {
 	path  *directPath
 	plane *relay
 	tag   Tag
+	peer  DeviceID    // the member at the other end of the room line
+	link  *memberLink // the member link (a room line, a terminated hop)
 	// a terminated relay hop: the member link connection to hop
-	link *memberLink
-	hop  DeviceID
+	hop DeviceID
 }
 
 func (line linkLine) send(env []byte) {
@@ -507,13 +534,28 @@ func (line linkLine) send(env []byte) {
 	}
 	if line.path != nil {
 		if remote := line.path.remoteAddr(); remote != nil {
-			line.path.writeData(remote, directData, env, false)
+			line.path.link.writeDirect(line.path, remote, line.path.device, env, false)
 		}
 	} else if line.plane != nil {
-		ctx, cancel := context.WithTimeout(line.plane.packets.ctx, 150*time.Millisecond)
-		defer cancel()
-		_ = line.plane.packets.sendLink(ctx, line.tag, env)
+		line.link.writeRoom(line.plane, line.tag, line.peer, env)
 	}
+}
+
+// writeDirect sends env to device over a direct path, masked for the line.
+func (link *memberLink) writeDirect(path *directPath, remote net.Addr, device DeviceID, env []byte, canRelay bool) bool {
+	masked := link.lineMasked(device, env)
+	return masked != nil && path.writeData(remote, directData, masked, canRelay)
+}
+
+// writeRoom sends env to device (tag) through a room, masked for the line.
+func (link *memberLink) writeRoom(plane *relay, tag Tag, device DeviceID, env []byte) bool {
+	masked := link.lineMasked(device, env)
+	if masked == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(plane.packets.ctx, 150*time.Millisecond)
+	defer cancel()
+	return plane.packets.sendLink(ctx, tag, masked) == nil
 }
 
 func (path *directPath) remoteAddr() net.Addr {
@@ -530,17 +572,20 @@ func (link *memberLink) receiveEnvelope(line linkLine, from DeviceID, env []byte
 	body := env[1:]
 	switch env[0] {
 	case envQUIC:
-		link.enqueue(from, body)
+		if packet := quicPacket(body); packet != nil {
+			link.enqueue(from, packet)
+		}
 	case envProbe:
 		if link.probeFrom(from, envProbe, body) {
-			if answer := link.probeEnvelope(from, envAck, body[:probeHead]); answer != nil {
+			if answer := link.probeEnvelope(from, envAck, answerHead(body, nil)); answer != nil {
 				line.send(answer)
 			}
 		}
 	case envAck:
 		link.ackProbe(from, body, false)
 	case envRefused:
-		if len(body) >= 32 {
+		// only the relay itself, holding the pair key with this device, refuses
+		if len(body) >= 32+probeMAC && link.probeFrom(from, envRefused, body) {
 			link.refuseProbes(from, decodeDevice(body[:32]))
 		}
 	case envForward:
@@ -559,22 +604,22 @@ func (link *memberLink) receiveEnvelope(line linkLine, from DeviceID, env []byte
 		}
 		switch inner[0] {
 		case envQUIC:
-			link.enqueue(origin, inner[1:])
+			if packet := quicPacket(inner[1:]); packet != nil {
+				link.enqueue(origin, packet)
+			}
 		case envProbe:
 			probe := inner[1:]
 			if !link.probeFrom(origin, envProbe, probe) {
 				return
 			}
+			// a fresh probe marks origin heard; a replay (a nonce seen) is
+			// dropped; one outside the clock window is answered only: its
+			// sender's nonce tells it whether the answer is fresh
 			fresh, stale := link.freshProbe(origin, probe[:probeHead], time.Now())
 			if !fresh && !stale {
-				return // a replay
+				return
 			}
-			if stale {
-				// the clocks differ: this device's own probes tell whether
-				// origin is there
-				link.watch(origin)
-			}
-			if answer := link.probeEnvelope(origin, envAck, probe[:probeHead]); answer != nil {
+			if answer := link.probeEnvelope(origin, envAck, answerHead(probe, trail)); answer != nil {
 				back := slices.Clone(trail)
 				slices.Reverse(back)
 				link.sendRelayed(back, origin, answer)
@@ -616,7 +661,9 @@ func (link *memberLink) relayEnvelope(from DeviceID, body []byte) {
 		// the origin's probes cannot be told from its data: it hears that
 		// this device refuses its packets to final, once a second at most
 		if len(trail) == 0 && link.peerAllowed(origin) && link.refusalDue(origin, final) {
-			link.sendLine(origin, "", refusalEnvelope(final))
+			if refusal := link.refusalEnvelope(origin, final); refusal != nil {
+				link.sendLine(origin, "", refusal)
+			}
 		}
 		return
 	}
@@ -681,7 +728,7 @@ func (link *memberLink) sendRelayed(relays []DeviceID, destination DeviceID, inn
 // a healthy direct path, or the node room relaying to it.
 func (link *memberLink) sendLine(device DeviceID, room string, env []byte) bool {
 	if room == "" {
-		if path, remote, healthy := link.healthyDirect(device); path != nil && healthy && path.writeData(remote, directData, env, true) {
+		if path, remote, healthy := link.healthyDirect(device); path != nil && healthy && link.writeDirect(path, remote, device, env, true) {
 			return true
 		}
 	}
@@ -701,9 +748,7 @@ func (link *memberLink) sendLine(device DeviceID, room string, env []byte) bool 
 	if plane == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(link.ctx, 150*time.Millisecond)
-	defer cancel()
-	return plane.packets.sendLink(ctx, tag, env) == nil
+	return link.writeRoom(plane, tag, device, env)
 }
 
 // sendDirect sends env over the direct path to device: verified (answering
@@ -717,7 +762,7 @@ func (link *memberLink) sendDirect(device DeviceID, env []byte) bool {
 		return false
 	}
 	if verified {
-		return path.writeData(remote, directData, env, true)
+		return link.writeDirect(path, remote, device, env, true)
 	}
 	path.mu.Lock()
 	healthy := path.healthyLocked(time.Now())
@@ -725,7 +770,7 @@ func (link *memberLink) sendDirect(device DeviceID, env []byte) bool {
 	if !healthy {
 		return false
 	}
-	direct := path.writeData(remote, directData, env, false)
+	direct := link.writeDirect(path, remote, device, env, false)
 	relayed := link.sendLine(device, "", env)
 	return direct || relayed
 }
@@ -759,9 +804,10 @@ func (link *memberLink) ackProbe(device DeviceID, body []byte, relayed bool) {
 	link.steer.mu.Lock()
 	probe, ok := link.steer.pending[nonce]
 	link.steer.mu.Unlock()
-	tag := routeTag(probe.route)
+	// the answer names the relays the probe traversed: a relay skipping a
+	// later one of a custom route makes its answer not count
 	if !ok || probe.device != device || [probeTime]byte(body[probeNonce:probeNonce+probeTime]) != probe.stamp ||
-		[probeRoute]byte(body[probeNonce+probeTime:probeHead]) != tag || !link.probeFrom(device, envAck, body) {
+		[probeRoute]byte(body[probeNonce+probeTime:probeHead]) != probe.trail || !link.probeFrom(device, envAck, body) {
 		return
 	}
 	now := time.Now()
@@ -999,6 +1045,7 @@ func (link *memberLink) steerOnce(now time.Time) {
 	link.steer.forgetLocked(now)
 	link.steer.mu.Unlock()
 	for _, device := range devices {
+		link.sampleStalls(device, now)
 		link.steerDevice(device, now)
 	}
 }
@@ -1058,6 +1105,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 		return int(ra - rb)
 	})
 	var due []linkRoute
+	var first []bool
 	for _, route := range plan.routes {
 		if route.kind == RouteDirect || (route.kind == RouteCustom && len(route.via) == 0) {
 			continue
@@ -1079,31 +1127,52 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 					st.health.lost(now)
 				}
 			}
+			first = append(first, st.sent.IsZero())
 			st.sent = now
 			due = append(due, route)
 		}
 	}
-	var heads [][]byte
-	for _, route := range due {
-		head := make([]byte, probeHead)
-		rand.Read(head[:probeNonce])
-		binary.BigEndian.PutUint64(head[probeNonce:], uint64(now.UnixMilli()))
-		tag := routeTag(route.id)
-		copy(head[probeNonce+probeTime:], tag[:])
-		if len(link.steer.pending) < 4096 {
-			probe := pendingProbe{device: device, route: route.id, sent: now, stamp: [probeTime]byte(head[probeNonce:])}
-			if len(route.via) != 0 {
-				probe.first = route.via[0]
-			}
-			link.steer.pending[[probeNonce]byte(head)] = probe
-		}
-		heads = append(heads, head)
-	}
 	link.steer.mu.Unlock()
 	for index, route := range due {
-		if env := link.probeEnvelope(device, envProbe, heads[index]); env != nil {
-			link.sendRoute(device, route, env)
+		if !first[index] {
+			// a route probed before: at a random moment of the next tick, so
+			// no line shows the steering's beat
+			time.AfterFunc(time.Duration(randomBelow(int(steerEvery))), func() { link.sendProbe(device, route) })
+			continue
 		}
+		link.sendProbe(device, route)
+	}
+}
+
+// sendProbe sends one probe of route to device now.
+func (link *memberLink) sendProbe(device DeviceID, route linkRoute) {
+	if link.ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	head := make([]byte, probeHead)
+	rand.Read(head[:probeNonce])
+	binary.BigEndian.PutUint64(head[probeNonce:], uint64(now.UnixMilli()))
+	tag := routeTag(route.id)
+	copy(head[probeNonce+probeTime:], tag[:])
+	probe := pendingProbe{device: device, route: route.id, sent: now, stamp: [probeTime]byte(head[probeNonce:])}
+	if route.kind == RouteMember || route.kind == RouteCustom {
+		probe.trail = trailTag(route.via)
+		if len(route.via) != 0 {
+			probe.first = route.via[0]
+		}
+	} else {
+		probe.trail = trailTag(nil)
+	}
+	link.steer.mu.Lock()
+	if link.steer.pending == nil || len(link.steer.pending) >= 4096 {
+		link.steer.mu.Unlock()
+		return
+	}
+	link.steer.pending[[probeNonce]byte(head)] = probe
+	link.steer.mu.Unlock()
+	if env := link.probeEnvelope(device, envProbe, head); env != nil {
+		link.sendRoute(device, route, env)
 	}
 }
 

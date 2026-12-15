@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"slices"
@@ -233,7 +234,9 @@ func (path *directPath) run(release func()) {
 		}
 		link.mu.Unlock()
 	}()
-	tick := time.NewTicker(directProbeData)
+	// the loop wakes at random moments around directProbeData: the path's
+	// probes keep no beat an observer could pick out
+	tick := time.NewTimer(directProbeData)
 	defer tick.Stop()
 	started := time.Now()
 	for {
@@ -266,6 +269,7 @@ func (path *directPath) run(release func()) {
 		case <-readDone:
 			return
 		case <-tick.C:
+			tick.Reset(time.Duration(randomBetween(int(directProbeData)*3/5, int(directProbeData)*7/5)))
 		}
 	}
 }
@@ -274,10 +278,42 @@ func directAAD(sender, recipient Tag) []byte {
 	return append(append([]byte(domain+"direct/"), sender[:]...), recipient[:]...)
 }
 
+// write sends one packet of kind: [kind][data][padding][padding length 2],
+// sealed. Its size tells nothing: a member-link envelope comes padded
+// already, a room QUIC packet or control frame takes a few random bytes,
+// and the path's own probes, answers, challenges, proofs and retirements a
+// size drawn like a data packet's (member_shape.go).
 func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
-	body := path.aead.Seal(nil, nil, append([]byte{kind}, data...), directAAD(path.local, path.tag))
+	pad := 0
+	switch kind {
+	case directData:
+	case directRoom, directControl:
+		pad = randomBetween(0, dataPadMax)
+	case directAck, directRetireAck:
+		pad = answerSize(max(len(data), 1)) - len(data)
+	default:
+		pad = dataLikeSize(max(len(data), 1)) - len(data)
+	}
+	plain := make([]byte, 1+len(data)+pad+2)
+	plain[0] = kind
+	copy(plain[1:], data)
+	rand.Read(plain[1+len(data) : 1+len(data)+pad])
+	binary.BigEndian.PutUint16(plain[len(plain)-2:], uint16(pad))
+	body := path.aead.Seal(nil, nil, plain, directAAD(path.local, path.tag))
 	_, err := path.socket.WriteTo(body, remote)
 	return err
+}
+
+// directUnpad: kind and data of an opened packet (ok false when malformed).
+func directUnpad(plain []byte) (byte, []byte, bool) {
+	if len(plain) < 3 {
+		return 0, nil, false
+	}
+	pad := int(binary.BigEndian.Uint16(plain[len(plain)-2:]))
+	if 1+pad+2 > len(plain) {
+		return 0, nil, false
+	}
+	return plain[0], plain[1 : len(plain)-2-pad], true
 }
 
 func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRelay bool) bool {
@@ -305,17 +341,20 @@ func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRe
 }
 
 func (path *directPath) readLoop() {
-	buffer := make([]byte, 1500)
+	buffer := make([]byte, linkFrameMax+64)
 	for {
 		n, remote, err := path.socket.ReadFrom(buffer)
 		if err != nil {
 			return
 		}
 		data, err := path.aead.Open(nil, nil, buffer[:n], directAAD(path.tag, path.local))
-		if err != nil || len(data) == 0 {
+		if err != nil {
 			continue
 		}
-		kind, body := data[0], data[1:]
+		kind, body, ok := directUnpad(data)
+		if !ok {
+			continue
+		}
 		path.mu.Lock()
 		if path.remote == nil {
 			reply := path.adoptLocked(remote, kind, body, time.Now())
@@ -366,7 +405,9 @@ func (path *directPath) readLoop() {
 				path.write(remote, directAck, body)
 			}
 		case directData:
-			path.link.receiveEnvelope(linkLine{path: path}, path.device, body)
+			if path.link.maskRelayed(path.device, body) {
+				path.link.receiveEnvelope(linkLine{path: path}, path.device, body)
+			}
 		case directRoom:
 			if plane != nil && plane.packets.ctx.Err() == nil {
 				plane.packets.enqueue(roomTag, body)

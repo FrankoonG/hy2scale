@@ -211,7 +211,7 @@ func (link *memberLink) relayLineLocked(device DeviceID) (*relay, Tag) {
 
 // deliver hands a link packet received in plane from sender to the link.
 func (plane *relay) receiveLink(frame Frame) {
-	if frame.Sender == (Tag{}) || len(frame.Body) < 2 || len(frame.Body) > 1500 {
+	if frame.Sender == (Tag{}) || len(frame.Body) < 2 || len(frame.Body) > linkFrameMax {
 		return
 	}
 	body, err := plane.packets.aead.Open(nil, nil, frame.Body[1:], linkAAD(frame.Sender, plane.packets.stream.Tag()))
@@ -232,8 +232,8 @@ func (plane *relay) receiveLink(frame Frame) {
 		link = current.linkLocked()
 	}
 	current.mu.Unlock()
-	if link != nil {
-		link.receiveEnvelope(linkLine{plane: plane, tag: frame.Sender}, device, body)
+	if link != nil && link.maskRelayed(device, body) {
+		link.receiveEnvelope(linkLine{plane: plane, tag: frame.Sender, peer: device, link: link}, device, body)
 	}
 }
 
@@ -281,7 +281,7 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	device, want := splitMemberAddr(target)
-	env := append([]byte{envQUIC}, buffer...)
+	env := quicEnvelope(buffer)
 	if route, ok := link.pickRoute(device, want); ok && link.sendRoute(device, route, env) {
 		if route.kind != RouteDirect {
 			link.steer.mu.Lock()
@@ -301,7 +301,7 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	if plane == nil {
 		// no relay: an unhealthy direct path is still the best chance
 		if path != nil && !healthy {
-			path.writeData(remote, directData, env, false)
+			link.writeDirect(path, remote, device, env, false)
 		}
 		return len(buffer), nil // no line now: QUIC retransmits once one is back
 	}
@@ -316,7 +316,9 @@ func (link *memberLink) WriteTo(buffer []byte, addr net.Addr) (int, error) {
 	if ctx.Err() != nil {
 		return 0, os.ErrDeadlineExceeded
 	}
-	_ = plane.packets.sendLink(ctx, tag, env)
+	if masked := link.lineMasked(device, env); masked != nil {
+		_ = plane.packets.sendLink(ctx, tag, masked)
+	}
 	return len(buffer), nil
 }
 

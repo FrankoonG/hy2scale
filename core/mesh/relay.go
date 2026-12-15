@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/congestion"
@@ -64,7 +65,13 @@ type relay struct {
 	punch    punchState
 
 	reflection memberReflectState
+	// flows: flows this device opened over the plane and still open (with
+	// active, the ones it serves: idle)
+	flows atomic.Int32
 }
+
+// idle: no flow rides the plane.
+func (plane *relay) idle() bool { return plane.flows.Load() == 0 && len(plane.active) == 0 }
 
 func newRelay(ctx context.Context, manager *Manager, current *network, wireID Identity, stream MemberStream) (*relay, error) {
 	now := time.Now()
@@ -500,6 +507,8 @@ func (plane *relay) open(ctx context.Context, device DeviceID, tag Tag, kind byt
 	if err != nil {
 		return nil, err
 	}
+	plane.flows.Add(1)
+	context.AfterFunc(stream.Context(), func() { plane.flows.Add(-1) })
 	return openFlowStream(ctx, stream, kind, source, target)
 }
 
