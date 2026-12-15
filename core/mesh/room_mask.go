@@ -28,10 +28,21 @@ const (
 
 var roomBuckets = []int{384, 768, 1280}
 
-// roomPadded: the padding for a frame of n bytes (with its 2-byte trailer).
-func roomPadded(n int) int {
+// memberBuckets: presences, gossiped records and announcements: one small
+// length (a presence naming its device only), one for everything larger (a
+// full record, whatever its name and addresses: no class of devices with
+// large records)
+var memberBuckets = []int{384, 1536}
+
+// roomPadded: the padding for a frame of n bytes of kind (with its 2-byte
+// trailer).
+func roomPadded(kind byte, n int) int {
 	total := n + 2
-	for _, bucket := range roomBuckets {
+	buckets := roomBuckets
+	if kind == 0 {
+		buckets = memberBuckets
+	}
+	for _, bucket := range buckets {
 		if total <= bucket {
 			return bucket - total
 		}
@@ -70,7 +81,7 @@ func (stream *maskedRoomStream) Send(ctx context.Context, to Tag, body []byte) e
 	if body[0] != linkFrame && !(body[0] == relayPacket && len(body) >= roomPadBelow) {
 		// a room QUIC packet at full size keeps its one length; presences
 		// and the other control frames take a bucket's length
-		pad = roomPadded(len(body))
+		pad = roomPadded(body[0], len(body))
 	}
 	out := make([]byte, len(body), len(body)+pad+2)
 	copy(out, body)

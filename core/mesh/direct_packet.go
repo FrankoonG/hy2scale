@@ -45,18 +45,20 @@ const (
 	directProbeData = 250 * time.Millisecond
 	// idle (chosen, no data): every directProbeIdle to directProbeIdleMax,
 	// sparse like a QUIC connection's keepalives
-	directProbeIdle    = 14500 * time.Millisecond
-	directProbeIdleMax = 15500 * time.Millisecond
-	directProbeRecover = time.Second                        // a degraded path the steering wants back
-	directControlSize  = 63                                 // the path's own control datagrams: 63 or 64 bytes
-	directSeenTTL      = 2*directProbeIdleMax + time.Second // an idle path counts as seen this long after an answer
-	directProbeStandby = 15 * time.Second
-	directDataRecent   = 2 * time.Second  // data written within: the data cadence
-	directPickRecent   = 20 * time.Second // chosen within: the idle cadence, else standby
-	directDataSize     = 200              // smaller writes (keepalives, acks) do not count as data
-	directMissed       = 4                // probes unanswered: the path is lost (after directLost at least)
-	directPaths        = 2                // paths kept per member: a primary and a standby
-	directNonces       = 8
+	directProbeIdle     = 14500 * time.Millisecond
+	directProbeIdleMax  = 15500 * time.Millisecond
+	directProbeRecover  = time.Second                        // a degraded path the steering wants back
+	directRecoverStep   = 10 * time.Second                   // its pace doubles every step
+	directRecoverForget = 30 * time.Second                   // sound this long: the next episode starts fast again
+	directControlSize   = 63                                 // the path's own control datagrams: 63 or 64 bytes
+	directSeenTTL       = 2*directProbeIdleMax + time.Second // an idle path counts as seen this long after an answer
+	directProbeStandby  = 15 * time.Second
+	directDataRecent    = 2 * time.Second  // data written within: the data cadence
+	directPickRecent    = 20 * time.Second // chosen within: the idle cadence, else standby
+	directDataSize      = 200              // smaller writes (keepalives, acks) do not count as data
+	directMissed        = 4                // probes unanswered: the path is lost (after directLost at least)
+	directPaths         = 2                // paths kept per member: a primary and a standby
+	directNonces        = 8
 )
 
 // directPath is a punched UDP path to one member. It belongs to the network's
@@ -66,6 +68,8 @@ const (
 // frames may also use it, rebound to a newer room when that one is gone.
 type directPath struct {
 	idleGap     time.Duration // the next idle probe's gap (mu)
+	recoverFrom time.Time     // degraded and wanted back since (recoveryLocked; mu)
+	healthyFrom time.Time     // not degraded since (mu)
 	link        *memberLink
 	device      DeviceID
 	local, tag  Tag
@@ -149,13 +153,24 @@ func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Ta
 
 // intervalLocked is the probe cadence for the path's current role.
 func (path *directPath) intervalLocked(now time.Time) time.Duration {
+	if !path.health.degraded {
+		if path.healthyFrom.IsZero() {
+			path.healthyFrom = now
+		}
+		if now.Sub(path.healthyFrom) >= directRecoverForget {
+			path.recoverFrom = time.Time{} // a later episode is probed fast again
+		}
+	} else {
+		path.healthyFrom = time.Time{}
+	}
 	switch {
 	case path.ack.IsZero() || now.Sub(path.data) < directDataRecent || now.Sub(path.received) < directDataRecent ||
 		now.Sub(path.wanted) < directDataRecent:
 		return directProbeData
-	case path.health.degraded && now.Sub(path.picked) < directPickRecent:
-		// degraded and wanted back: probed often enough to judge its recovery
-		return directProbeRecover
+	case path.health.degraded && now.Sub(path.picked) < directPickRecent && path.recoveryLocked(now) < directProbeIdle:
+		// degraded and wanted back: probed often enough to judge its
+		// recovery at first, less and less often after (recoveryLocked)
+		return path.recoveryLocked(now)
 	case now.Sub(path.picked) < directPickRecent:
 		return directProbeIdle
 	default:
@@ -725,4 +740,16 @@ func (link *memberLink) directSeen(device DeviceID) bool {
 		}
 	}
 	return false
+}
+
+// recoveryLocked: the probe interval of a degraded path the steering wants
+// back (path.mu held): directProbeRecover for its first directRecoverStep,
+// doubling every step after (at the idle pace from about 40 s on) until it
+// has been sound for directRecoverForget.
+func (path *directPath) recoveryLocked(now time.Time) time.Duration {
+	if path.recoverFrom.IsZero() {
+		path.recoverFrom = now
+	}
+	steps := min(now.Sub(path.recoverFrom)/directRecoverStep, 8)
+	return min(directProbeIdle, directProbeRecover<<steps)
 }

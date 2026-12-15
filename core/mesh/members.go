@@ -47,9 +47,9 @@ type Field struct {
 
 type Record struct {
 	Device   DeviceID `json:"device" yaml:"device"`
-	Name     Field    `json:"name" yaml:"name"`
-	IPv4     Field    `json:"ipv4" yaml:"ipv4"`
-	Exit     Field    `json:"exit" yaml:"exit"`
+	Name     Field    `json:"name,omitzero" yaml:"name"`
+	IPv4     Field    `json:"ipv4,omitzero" yaml:"ipv4"`
+	Exit     Field    `json:"exit,omitzero" yaml:"exit"`
 	Relay    Field    `json:"relay,omitzero" yaml:"relay,omitempty"`
 	LastSeen int64    `json:"-" yaml:"last_seen_ms,omitempty"`
 }
