@@ -1,12 +1,25 @@
 package mesh
 
-import "context"
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+)
 
-// Lane carries only small rendezvous control frames on a rotating topic.
+// Lane carries only small rendezvous control frames on rotating topics.
+//
+// A device keeps one connection per relay (LaneConn) and carries every topic
+// of every network on it. Lanes that implement LaneConnector (NostrLane: one
+// WebSocket with one subscription for all topics) connect natively; a lane
+// that only implements Open is adapted, one session per topic (MQTTLane shares
+// its single broker connection across those sessions).
 type Lane interface {
 	Open(context.Context, LaneTopic) (LaneSession, error)
 }
 
+// LaneTopic names one topic. Kind is no longer used on the wire (every
+// Nostr event has the same kind); it is kept for source compatibility.
 type LaneTopic struct {
 	Name string
 	Kind int
@@ -16,4 +29,153 @@ type LaneSession interface {
 	Send(context.Context, []byte) error
 	Recv(context.Context) ([]byte, error)
 	Close() error
+}
+
+// LaneConnector is a lane that carries many topics on one connection.
+type LaneConnector interface {
+	Connect(context.Context) (LaneConn, error)
+}
+
+// LaneConn is one live relay connection carrying many topics.
+type LaneConn interface {
+	// Watch replaces the set of topics received on this connection.
+	Watch(ctx context.Context, topics []string) error
+	Publish(ctx context.Context, topic string, data []byte) error
+	// Recv returns the next message of a watched topic.
+	Recv(ctx context.Context) (LaneMessage, error)
+	Close() error
+}
+
+type LaneMessage struct {
+	Topic string
+	Data  []byte
+}
+
+// ConnectLane opens one connection on lane, natively when it can.
+func ConnectLane(ctx context.Context, lane Lane) (LaneConn, error) {
+	if connector, ok := lane.(LaneConnector); ok {
+		return connector.Connect(ctx)
+	}
+	if lane == nil {
+		return nil, errors.New("no lane")
+	}
+	conn := &topicConn{lane: lane, sessions: make(map[string]*topicConnSession), inbox: make(chan LaneMessage, 256), done: make(chan struct{})}
+	return conn, nil
+}
+
+// topicConn adapts a per-topic lane: one session per watched topic.
+type topicConn struct {
+	lane     Lane
+	mu       sync.Mutex
+	sessions map[string]*topicConnSession
+	inbox    chan LaneMessage
+	done     chan struct{}
+	once     sync.Once
+	err      error
+}
+
+type topicConnSession struct {
+	session LaneSession
+	stop    context.CancelFunc
+}
+
+func (conn *topicConn) fail(err error) {
+	conn.once.Do(func() {
+		conn.err = err
+		close(conn.done)
+	})
+}
+
+func (conn *topicConn) failure() error {
+	select {
+	case <-conn.done:
+		return conn.err
+	default:
+		return nil
+	}
+}
+
+func (conn *topicConn) Watch(ctx context.Context, topics []string) error {
+	if err := conn.failure(); err != nil {
+		return err
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	for name, item := range conn.sessions {
+		if !slices.Contains(topics, name) {
+			item.stop()
+			_ = item.session.Close()
+			delete(conn.sessions, name)
+		}
+	}
+	for _, name := range topics {
+		if conn.sessions[name] != nil {
+			continue
+		}
+		session, err := conn.lane.Open(ctx, LaneTopic{Name: name})
+		if err != nil {
+			return err
+		}
+		readCtx, stop := context.WithCancel(context.Background())
+		conn.sessions[name] = &topicConnSession{session: session, stop: stop}
+		go conn.read(readCtx, name, session)
+	}
+	return nil
+}
+
+func (conn *topicConn) read(ctx context.Context, name string, session LaneSession) {
+	for {
+		data, err := session.Recv(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				conn.fail(err)
+			}
+			return
+		}
+		select {
+		case conn.inbox <- LaneMessage{Topic: name, Data: data}:
+		case <-ctx.Done():
+			return
+		case <-conn.done:
+			return
+		default: // a full queue drops, as a relay would
+		}
+	}
+}
+
+func (conn *topicConn) Publish(ctx context.Context, topic string, data []byte) error {
+	if err := conn.failure(); err != nil {
+		return err
+	}
+	conn.mu.Lock()
+	item := conn.sessions[topic]
+	conn.mu.Unlock()
+	if item == nil {
+		return ErrRoomClosed
+	}
+	return item.session.Send(ctx, data)
+}
+
+func (conn *topicConn) Recv(ctx context.Context) (LaneMessage, error) {
+	select {
+	case message := <-conn.inbox:
+		return message, nil
+	case <-conn.done:
+		return LaneMessage{}, conn.err
+	case <-ctx.Done():
+		return LaneMessage{}, ctx.Err()
+	}
+}
+
+func (conn *topicConn) Close() error {
+	conn.fail(ErrRoomClosed)
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	var err error
+	for name, item := range conn.sessions {
+		item.stop()
+		err = errors.Join(err, item.session.Close())
+		delete(conn.sessions, name)
+	}
+	return err
 }

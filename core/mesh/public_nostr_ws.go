@@ -33,8 +33,7 @@ func dialNostrWebSocket(ctx context.Context, endpoint string) (NostrWire, error)
 	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 || strings.HasSuffix(parsed.Host, ":") {
 		return nil, errors.New("invalid nostr relay port")
 	}
-	dialer := net.Dialer{}
-	raw, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(parsed.Hostname(), port))
+	raw, err := dialPublicTCP(ctx, parsed.Hostname(), port)
 	if err != nil {
 		return nil, err
 	}

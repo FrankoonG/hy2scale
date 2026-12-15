@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -51,7 +52,7 @@ func (limits nostrLimits) subscribe() (string, error) {
 	case nostrExceeds(1, limits.SubID):
 		return "", nostrLimitError("max_subid_length")
 	}
-	id := nostrNonce()
+	id := nostrSubID()
 	if nostrExceeds(len(id), limits.SubID) {
 		id = id[:*limits.SubID]
 	}
@@ -122,7 +123,14 @@ func (lane *NostrLane) relayLimits(ctx context.Context) (nostrLimits, error) {
 
 var nostrInfoClient = &http.Client{
 	Transport: &http.Transport{
-		DisableKeepAlives:      true,
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			return dialPublicTCP(ctx, host, port)
+		},
 		MaxResponseHeaderBytes: nostrInfoLimit,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 	},
@@ -137,6 +145,7 @@ func (info *nostrInfo) fetch(ctx context.Context) (nostrLimits, error) {
 		return nostrLimits{}, err
 	}
 	request.Header.Set("Accept", "application/nostr+json")
+	setBrowserHeaders(request.Header)
 	response, err := nostrInfoClient.Do(request)
 	if err != nil {
 		return nostrLimits{}, err

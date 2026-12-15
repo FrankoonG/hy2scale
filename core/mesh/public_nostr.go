@@ -6,20 +6,38 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
+// Nostr carries rendezvous frames as ephemeral events shaped like NIP-46
+// (remote signing) traffic: kind 24133, one "p" tag naming the topic (64 hex
+// characters, like a public key) and content laid out and padded like a
+// NIP-44 v2 payload. A device keeps one WebSocket per relay and one
+// subscription on it, whose "#p" filter lists every topic it watches; a
+// changed set is sent again under the same subscription id (it replaces the
+// filter). Events are signed with a throwaway key per topic per connection.
 const (
 	nostrFrameLimit   = 16 << 10
 	NostrPayloadLimit = 8 << 10
 	nostrTimeout      = 10 * time.Second
+	nostrKind         = 24133
+	nostrMaxTopics    = 64
+	nostrMaxInflight  = 32
+	nostrSenderRate   = 8 // events per second from one public key
+	nostrSenderBurst  = 32
+	nostrSenderTrack  = 1024
 )
 
 var (
@@ -65,7 +83,8 @@ type NostrLane struct {
 }
 
 var _ Lane = (*NostrLane)(nil)
-var _ LaneSession = (*nostrSession)(nil)
+var _ LaneConnector = (*NostrLane)(nil)
+var _ LaneConn = (*nostrConn)(nil)
 
 // NewNostrLane binds one relay. It never falls back or retries a publish.
 func NewNostrLane(endpoint string, options NostrLaneOptions) (*NostrLane, error) {
@@ -114,10 +133,24 @@ func (lane *NostrLane) rateLimited() error {
 	return ErrNostrRateLimited
 }
 
+// Open watches a single topic on a connection of its own.
 func (lane *NostrLane) Open(ctx context.Context, topic LaneTopic) (LaneSession, error) {
-	if topic.Kind < 20000 || topic.Kind >= 30000 || !nostrValidTopic(topic.Name) {
-		return nil, errors.New("invalid ephemeral nostr topic")
+	if !nostrValidTopic(topic.Name) {
+		return nil, errors.New("invalid nostr topic")
 	}
+	conn, err := lane.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.Watch(ctx, []string{topic.Name}); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &nostrTopicSession{conn: conn.(*nostrConn), topic: topic.Name}, nil
+}
+
+// Connect opens the relay connection; Watch subscribes.
+func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -134,18 +167,9 @@ func (lane *NostrLane) Open(ctx context.Context, topic LaneTopic) (LaneSession, 
 	if err != nil {
 		return nil, err
 	}
-	request, err := nostrOutboundFrame(limits, []any{"REQ", sub, map[string]any{
-		"kinds": []int{topic.Kind}, "#t": []string{topic.Name}, "limit": 0,
-	}})
-	if err != nil {
+	// a subscription for one topic must fit the relay's message limit
+	if _, err := nostrOutboundFrame(limits, nostrRequest(sub, []string{strings.Repeat("0", 64)})); err != nil {
 		return nil, err
-	}
-	signer, err := lane.options.NewSigner()
-	if err != nil {
-		return nil, err
-	}
-	if signer == nil {
-		return nil, errors.New("nostr signer factory returned no key")
 	}
 	wire, err := lane.options.Dial(ctx, lane.endpoint)
 	if errors.Is(err, ErrNostrRateLimited) {
@@ -158,32 +182,14 @@ func (lane *NostrLane) Open(ctx context.Context, topic LaneTopic) (LaneSession, 
 		return nil, errors.New("nostr dialer returned no connection")
 	}
 	lifetime, stop := context.WithCancel(context.Background())
-	session := &nostrSession{
-		lane: lane, wire: wire, topic: topic, signer: signer, sub: sub, limits: limits,
-		stop: stop, done: make(chan struct{}), ready: make(chan struct{}),
-		inbox: make(chan []byte, 32), sendGate: make(chan struct{}, 1),
+	conn := &nostrConn{
+		lane: lane, wire: wire, sub: sub, limits: limits, stop: stop, done: make(chan struct{}),
+		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1),
+		topics: make(map[string]bool), signers: make(map[string]NostrSigner), acks: make(map[string]chan error),
+		senders: make(map[[32]byte]*rate.Limiter),
 	}
-	if err := wire.Write(ctx, request); err != nil {
-		_ = session.Close()
-		return nil, err
-	}
-	go session.read(lifetime)
-	select {
-	case <-session.ready:
-		if err := ctx.Err(); err != nil {
-			_ = session.Close()
-			return nil, err
-		}
-		if err := session.failure(); err != nil {
-			return nil, err
-		}
-		return session, nil
-	case <-session.done:
-		return nil, session.failure()
-	case <-ctx.Done():
-		_ = session.Close()
-		return nil, ctx.Err()
-	}
+	go conn.read(lifetime)
+	return conn, nil
 }
 
 func nostrValidTopic(name string) bool {
@@ -198,10 +204,15 @@ func nostrValidTopic(name string) bool {
 	return true
 }
 
-func nostrNonce() string {
-	var nonce [16]byte
+// nostrSubID: a short random subscription id, as common clients use.
+func nostrSubID() string {
+	var nonce [8]byte
 	rand.Read(nonce[:])
 	return hex.EncodeToString(nonce[:])
+}
+
+func nostrRequest(sub string, topics []string) []any {
+	return []any{"REQ", sub, map[string]any{"kinds": []int{nostrKind}, "#p": topics, "since": time.Now().Unix()}}
 }
 
 type nostrEvent struct {
@@ -222,45 +233,92 @@ func (event nostrEvent) digest() [32]byte {
 	return sha256.Sum256(bytes.TrimSuffix(buffer.Bytes(), []byte("\n")))
 }
 
-type nostrSession struct {
+// nip44PaddedLen is NIP-44's padding of a plaintext of n bytes.
+func nip44PaddedLen(n int) int {
+	if n <= 32 {
+		return 32
+	}
+	next := 1 << bits.Len(uint(n-1))
+	chunk := 32
+	if next > 256 {
+		chunk = next / 8
+	}
+	return chunk * ((n-1)/chunk + 1)
+}
+
+// NIP-44 v2 layout: version 2, 32-byte nonce, 2-byte length and the padded
+// plaintext, 32-byte MAC. data is already sealed by the room; the length is
+// masked with the nonce and the padding and MAC are random.
+const nostrEnvelopeOverhead = 1 + 32 + 2 + 32
+
+func nostrSealContent(data []byte) string {
+	padded := nip44PaddedLen(len(data))
+	raw := make([]byte, nostrEnvelopeOverhead+padded)
+	raw[0] = 2
+	rand.Read(raw[1:33])
+	binary.BigEndian.PutUint16(raw[33:35], uint16(len(data))^binary.BigEndian.Uint16(raw[1:3]))
+	copy(raw[35:], data)
+	rand.Read(raw[35+len(data):])
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func nostrOpenContent(content string) ([]byte, bool) {
+	raw, err := base64.StdEncoding.Strict().DecodeString(content)
+	if err != nil || len(raw) < nostrEnvelopeOverhead+32 || raw[0] != 2 {
+		return nil, false
+	}
+	length := int(binary.BigEndian.Uint16(raw[33:35]) ^ binary.BigEndian.Uint16(raw[1:3]))
+	padded := len(raw) - nostrEnvelopeOverhead
+	if length > padded || length > NostrPayloadLimit || nip44PaddedLen(length) != padded {
+		return nil, false
+	}
+	return raw[35 : 35+length], true
+}
+
+var nostrContentLimit = base64.StdEncoding.EncodedLen(nostrEnvelopeOverhead + nip44PaddedLen(NostrPayloadLimit))
+
+type nostrConn struct {
 	lane               *NostrLane
 	wire               NostrWire
-	topic              LaneTopic
-	signer             NostrSigner
 	sub                string
 	limits             nostrLimits
 	stop               context.CancelFunc
-	done, ready        chan struct{}
-	inbox              chan []byte
-	sendGate           chan struct{}
+	done               chan struct{}
+	inbox              chan LaneMessage
+	writeGate          chan struct{}
 	once               sync.Once
 	terminal, closeErr error
-	mu                 sync.Mutex
-	ackID              string
-	ack                chan error
+
+	mu         sync.Mutex
+	topics     map[string]bool
+	subscribed bool
+	signers    map[string]NostrSigner
+	acks       map[string]chan error
+	pending    chan error // a REQ waiting for EOSE
+	senders    map[[32]byte]*rate.Limiter
 }
 
-func (session *nostrSession) finish(err error) {
-	session.once.Do(func() {
-		session.terminal = err
-		close(session.done)
-		session.stop()
-		session.closeErr = session.wire.Close()
+func (conn *nostrConn) finish(err error) {
+	conn.once.Do(func() {
+		conn.terminal = err
+		close(conn.done)
+		conn.stop()
+		conn.closeErr = conn.wire.Close()
 	})
 }
 
-func (session *nostrSession) failure() error {
+func (conn *nostrConn) failure() error {
 	select {
-	case <-session.done:
-		return session.terminal
+	case <-conn.done:
+		return conn.terminal
 	default:
 		return nil
 	}
 }
 
-func (session *nostrSession) Close() error {
-	session.finish(ErrNostrClosed)
-	return session.closeErr
+func (conn *nostrConn) Close() error {
+	conn.finish(ErrNostrClosed)
+	return conn.closeErr
 }
 
 func nostrOutboundFrame(limits nostrLimits, message []any) ([]byte, error) {
@@ -277,98 +335,218 @@ func nostrOutboundFrame(limits nostrLimits, message []any) ([]byte, error) {
 	return frame, nil
 }
 
-func (session *nostrSession) Send(ctx context.Context, data []byte) error {
-	if len(data) > NostrPayloadLimit {
-		return ErrNostrFrameLimit
-	}
-	ctx, cancel := context.WithTimeout(ctx, nostrTimeout)
-	defer cancel()
+func (conn *nostrConn) write(ctx context.Context, frame []byte) error {
 	select {
-	case session.sendGate <- struct{}{}:
-		defer func() { <-session.sendGate }()
-	case <-session.done:
-		return session.failure()
+	case conn.writeGate <- struct{}{}:
+		defer func() { <-conn.writeGate }()
+	case <-conn.done:
+		return conn.failure()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if err := session.failure(); err != nil {
+	if err := conn.wire.Write(ctx, frame); err != nil {
+		conn.finish(err)
+		return err
+	}
+	return nil
+}
+
+func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
+	if err := conn.failure(); err != nil {
+		return err
+	}
+	if len(topics) > nostrMaxTopics {
+		return errors.New("too many nostr topics")
+	}
+	for _, topic := range topics {
+		if !nostrValidTopic(topic) {
+			return errors.New("invalid nostr topic")
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, nostrTimeout)
+	defer cancel()
+	topics = slices.Sorted(slices.Values(topics))
+	conn.mu.Lock()
+	for topic := range conn.topics {
+		if !slices.Contains(topics, topic) {
+			delete(conn.topics, topic)
+			delete(conn.signers, topic)
+		}
+	}
+	for _, topic := range topics {
+		conn.topics[topic] = true
+	}
+	subscribed := conn.subscribed
+	conn.mu.Unlock()
+	if len(topics) == 0 {
+		if !subscribed {
+			return nil
+		}
+		frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", conn.sub})
+		if err != nil {
+			return err
+		}
+		conn.mu.Lock()
+		conn.subscribed = false
+		conn.mu.Unlock()
+		return conn.write(ctx, frame)
+	}
+	frame, err := nostrOutboundFrame(conn.limits, nostrRequest(conn.sub, topics))
+	if err != nil {
+		return err
+	}
+	wait := make(chan error, 1)
+	conn.mu.Lock()
+	conn.pending = wait
+	conn.mu.Unlock()
+	defer func() {
+		conn.mu.Lock()
+		if conn.pending == wait {
+			conn.pending = nil
+		}
+		conn.mu.Unlock()
+	}()
+	if err := conn.write(ctx, frame); err != nil {
+		return err
+	}
+	select {
+	case err := <-wait:
+		if err != nil {
+			conn.finish(err)
+			return err
+		}
+		conn.mu.Lock()
+		conn.subscribed = true
+		conn.mu.Unlock()
+		return nil
+	case <-conn.done:
+		return conn.failure()
+	case <-ctx.Done():
+		conn.finish(ctx.Err())
+		return ctx.Err()
+	}
+}
+
+func (conn *nostrConn) signer(topic string) (NostrSigner, error) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if signer := conn.signers[topic]; signer != nil {
+		return signer, nil
+	}
+	signer, err := conn.lane.options.NewSigner()
+	if err != nil {
+		return nil, err
+	}
+	if signer == nil {
+		return nil, errors.New("nostr signer factory returned no key")
+	}
+	conn.signers[topic] = signer
+	return signer, nil
+}
+
+func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) error {
+	if len(data) > NostrPayloadLimit {
+		return ErrNostrFrameLimit
+	}
+	if !nostrValidTopic(topic) {
+		return errors.New("invalid nostr topic")
+	}
+	ctx, cancel := context.WithTimeout(ctx, nostrTimeout)
+	defer cancel()
+	if err := conn.failure(); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := session.lane.cooldown(); err != nil {
+	if err := conn.lane.cooldown(); err != nil {
 		return err
 	}
-	if err := session.limits.publish(2, base64.StdEncoding.EncodedLen(len(data))); err != nil {
+	content := nostrSealContent(data)
+	if err := conn.limits.publish(1, len(content)); err != nil {
 		return err
 	}
-	key := session.signer.PublicKey()
+	signer, err := conn.signer(topic)
+	if err != nil {
+		return err
+	}
+	key := signer.PublicKey()
 	event := nostrEvent{
-		PublicKey: hex.EncodeToString(key[:]), CreatedAt: time.Now().Unix(), Kind: session.topic.Kind,
-		Tags:    [][]string{{"t", session.topic.Name}, {"lane-nonce", nostrNonce()}},
-		Content: base64.StdEncoding.EncodeToString(data),
+		PublicKey: hex.EncodeToString(key[:]), CreatedAt: time.Now().Unix(), Kind: nostrKind,
+		Tags: [][]string{{"p", topic}}, Content: content,
 	}
 	id := event.digest()
-	signature, err := session.signer.Sign(id)
+	signature, err := signer.Sign(id)
 	if err != nil {
 		return err
 	}
 	event.ID, event.Signature = hex.EncodeToString(id[:]), hex.EncodeToString(signature[:])
-	frame, err := nostrOutboundFrame(session.limits, []any{"EVENT", event})
+	frame, err := nostrOutboundFrame(conn.limits, []any{"EVENT", event})
 	if err != nil {
 		return err
 	}
 	ack := make(chan error, 1)
-	session.mu.Lock()
-	session.ackID, session.ack = event.ID, ack
-	session.mu.Unlock()
+	conn.mu.Lock()
+	if len(conn.acks) >= nostrMaxInflight {
+		conn.mu.Unlock()
+		return ErrNostrRateLimited
+	}
+	conn.acks[event.ID] = ack
+	conn.mu.Unlock()
 	defer func() {
-		session.mu.Lock()
-		session.ackID, session.ack = "", nil
-		session.mu.Unlock()
+		conn.mu.Lock()
+		delete(conn.acks, event.ID)
+		conn.mu.Unlock()
 	}()
-	if err := session.wire.Write(ctx, frame); err != nil {
-		session.finish(err)
+	if err := conn.write(ctx, frame); err != nil {
 		return err
 	}
 	select {
 	case err := <-ack:
 		return err
-	case <-session.done:
-		return session.failure()
+	case <-conn.done:
+		return conn.failure()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (session *nostrSession) Recv(ctx context.Context) ([]byte, error) {
-	if err := session.failure(); err != nil {
-		return nil, err
+func (conn *nostrConn) Recv(ctx context.Context) (LaneMessage, error) {
+	if err := conn.failure(); err != nil {
+		return LaneMessage{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return LaneMessage{}, err
 	}
 	select {
-	case data := <-session.inbox:
-		return data, nil
-	case <-session.done:
-		return nil, session.failure()
+	case message := <-conn.inbox:
+		return message, nil
+	case <-conn.done:
+		return LaneMessage{}, conn.failure()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return LaneMessage{}, ctx.Err()
 	}
 }
 
-func (session *nostrSession) read(ctx context.Context) {
-	var live bool
+func (conn *nostrConn) settle(err error) {
+	conn.mu.Lock()
+	wait := conn.pending
+	conn.pending = nil
+	conn.mu.Unlock()
+	if wait != nil {
+		wait <- err
+	}
+}
+
+func (conn *nostrConn) read(ctx context.Context) {
 	for {
-		frame, err := session.wire.Read(ctx, nostrFrameLimit)
+		frame, err := conn.wire.Read(ctx, nostrFrameLimit)
 		if err != nil {
-			session.finish(err)
+			conn.finish(err)
 			return
 		}
 		if len(frame) > nostrFrameLimit {
-			session.finish(ErrNostrFrameLimit)
+			conn.finish(ErrNostrFrameLimit)
 			return
 		}
 		var message []json.RawMessage
@@ -377,31 +555,31 @@ func (session *nostrSession) read(ctx context.Context) {
 		}
 		switch nostrString(message[0]) {
 		case "EOSE":
-			if !live && len(message) == 2 && nostrString(message[1]) == session.sub {
-				live = true
-				close(session.ready)
+			if len(message) == 2 && nostrString(message[1]) == conn.sub {
+				conn.settle(nil)
 			}
 		case "EVENT":
-			if live && len(message) == 3 && nostrString(message[1]) == session.sub {
-				session.receiveEvent(message[2])
+			if len(message) == 3 && nostrString(message[1]) == conn.sub {
+				conn.receiveEvent(message[2])
 			}
 		case "OK":
 			if len(message) == 4 {
-				session.receiveAck(message)
+				conn.receiveAck(message)
 			}
 		case "CLOSED":
-			if len(message) == 3 && nostrString(message[1]) == session.sub {
+			if len(message) == 3 && nostrString(message[1]) == conn.sub {
+				err := ErrNostrRelayClosed
 				if nostrIsRateLimit(message[2]) {
-					session.finish(session.lane.rateLimited())
-				} else {
-					session.finish(ErrNostrRelayClosed)
+					err = conn.lane.rateLimited()
 				}
+				conn.settle(err)
+				conn.finish(err)
 				return
 			}
 		case "NOTICE":
 			if len(message) == 2 && nostrIsRateLimit(message[1]) {
-				session.finish(session.lane.rateLimited())
-				return
+				// back off publishing; the subscription stays
+				_ = conn.lane.rateLimited()
 			}
 		}
 	}
@@ -417,59 +595,76 @@ func nostrIsRateLimit(raw json.RawMessage) bool {
 	return strings.HasPrefix(nostrString(raw), "rate-limited:")
 }
 
-func (session *nostrSession) receiveAck(message []json.RawMessage) {
+func (conn *nostrConn) receiveAck(message []json.RawMessage) {
 	var accepted *bool
 	if json.Unmarshal(message[2], &accepted) != nil || accepted == nil {
 		return
 	}
 	id := nostrString(message[1])
-	session.mu.Lock()
-	defer session.mu.Unlock()
-	if session.ack == nil || session.ackID != id {
+	conn.mu.Lock()
+	ack := conn.acks[id]
+	delete(conn.acks, id)
+	conn.mu.Unlock()
+	if ack == nil {
 		return
 	}
 	var err error
 	if !*accepted {
 		err = ErrNostrRejected
 		if nostrIsRateLimit(message[3]) {
-			err = session.lane.rateLimited()
+			err = conn.lane.rateLimited()
 		}
 	}
-	session.ack <- err
-	session.ack = nil
+	ack <- err
 }
 
-func (session *nostrSession) receiveEvent(raw json.RawMessage) {
+// allowSender: a per public key budget, checked before the signature.
+func (conn *nostrConn) allowSender(key [32]byte) bool {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	limiter := conn.senders[key]
+	if limiter == nil {
+		if len(conn.senders) >= nostrSenderTrack {
+			clear(conn.senders)
+		}
+		limiter = rate.NewLimiter(nostrSenderRate, nostrSenderBurst)
+		conn.senders[key] = limiter
+	}
+	return limiter.Allow()
+}
+
+func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	var event nostrEvent
-	if json.Unmarshal(raw, &event) != nil || event.Kind != session.topic.Kind || event.CreatedAt <= 0 ||
-		len(event.Content) > base64.StdEncoding.EncodedLen(NostrPayloadLimit) {
+	if json.Unmarshal(raw, &event) != nil || event.Kind != nostrKind || event.CreatedAt <= 0 || len(event.Content) > nostrContentLimit {
 		return
 	}
-	match := false
+	topic := ""
+	conn.mu.Lock()
 	for _, tag := range event.Tags {
-		if len(tag) >= 2 && tag[0] == "t" && tag[1] == session.topic.Name {
-			match = true
+		if len(tag) >= 2 && tag[0] == "p" && conn.topics[tag[1]] {
+			topic = tag[1]
 			break
 		}
 	}
-	if !match {
+	conn.mu.Unlock()
+	if topic == "" {
 		return
 	}
 	var key [32]byte
 	var signature [64]byte
-	if !nostrDecodeHex(key[:], event.PublicKey) || !nostrDecodeHex(signature[:], event.Signature) {
+	if !nostrDecodeHex(key[:], event.PublicKey) || !nostrDecodeHex(signature[:], event.Signature) || !conn.allowSender(key) {
 		return
 	}
 	id := event.digest()
 	if event.ID != hex.EncodeToString(id[:]) {
 		return
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(event.Content)
-	if err != nil || len(data) > NostrPayloadLimit || !session.lane.options.Verify(key, id, signature) {
+	data, ok := nostrOpenContent(event.Content)
+	if !ok || !conn.lane.options.Verify(key, id, signature) {
 		return
 	}
 	select {
-	case session.inbox <- data:
+	case conn.inbox <- LaneMessage{Topic: topic, Data: data}:
 	default:
 	}
 }
@@ -481,3 +676,20 @@ func nostrDecodeHex(destination []byte, value string) bool {
 	_, err := hex.Decode(destination, []byte(value))
 	return err == nil
 }
+
+// nostrTopicSession is a single-topic connection (NostrLane.Open).
+type nostrTopicSession struct {
+	conn  *nostrConn
+	topic string
+}
+
+func (session *nostrTopicSession) Send(ctx context.Context, data []byte) error {
+	return session.conn.Publish(ctx, session.topic, data)
+}
+
+func (session *nostrTopicSession) Recv(ctx context.Context) ([]byte, error) {
+	message, err := session.conn.Recv(ctx)
+	return message.Data, err
+}
+
+func (session *nostrTopicSession) Close() error { return session.conn.Close() }
