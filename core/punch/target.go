@@ -292,7 +292,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	// our NAT, answers to its checks; the birthday method's spray or sockets
 	stop := make(chan struct{})
 	for _, g := range kept {
-		go opening(g.Sock, candAddrs(theirs, g.Family), key.packets(DirToInitiator), stop)
+		go opening(g.Sock, openingDests(theirs, g.Family), key.packets(DirToInitiator), stop)
 	}
 	if spraySock != nil {
 		go SprayRandom(spraySock, sprayTo.AsSlice(), key.packetsTo(DirToInitiator, netip.AddrPortFrom(sprayTo, 0)), bd.rate(), dur, stop)
