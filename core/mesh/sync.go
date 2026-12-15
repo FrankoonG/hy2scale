@@ -53,7 +53,11 @@ type memberBusy struct {
 
 const (
 	publicBusyHold = 10 * time.Second
-	// a member busy for publicPunchActive is not heard again until it has
+	// the others follow a member's busy presence this long per round (a
+	// helper's part is quick; the pair itself punches on at its own pace for
+	// publicPunchActive)
+	publicBusyFollow = time.Minute
+	// a member busy for publicBusyFollow is not heard again until it has
 	// been quiet this long (a member cannot keep everyone fast)
 	publicBusyRest = 30 * time.Minute
 )
@@ -79,7 +83,7 @@ func (plane *relay) noteBusy(device DeviceID, now time.Time) bool {
 		member.since = now // a new round of punching
 	}
 	member.last = now
-	if now.Sub(member.since) >= publicPunchActive {
+	if now.Sub(member.since) >= publicBusyFollow {
 		return false
 	}
 	fresh := !now.Before(member.until)
@@ -146,7 +150,10 @@ const (
 const (
 	publicPunchActive  = 5 * time.Minute
 	publicPresenceIdle = 45 * time.Second
-	memberHelpCheck    = 5 * time.Second
+	// a member silent this long on a public plane is answered at once when
+	// heard again (beyond the idle pace)
+	publicPresenceStale = 3 * time.Minute
+	memberHelpCheck     = 5 * time.Second
 )
 
 // keepDirectsChecked: with presence on public relays only once a minute, a
@@ -190,11 +197,15 @@ func (plane *relay) keepDirectsChecked(ctx context.Context) {
 	}
 }
 
-// publicPresenceDelay: fast while this device punches (busy) or another
-// member asked for fresh presence, else slow.
-func (plane *relay) publicPresenceDelay(busy bool, now time.Time) time.Duration {
-	if busy || plane.othersBusy(now) {
+// publicPresenceDelay: fast while a member has no direct path (busy: this
+// device's, or another member's asking for fresh presence), every 4-6 s
+// while this device only punches a standby path (standby), else slow.
+func (plane *relay) publicPresenceDelay(busy, standby bool, now time.Time) time.Duration {
+	switch {
+	case busy || plane.othersBusy(now):
 		return 2*time.Second + rand.N(time.Second)
+	case standby:
+		return 4*time.Second + rand.N(2*time.Second)
 	}
 	return publicPresenceIdle + rand.N(30*time.Second)
 }
@@ -514,8 +525,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		if public {
 			// a member-help stream exists only to get two members a direct
 			// path: it keeps the punching pace for a while, then the
-			// presences' (no direct path may come of it)
-			delay = plane.publicPresenceDelay(punchingHere || plane.assisted && time.Since(started) < memberHelpFast, time.Now())
+			// presences' (no direct path may come of it); a member with no
+			// direct path keeps the fast pace, a standby path a slower one
+			helping := plane.assisted && time.Since(started) < memberHelpFast
+			delay = plane.publicPresenceDelay(busy || helping, punchingHere, time.Now())
 			if plane.assisted && time.Since(started) >= memberHelpFast {
 				delay = durationBetween(presenceEveryMin, presenceEveryMax)
 			}
@@ -545,8 +558,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 					break
 				}
 				lastCheck = now
-				punchingNow, _ := plane.publicPunching(punching, now)
-				if !now.Before(deadline) || public && delay > memberHelpCheck && (punchingNow || plane.othersBusy(now)) {
+				// a member with no direct path wakes the pace at once; a standby
+				// path being punched, a pace slower than the standby one
+				punchingNow, noPath := plane.publicPunching(punching, now)
+				if !now.Before(deadline) || public && delay > memberHelpCheck && (noPath || plane.othersBusy(now) || punchingNow && delay > 12*time.Second) {
 					// due, or a path is now wanted (one was retired or lost)
 					waiting = false
 				} else if assisted, ok := stream.(*memberHelpStream); ok {
@@ -654,7 +669,14 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	if member.Device != "" && message.ProofTag == nil && message.Time > previous.time {
 		plane.presence[member.Device] = presence{tag: frame.Sender, time: message.Time, seen: now}
 		busy := plane.public && message.Busy && plane.noteBusy(member.Device, now)
-		if busy || previous.tag != frame.Sender || now.Sub(previous.seen) >= plane.presenceTTL() {
+		// a public plane's presences come a minute apart (longer than its
+		// presence TTL): answering each as from a member back after a while
+		// made every presence draw one from every member
+		stale := plane.presenceTTL()
+		if plane.public {
+			stale = publicPresenceStale
+		}
+		if busy || previous.tag != frame.Sender || now.Sub(previous.seen) >= stale {
 			select { // it may dial at once: let it hear this device too
 			case plane.announce <- struct{}{}:
 			default:

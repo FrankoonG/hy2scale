@@ -206,7 +206,7 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 	}
 	scope := AdmissionRendezvous(item.invite, [32]byte(item.scope.Key), peer)
 	if item.writer {
-		go manager.serveDirectoryInvite(ctx, current, direct.listener, scope)
+		go manager.serveDirectoryInvite(ctx, current, direct, scope)
 	}
 	var remote []netip.AddrPort
 	var nextRead, nextDial time.Time
@@ -248,14 +248,14 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 				}
 				udp := net.UDPAddrFromAddrPort(addr)
 				if item.writer {
-					_, _ = direct.transport.WriteTo(directoryNudge(), udp)
+					direct.nudge(udp)
 					continue
 				}
 				dialCtx, stopDial := context.WithTimeout(ctx, 2*time.Second)
 				connection, err := direct.dial(dialCtx, udp)
 				stopDial()
 				if err == nil {
-					manager.useDirectoryInvite(ctx, current, connection, scope, false)
+					manager.useDirectoryInvite(ctx, current, direct, connection, scope, false)
 					break
 				}
 			}
@@ -267,23 +267,23 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 	}
 }
 
-func (manager *Manager) serveDirectoryInvite(ctx context.Context, current *network, listener *quic.Listener, scope RendezvousScope) {
+func (manager *Manager) serveDirectoryInvite(ctx context.Context, current *network, direct *directoryDirect, scope RendezvousScope) {
 	for ctx.Err() == nil {
-		connection, err := listener.Accept(ctx)
+		connection, err := direct.listener.Accept(ctx)
 		if err != nil {
 			return
 		}
-		manager.useDirectoryInvite(ctx, current, connection, scope, true)
+		manager.useDirectoryInvite(ctx, current, direct, connection, scope, true)
 	}
 }
 
-func (manager *Manager) useDirectoryInvite(ctx context.Context, current *network, connection *quic.Conn, scope RendezvousScope, accept bool) {
+func (manager *Manager) useDirectoryInvite(ctx context.Context, current *network, direct *directoryDirect, connection *quic.Conn, scope RendezvousScope, accept bool) {
 	defer connection.CloseWithError(0, "")
 	if ctx.Err() != nil {
 		return
 	}
 	handshakeCtx, stopHandshake := context.WithTimeout(ctx, 5*time.Second)
-	stream, err := openDirectoryLobbyStream(handshakeCtx, connection, accept)
+	stream, err := direct.openLobbyStream(handshakeCtx, connection, accept)
 	stopHandshake()
 	if err != nil {
 		return

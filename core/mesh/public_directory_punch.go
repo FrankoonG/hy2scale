@@ -155,7 +155,7 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 					return
 				}
 				handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
-				stream, err := openDirectoryLobbyStream(handshake, connection, true)
+				stream, err := direct.openLobbyStream(handshake, connection, true)
 				cancel()
 				if err == nil {
 					manager.syncMemberPlane(ctx, current, wire, wire.RoomID, stream, roomID, true)
@@ -190,7 +190,7 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 			}
 			udp := net.UDPAddrFromAddrPort(address)
 			if listener {
-				_, _ = direct.transport.WriteTo(directoryNudge(), udp)
+				direct.nudge(udp)
 				continue
 			}
 			handshake, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -199,7 +199,7 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 				cancel()
 				continue
 			}
-			stream, err := openDirectoryLobbyStream(handshake, connection, false)
+			stream, err := direct.openLobbyStream(handshake, connection, false)
 			cancel()
 			if err == nil {
 				manager.syncMemberPlane(ctx, current, wire, wire.RoomID, stream, roomID, true)

@@ -5,121 +5,57 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"math/big"
 	"math/bits"
+	"strings"
 	"sync"
+
+	"golang.org/x/crypto/chacha20"
+
+	"github.com/FrankoonG/hy2scale/core/nostrcrypto"
 )
 
-// The secp256k1 operations Nostr needs here (NIP-46 keys, BIP-340
-// signatures, NIP-44 v2 encryption): a few scalar multiplications per topic
-// and per new correspondent, never per frame (public_nostr_field.go).
-// Variable time: the scalars are a network's topic keys and throwaway
-// per-connection keys, and nothing an outsider can time from a relay.
+// NostrCrypto is the secp256k1 a Nostr lane uses: x-only public keys (a
+// topic's key, a connection's client key), BIP-340 signatures of event ids,
+// and the ECDH x-coordinate NIP-44 extracts its conversation keys from. A
+// secret out of [1, n-1] and a key that is no curve point are errors. The
+// default (core/nostrcrypto) is btcec's; an embedder may supply another.
+type NostrCrypto interface {
+	PublicKey(secret [32]byte) ([32]byte, error)
+	Sign(secret, message [32]byte) ([64]byte, error)
+	SharedX(secret, peer [32]byte) ([32]byte, error)
+	ValidX(x [32]byte) bool
+}
 
-var secp256k1N, _ = new(big.Int).SetString("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
+var defaultNostrCrypto NostrCrypto = nostrcrypto.Crypto{}
 
 var errNostrKey = errors.New("invalid secp256k1 key")
 
-func secpScalar(secret [32]byte) (*big.Int, bool) {
-	scalar := new(big.Int).SetBytes(secret[:])
-	return scalar, scalar.Sign() > 0 && scalar.Cmp(secp256k1N) < 0
-}
-
-func secpBytes(value *big.Int) [32]byte {
-	var out [32]byte
-	value.FillBytes(out[:])
-	return out
-}
-
-// NostrPublicKey is the x-only public key (BIP-340) of secret.
+// NostrPublicKey is the x-only public key (BIP-340) of secret (default crypto).
 func NostrPublicKey(secret [32]byte) ([32]byte, error) {
-	if _, ok := secpScalar(secret); !ok {
-		return [32]byte{}, errNostrKey
-	}
-	x, _, ok := secpScalarMult(secret, secpGX, secpGY)
-	if !ok {
-		return [32]byte{}, errNostrKey
-	}
-	return x.bytes(), nil
+	return defaultNostrCrypto.PublicKey(secret)
 }
 
-func bip340Hash(tag string, parts ...[]byte) [32]byte {
-	tagHash := sha256.Sum256([]byte(tag))
-	hash := sha256.New()
-	hash.Write(tagHash[:])
-	hash.Write(tagHash[:])
-	for _, part := range parts {
-		hash.Write(part)
-	}
-	var out [32]byte
-	hash.Sum(out[:0])
-	return out
-}
-
-// NostrSign signs a 32-byte event id with secret (BIP-340, random aux).
+// NostrSign signs a 32-byte event id with secret (BIP-340, default crypto).
 func NostrSign(secret, message [32]byte) ([64]byte, error) {
-	var signature [64]byte
-	d0, ok := secpScalar(secret)
-	if !ok {
-		return signature, errNostrKey
-	}
-	px, py, ok := secpScalarMult(secret, secpGX, secpGY)
-	if !ok {
-		return signature, errNostrKey
-	}
-	d := new(big.Int).Set(d0)
-	if py.odd() {
-		d.Sub(secp256k1N, d)
-	}
-	var aux [32]byte
-	rand.Read(aux[:])
-	auxHash := bip340Hash("BIP0340/aux", aux[:])
-	t := secpBytes(d)
-	subtle.XORBytes(t[:], t[:], auxHash[:])
-	pBytes := px.bytes()
-	nonce := bip340Hash("BIP0340/nonce", t[:], pBytes[:], message[:])
-	k0 := new(big.Int).Mod(new(big.Int).SetBytes(nonce[:]), secp256k1N)
-	if k0.Sign() == 0 {
-		return signature, errNostrKey
-	}
-	rx, ry, ok := secpScalarMult(secpBytes(k0), secpGX, secpGY)
-	if !ok {
-		return signature, errNostrKey
-	}
-	k := k0
-	if ry.odd() {
-		k = new(big.Int).Sub(secp256k1N, k0)
-	}
-	rBytes := rx.bytes()
-	challenge := bip340Hash("BIP0340/challenge", rBytes[:], pBytes[:], message[:])
-	e := new(big.Int).Mod(new(big.Int).SetBytes(challenge[:]), secp256k1N)
-	s := new(big.Int).Mod(new(big.Int).Add(k, new(big.Int).Mul(e, d)), secp256k1N)
-	sBytes := secpBytes(s)
-	copy(signature[:32], rBytes[:])
-	copy(signature[32:], sBytes[:])
-	return signature, nil
+	return defaultNostrCrypto.Sign(secret, message)
 }
 
 // NIP44ConversationKey: NIP-44 v2's key between secret and the x-only key
-// peer (HKDF-extract of the ECDH x-coordinate, salt "nip44-v2").
+// peer (HKDF-extract of the ECDH x-coordinate, salt "nip44-v2"; default crypto).
 func NIP44ConversationKey(secret, peer [32]byte) ([32]byte, error) {
+	return nip44Conversation(defaultNostrCrypto, secret, peer)
+}
+
+func nip44Conversation(crypto NostrCrypto, secret, peer [32]byte) ([32]byte, error) {
 	var key [32]byte
-	if _, ok := secpScalar(secret); !ok {
+	shared, err := crypto.SharedX(secret, peer)
+	if err != nil {
 		return key, errNostrKey
 	}
-	x, y, ok := secpLiftX(peer)
-	if !ok {
-		return key, errNostrKey
-	}
-	sharedX, _, ok := secpScalarMult(secret, x, y)
-	if !ok {
-		return key, errNostrKey
-	}
-	shared := sharedX.bytes()
+	defer clear(shared[:])
 	extracted, err := hkdf.Extract(sha256.New, shared[:], []byte("nip44-v2"))
 	if err != nil {
 		return key, err
@@ -151,6 +87,16 @@ func nip44PaddedLen(length int) int {
 
 var errNIP44 = errors.New("invalid NIP-44 payload")
 
+// nip44XOR: ChaCha20 (RFC 8439, counter 0) over data in place.
+func nip44XOR(key [32]byte, nonce [12]byte, data []byte) error {
+	cipher, err := chacha20.NewUnauthenticatedCipher(key[:], nonce[:])
+	if err != nil {
+		return err
+	}
+	cipher.XORKeyStream(data, data)
+	return nil
+}
+
 // NIP44Encrypt encrypts plaintext (1-65535 bytes) as a NIP-44 v2 payload.
 func NIP44Encrypt(plaintext []byte, conversation [32]byte) (string, error) {
 	if len(plaintext) < 1 || len(plaintext) > 65535 {
@@ -165,7 +111,9 @@ func NIP44Encrypt(plaintext []byte, conversation [32]byte) (string, error) {
 	padded := make([]byte, 2+nip44PaddedLen(len(plaintext)))
 	binary.BigEndian.PutUint16(padded, uint16(len(plaintext)))
 	copy(padded[2:], plaintext)
-	chacha20XOR(key, chachaNonce, padded)
+	if err := nip44XOR(key, chachaNonce, padded); err != nil {
+		return "", err
+	}
 	mac := hmac.New(sha256.New, macKey[:])
 	mac.Write(nonce[:])
 	mac.Write(padded)
@@ -177,9 +125,12 @@ func NIP44Encrypt(plaintext []byte, conversation [32]byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(payload), nil
 }
 
-// NIP44Decrypt opens a NIP-44 v2 payload.
+// NIP44Decrypt opens a NIP-44 v2 payload (the MAC checked before anything
+// is decrypted).
 func NIP44Decrypt(payload string, conversation [32]byte) ([]byte, error) {
-	if len(payload) < 132 || len(payload) > 87472 || payload[0] == '#' {
+	// (Strict base64 still skips CR and LF: refused here, as other
+	// implementations do)
+	if len(payload) < 132 || len(payload) > 87472 || payload[0] == '#' || strings.ContainsAny(payload, "\r\n") {
 		return nil, errNIP44
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(payload)
@@ -198,7 +149,9 @@ func NIP44Decrypt(payload string, conversation [32]byte) ([]byte, error) {
 		return nil, errNIP44
 	}
 	plain := append([]byte(nil), ciphertext...)
-	chacha20XOR(key, chachaNonce, plain)
+	if err := nip44XOR(key, chachaNonce, plain); err != nil {
+		return nil, err
+	}
 	length := int(binary.BigEndian.Uint16(plain))
 	if length < 1 || len(plain) != 2+nip44PaddedLen(length) {
 		return nil, errNIP44
@@ -206,54 +159,16 @@ func NIP44Decrypt(payload string, conversation [32]byte) ([]byte, error) {
 	return plain[2 : 2+length], nil
 }
 
-// chacha20XOR: RFC 8439 ChaCha20 (counter from 0) over data in place.
-func chacha20XOR(key [32]byte, nonce [12]byte, data []byte) {
-	var state [16]uint32
-	state[0], state[1], state[2], state[3] = 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
-	for index := range 8 {
-		state[4+index] = binary.LittleEndian.Uint32(key[4*index:])
-	}
-	for index := range 3 {
-		state[13+index] = binary.LittleEndian.Uint32(nonce[4*index:])
-	}
-	var block [64]byte
-	for offset := 0; offset < len(data); offset += 64 {
-		state[12] = uint32(offset / 64)
-		working := state
-		for range 10 {
-			chachaQuarter(&working, 0, 4, 8, 12)
-			chachaQuarter(&working, 1, 5, 9, 13)
-			chachaQuarter(&working, 2, 6, 10, 14)
-			chachaQuarter(&working, 3, 7, 11, 15)
-			chachaQuarter(&working, 0, 5, 10, 15)
-			chachaQuarter(&working, 1, 6, 11, 12)
-			chachaQuarter(&working, 2, 7, 8, 13)
-			chachaQuarter(&working, 3, 4, 9, 14)
-		}
-		for index := range 16 {
-			binary.LittleEndian.PutUint32(block[4*index:], working[index]+state[index])
-		}
-		end := min(offset+64, len(data))
-		subtle.XORBytes(data[offset:end], data[offset:end], block[:end-offset])
-	}
-}
-
-func chachaQuarter(state *[16]uint32, a, b, c, d int) {
-	state[a] += state[b]
-	state[d] = bits.RotateLeft32(state[d]^state[a], 16)
-	state[c] += state[d]
-	state[b] = bits.RotateLeft32(state[b]^state[c], 12)
-	state[a] += state[b]
-	state[d] = bits.RotateLeft32(state[d]^state[a], 8)
-	state[c] += state[d]
-	state[b] = bits.RotateLeft32(state[b]^state[c], 7)
-}
-
-// NostrTopicKey: the NIP-46 key pair a rendezvous topic is carried under.
-// The topic name is already secret material of the network's members (a
-// derivation of its scope key); its hash, as a scalar, is the key every
-// member holds, and its public key is the "p" of the topic's events.
+// NostrTopicKey: the NIP-46 key pair a rendezvous topic is carried under
+// (default crypto). The topic name is already secret material of the
+// network's members (a derivation of its scope key); its hash, as a scalar
+// (hashed again until it is one), is the key every member holds, and its
+// public key is the "p" of the topic's events.
 func NostrTopicKey(topic string) (secret, public [32]byte, err error) {
+	return nostrTopicKey(defaultNostrCrypto, topic)
+}
+
+func nostrTopicKey(crypto NostrCrypto, topic string) (secret, public [32]byte, err error) {
 	nostrTopicKeys.mu.Lock()
 	if cached, ok := nostrTopicKeys.items[topic]; ok {
 		nostrTopicKeys.mu.Unlock()
@@ -261,13 +176,12 @@ func NostrTopicKey(topic string) (secret, public [32]byte, err error) {
 	}
 	nostrTopicKeys.mu.Unlock()
 	material := sha256.Sum256([]byte(domain + "nostr-topic-key/" + topic))
-	for {
-		if _, ok := secpScalar(material); ok {
+	for range 64 {
+		if public, err = crypto.PublicKey(material); err == nil {
 			break
 		}
 		material = sha256.Sum256(material[:])
 	}
-	public, err = NostrPublicKey(material)
 	if err != nil {
 		return secret, public, err
 	}
@@ -286,12 +200,11 @@ var nostrTopicKeys = struct {
 }{items: make(map[string][2][32]byte)}
 
 // newNostrClientKey: a throwaway key (a NIP-46 client's).
-func newNostrClientKey() (secret, public [32]byte, err error) {
+func newNostrClientKey(crypto NostrCrypto) (secret, public [32]byte, err error) {
 	for range 8 {
 		rand.Read(secret[:])
-		if _, ok := secpScalar(secret); ok {
-			public, err = NostrPublicKey(secret)
-			return secret, public, err
+		if public, err = crypto.PublicKey(secret); err == nil {
+			return secret, public, nil
 		}
 	}
 	return secret, public, errNostrKey

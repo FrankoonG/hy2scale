@@ -45,6 +45,8 @@ type wsConn struct {
 	discardMu   sync.Mutex
 	discardFrom time.Time
 	discarded   int
+	inboundFrom time.Time
+	inbound     int64
 
 	// coderFraming: a compressing connection ends every message with an empty
 	// final frame, as coder/websocket (go-nostr's) does
@@ -52,14 +54,16 @@ type wsConn struct {
 }
 
 const (
-	wsDiscardLimit   = 4 << 20  // one message; past it the connection ends
-	wsInflateLimit   = 16 << 20 // one message's inflated size
-	wsDiscardBudget  = 16 << 20 // dropped bytes per minute
-	wsMessageTime    = 30 * time.Second
-	wsMessageRate    = 64 << 10 // bytes per second a large message may take
-	wsCompressAbove  = 128      // coder/websocket's threshold with context takeover
-	wsInflateWindow  = 32 << 10
-	wsControlTimeout = 5 * time.Second
+	wsDiscardLimit            = 4 << 20  // one message; past it the connection ends
+	wsInflateLimit            = 16 << 20 // one message's inflated size
+	wsDiscardBudget           = 16 << 20 // dropped bytes per minute
+	wsInboundBudget           = 32 << 20 // all bytes read per minute
+	wsMessageTime             = 30 * time.Second
+	wsMessageRate             = 1 << 20 // bytes per second a large message may take
+	wsCompressAbove           = 128     // coder/websocket's threshold with context takeover
+	wsCompressAboveNoTakeover = 512     // and without
+	wsInflateWindow           = 32 << 10
+	wsControlTimeout          = 5 * time.Second
 )
 
 var (
@@ -165,6 +169,23 @@ func (ws *wsConn) discard(size int) error {
 	}
 	ws.discarded += size
 	if ws.discarded > wsDiscardBudget {
+		return errWSDiscardBudget
+	}
+	return nil
+}
+
+// receive notes every message's bytes against the inbound budget: what a
+// relay may make this device read in a minute, whatever it is (a stream of
+// messages under the size limit costs as much as one over it).
+func (ws *wsConn) receive(size int64) error {
+	ws.discardMu.Lock()
+	defer ws.discardMu.Unlock()
+	now := time.Now()
+	if now.Sub(ws.inboundFrom) > time.Minute {
+		ws.inboundFrom, ws.inbound = now, 0
+	}
+	ws.inbound += size
+	if ws.inbound > wsInboundBudget {
 		return errWSDiscardBudget
 	}
 	return nil
@@ -299,6 +320,9 @@ func (ws *wsConn) readText(limit int) ([]byte, error) {
 	if ws.raw != nil {
 		_ = ws.raw.SetReadDeadline(time.Time{})
 	}
+	if err := ws.receive(max(message.total, copied)); err != nil {
+		return nil, err
+	}
 	if sink.dropped > 0 {
 		if err := ws.discard(int(min(max(message.total, sink.dropped), 1<<30))); err != nil {
 			return nil, err
@@ -403,7 +427,10 @@ func (ws *wsConn) writeMessage(ctx context.Context, opcode byte, payload []byte)
 			}
 			out = wsAppendFrame(out, len(payload) == 0, false, frameOpcode, chunk)
 		}
-	case len(payload) < wsCompressAbove:
+	case !ws.deflate:
+		// coder/websocket without compression: one frame
+		out = wsAppendFrame(nil, true, false, opcode, payload)
+	case len(payload) < wsCompressAbove || !ws.clientTakeover && len(payload) < wsCompressAboveNoTakeover:
 		out = wsAppendFrame(nil, false, false, opcode, payload)
 		out = wsAppendFrame(out, true, false, 0, nil)
 	default:
@@ -501,17 +528,10 @@ func (ws *wsConn) ping(ctx context.Context, payload string) error {
 	}
 }
 
-// close sends a normal closure (1000) and closes the connection.
+// close closes the connection.
 func (ws *wsConn) close() error {
-	done := make(chan struct{})
-	go func() {
-		_ = ws.writeControl(8, []byte{0x03, 0xe8})
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-	}
+	// no close frame: go-nostr's connection just ends (TCP FIN), as
+	// gorilla's Close does
 	return ws.closer.Close()
 }
 
