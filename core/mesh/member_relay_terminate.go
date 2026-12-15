@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -216,7 +217,38 @@ func hopFrame(id uint32, index, count int, piece []byte) []byte {
 	return append(frame, piece...)
 }
 
-// hopAssembler joins the fragments of hop datagrams from one connection.
+// hopAssemblies holds one hopAssembler per sending member: its bounds hold
+// for a member whatever the number of its connections (a sender numbers its
+// hop envelopes per next member, not per connection).
+type hopAssemblies struct {
+	mu     sync.Mutex
+	member map[DeviceID]*hopAssembler
+}
+
+// add takes one hop datagram from device; returns the envelope once complete.
+func (all *hopAssemblies) add(device DeviceID, frame []byte, now time.Time) []byte {
+	if len(frame) > hopHeader && frame[5] == 0 && frame[6] == 1 {
+		return frame[hopHeader:] // whole: nothing held
+	}
+	all.mu.Lock()
+	defer all.mu.Unlock()
+	asm := all.member[device]
+	if asm == nil {
+		if all.member == nil {
+			all.member = make(map[DeviceID]*hopAssembler)
+		}
+		for other, idle := range all.member {
+			if len(idle.pending) == 0 {
+				delete(all.member, other)
+			}
+		}
+		asm = &hopAssembler{}
+		all.member[device] = asm
+	}
+	return asm.add(frame, now)
+}
+
+// hopAssembler joins the fragments of hop datagrams from one member.
 type hopAssembler struct {
 	pending map[uint32]*hopParts
 	bytes   int // held in pending
