@@ -2,7 +2,9 @@ package mesh
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net"
@@ -11,8 +13,14 @@ import (
 	"time"
 )
 
+// A reflection probe is random-looking: [16 nonce][16 HMAC-SHA256(token,
+// nonce)][0..47 random padding]. The token never appears on the wire; the
+// reflector matches a probe against its pending tokens (at most
+// memberReflectionLimit).
 const (
-	memberReflectionMagic    = "HY2MRF\x00\x01"
+	memberReflectionNonce    = 16
+	memberReflectionMAC      = 16
+	memberReflectionPadding  = 48
 	memberReflectionLifetime = 30 * time.Second
 	memberReflectionTimeout  = 4 * time.Second
 	memberReflectionLimit    = 32
@@ -187,7 +195,7 @@ func (reflector *MemberReflector) read() {
 		if err != nil {
 			return
 		}
-		if size != len(memberReflectionMagic)+32 || string(data[:len(memberReflectionMagic)]) != memberReflectionMagic {
+		if size < memberReflectionNonce+memberReflectionMAC || size >= memberReflectionNonce+memberReflectionMAC+memberReflectionPadding {
 			continue
 		}
 		udp, ok := source.(*net.UDPAddr)
@@ -198,17 +206,28 @@ func (reflector *MemberReflector) read() {
 		if !memberReflectionPublic(observed) || observed.Addr().Is4() != reflector.endpoint.Addr().Is4() {
 			continue
 		}
-		token := [32]byte(data[len(memberReflectionMagic):size])
+		nonce, mac := data[:memberReflectionNonce], data[memberReflectionNonce:memberReflectionNonce+memberReflectionMAC]
 		reflector.mutex.Lock()
-		pending := reflector.pending[token]
-		if pending != nil {
+		for token, pending := range reflector.pending {
+			if !hmac.Equal(mac, memberReflectionTag(token, nonce)) {
+				continue
+			}
 			delete(reflector.pending, token)
 			if time.Now().Before(pending.deadline) {
 				pending.observed <- observed
 			}
+			break
 		}
 		reflector.mutex.Unlock()
 	}
+}
+
+// memberReflectionTag: the probe's MAC of nonce under token.
+func memberReflectionTag(token [32]byte, nonce []byte) []byte {
+	mac := hmac.New(sha256.New, token[:])
+	mac.Write([]byte(domain + "member-reflection"))
+	mac.Write(nonce)
+	return mac.Sum(nil)[:memberReflectionMAC]
 }
 
 // SendMemberReflectionProbe sends one UDP probe from the gathering socket. The
@@ -243,10 +262,13 @@ func SendMemberReflectionProbe(ctx context.Context, socket net.PacketConn, offer
 		}
 		err = errors.Join(err, socket.SetWriteDeadline(time.Time{}))
 	}()
-	var packet [len(memberReflectionMagic) + 32]byte
-	copy(packet[:], memberReflectionMagic)
-	copy(packet[len(memberReflectionMagic):], offer.Token[:])
-	count, err := socket.WriteTo(packet[:], net.UDPAddrFromAddrPort(endpoint))
+	var random [memberReflectionNonce + memberReflectionPadding]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
+	}
+	packet := append(random[:memberReflectionNonce:memberReflectionNonce], memberReflectionTag(offer.Token, random[:memberReflectionNonce])...)
+	packet = append(packet, random[memberReflectionNonce:memberReflectionNonce+int(random[memberReflectionNonce+memberReflectionPadding-1])%memberReflectionPadding]...)
+	count, err := socket.WriteTo(packet, net.UDPAddrFromAddrPort(endpoint))
 	if ctxErr := stunContextError(ctx, deadline); ctxErr != nil {
 		return ctxErr
 	}
