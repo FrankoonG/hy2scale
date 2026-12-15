@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
+	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/core/publist"
 	"github.com/FrankoonG/hy2scale/internal/pubip"
 )
@@ -58,7 +61,10 @@ func (a *App) startPublicList(ctx context.Context, apply func(*publist.List), ac
 		path = filepath.Join(a.dataDir, publist.FileName)
 	}
 	u := &publist.Updater{
-		UserAgent: "hy2scale/" + AppVersion,
+		// fetched like any Go program would, with names resolved by the
+		// public resolver (DoH), not the system's
+		UserAgent: "Go-http-client/1.1",
+		Client:    &http.Client{Transport: &http.Transport{DialContext: mesh.DialPublic, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second}},
 		Apply: func(l *publist.List) {
 			apply(l)
 			a.applyPublicList(l)
