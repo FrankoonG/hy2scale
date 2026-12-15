@@ -283,8 +283,15 @@ func directAAD(sender, recipient Tag) []byte {
 // already, a room QUIC packet or control frame takes a few random bytes,
 // and the path's own probes, answers, challenges, proofs and retirements a
 // size drawn like a data packet's (member_shape.go).
+//
+// A control packet this host fails to send at its drawn size (a local write
+// error: an MTU or a socket refusing large datagrams) is sent again small at
+// once: nothing left the host, so no observer saw the size, and a path whose
+// large writes fail locally keeps answering its small probes (its data
+// falls back per packet, writeData) instead of being taken for dead.
 func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
 	pad := 0
+	control := false
 	switch kind {
 	case directData:
 	case directRoom, directControl:
@@ -292,8 +299,18 @@ func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
 	case directAck, directRetireAck:
 		pad = answerSize(max(len(data), 1)) - len(data)
 	default:
-		pad = dataLikeSize(max(len(data), 1)) - len(data)
+		pad, control = dataLikeSize(max(len(data), 1))-len(data), true
 	}
+	err := path.writePadded(remote, kind, data, pad)
+	if err != nil && control {
+		if small := answerSize(max(len(data), 1)) - len(data); small < pad {
+			err = path.writePadded(remote, kind, data, small)
+		}
+	}
+	return err
+}
+
+func (path *directPath) writePadded(remote net.Addr, kind byte, data []byte, pad int) error {
 	plain := make([]byte, 1+len(data)+pad+2)
 	plain[0] = kind
 	copy(plain[1:], data)
