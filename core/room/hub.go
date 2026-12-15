@@ -137,9 +137,17 @@ type owner struct {
 	name  string // its key in Hub.owners / Hub.groups
 }
 
-// groupOf: the /48 an IPv6 owner ("ip:<prefix>/64") belongs to ("" = no
-// group: IPv4 addresses, users).
+// groupOf: the group an owner belongs to ("" = none: IPv4 addresses, users
+// of this node): an IPv6 owner ("ip:<prefix>/64") its /48, a user a gateway
+// stamped ("via:user:<name>@<gateway>", core/node ServeRoomMesh) that
+// gateway's users.
 func groupOf(owner string) string {
+	if u, ok := strings.CutPrefix(owner, "via:user:"); ok {
+		if i := strings.LastIndexByte(u, '@'); i >= 0 {
+			return "gw:" + u[i+1:]
+		}
+		return ""
+	}
 	s, ok := strings.CutPrefix(owner, "ip:")
 	if !ok {
 		return ""
@@ -152,9 +160,9 @@ func groupOf(owner string) string {
 	return "ip:" + g.String()
 }
 
-// memberFloor: what may wait for a member that keeps up (its queue at
-// most this) whatever its owner's members hold: an owner's slow members
-// never starve its others.
+// memberFloor: a member that keeps up (its queue at most this) may take a
+// Queue past its owner's budget: an owner's slow members never starve its
+// others.
 const memberFloor = 64 << 10
 
 type hubRoom struct {
@@ -450,10 +458,17 @@ func (h *Hub) charge(m *member, f outFrame) bool {
 	cost := int64(frameCost(f))
 	keepsUp := int64(m.queued)+cost <= memberFloor
 	mine := o.usage.Load() + cost
-	ownerOK := keepsUp || mine <= int64(h.lim.OwnerMemory) && (o.group == nil || o.group.usage.Load()+cost <= 2*int64(h.lim.OwnerMemory))
+	// a member that keeps up may go a Queue past its owner's (and group's)
+	// budget, no further: an owner's slow members never starve its others,
+	// and many members just under the floor never add up to the hub
+	limit, glimit := int64(h.lim.OwnerMemory), 2*int64(h.lim.OwnerMemory)
+	if keepsUp {
+		limit, glimit = limit+int64(h.lim.Queue), glimit+int64(h.lim.Queue)
+	}
+	ownerOK := mine <= limit && (o.group == nil || o.group.usage.Load()+cost <= glimit)
 	total := h.queued.Load() + n
 	globalOK := total <= int64(h.lim.Memory) ||
-		(keepsUp || mine <= h.ownerFloor()) && total <= int64(h.lim.Memory+h.lim.Memory/4)
+		mine <= h.ownerFloor() && total <= int64(h.lim.Memory+h.lim.Memory/4)
 	if !ownerOK || !globalOK {
 		if pl.refs.Add(-1) == 0 && !first {
 			// the entries holding it left meanwhile: its bytes go

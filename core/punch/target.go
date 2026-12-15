@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,9 @@ type Target struct {
 	// (req.From).
 	Gate        *Gate
 	Source, Key string
+	// KeyGroup: the group Key belongs to for the gate (Gate.AdmitIn; "" =
+	// KeyGroup(Key)).
+	KeyGroup string
 	// CertSHA256: the SHA-256 (hex) of the certificate Serve's listener
 	// presents, told to the initiator to pin ("" = none).
 	CertSHA256 string
@@ -65,7 +69,7 @@ func (t *Target) Handle(stream net.Conn) {
 // of the caller's own).
 func (t *Target) Answer(req Msg) Reply {
 	if t.Reflect != nil {
-		if IsReflectOp(req.Op) && t.Gate != nil && !t.Gate.AdmitReflect(t.gateKey()) {
+		if IsReflectOp(req.Op) && t.Gate != nil && !t.Gate.AdmitReflectIn(t.gateKey(), t.keyGroup()) {
 			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
 		}
 		if r, ok := t.Reflect.Serve(req); ok {
@@ -96,7 +100,7 @@ func (t *Target) Answer(req Msg) Reply {
 	release := func() {}
 	if t.Gate != nil {
 		key := t.gateKey()
-		rel, ok := t.Gate.Admit(t.Source, key)
+		rel, ok := t.Gate.AdmitIn(t.Source, key, t.keyGroup())
 		if !ok {
 			t.logf("[punch] request from %q (%s, %s): over the limits", req.From, t.Source, key)
 			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
@@ -366,6 +370,28 @@ func (t *Target) admitBirthday(release *func()) bool {
 		*release = rel
 	}
 	return ok
+}
+
+// keyGroup: the requester's group for the gate.
+func (t *Target) keyGroup() string {
+	if t.KeyGroup != "" {
+		return t.KeyGroup
+	}
+	return KeyGroup(t.gateKey())
+}
+
+// KeyGroup: the group of a requester key for the gate: a user a gateway
+// stamped ("req:user:<name>@<gateway>") is one of that gateway's
+// ("gw:<gateway>"), however many it names; "" for any other key.
+func KeyGroup(key string) string {
+	u, ok := strings.CutPrefix(key, "req:user:")
+	if !ok {
+		return ""
+	}
+	if j := strings.LastIndexByte(u, '@'); j >= 0 && j+1 < len(u) {
+		return "gw:" + u[j+1:]
+	}
+	return ""
 }
 
 // gateKey: the requester as the gate knows it (Key, else the source).

@@ -962,8 +962,9 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 		return
 	}
 	r, ok := punch.Reply{}, false
-	// the requester's identity (the user, the node, else its address)
-	if key, _ := PunchRequester(stream, m.a.node.PeerNameAt, punch.Msg{}); !m.gate.AdmitReflect(key) {
+	// the requester's identity (the user, the node, a gateway's user as it
+	// stamped it, else its address)
+	if key, _ := PunchRequester(stream, m.a.node.PeerNameAt, req); !m.gate.AdmitReflectIn(key, punch.KeyGroup(key)) {
 		r, ok = punch.Reply{Reason: punch.ErrRefused.Error(), Why: "busy"}, true
 	} else {
 		r, ok = m.refl.Serve(req)
