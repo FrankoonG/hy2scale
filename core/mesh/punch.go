@@ -463,7 +463,7 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 	allowed := signalledIPs(req.Cands, hard)
 	target := punch.Target{
 		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(nil), Birthday: punch.Birthday{Disable: !birthday},
-		Observed: plane.punchObserved(device, hard),
+		Observed: plane.punchObserved(device, hard, req.Cands),
 		Serve: func(sockets []net.PacketConn, token string, _ punch.Msg, _ time.Duration) (<-chan struct{}, error) {
 			secret, ok := punchToken(token)
 			if !ok || plane.packets.ctx.Err() != nil || !plane.validPeer(device, tag) {
@@ -662,23 +662,49 @@ func (plane *relay) hardObserved(device DeviceID, hard string) netip.Addr {
 	return claim
 }
 
-// punchObserved: the initiator's address its punch may send the birthday
-// method's packets to: its hard claim when it makes one (hardObserved), else
-// (it is easy, this side may be hard) its announced public address; none
-// without an announcement.
-func (plane *relay) punchObserved(device DeviceID, hard string) netip.Addr {
-	if hard != "" {
-		return plane.hardObserved(device, hard)
-	}
+// punchObserved: the initiator's address the birthday method's packets may
+// go to. A device that announced its public addresses (signed) is held to
+// them: its hard claim only when it is one of them (hardObserved), else
+// (it is easy, this side may be hard) the announced address. Without an
+// announcement (an embedder not announcing): its own mapping as its
+// candidates tell it (a public srflx or map one, else manual, else host);
+// a hard claim only when it is that address. Either way one address of the
+// device's own, at most as often as the device's birthday budget allows
+// (manager.birthday).
+func (plane *relay) punchObserved(device DeviceID, hard string, cands []punch.Cand) netip.Addr {
 	current := plane.current
 	current.mu.Lock()
-	known, ok := current.public[device]
+	known, announced := current.public[device]
 	current.mu.Unlock()
-	switch {
-	case !ok:
-		return netip.Addr{}
-	case known.v4.IsValid():
-		return known.v4
+	announced = announced && (known.v4.IsValid() || known.v6.IsValid())
+	if announced {
+		if hard != "" {
+			return plane.hardObserved(device, hard)
+		}
+		if known.v4.IsValid() {
+			return known.v4
+		}
+		return known.v6
 	}
-	return known.v6
+	var mapped netip.Addr
+	for _, kinds := range [][]string{{punch.KindSrflx, punch.KindMap}, {punch.KindManual}, {punch.KindHost}} {
+		for _, c := range cands {
+			a, err := netip.ParseAddrPort(c.Addr)
+			if err != nil || !slices.Contains(kinds, c.Kind) || punch.PrivateAddr(a.Addr()) || !usablePunchAddr(a, plane.punchListener() != nil) {
+				continue
+			}
+			mapped = a.Addr().Unmap().WithZone("")
+			break
+		}
+		if mapped.IsValid() {
+			break
+		}
+	}
+	if hard == "" {
+		return mapped
+	}
+	if claim, err := netip.ParseAddr(hard); err == nil && mapped.IsValid() && claim.Unmap().WithZone("") == mapped {
+		return mapped
+	}
+	return netip.Addr{}
 }

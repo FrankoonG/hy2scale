@@ -304,7 +304,13 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		// no check goes out any more; the target is told to go (bound to
 		// the address our checks were, or to where its packet came from)
 		close(stop)
-		if !answer.IsValid() {
+		switch {
+		case answer.IsValid():
+		case targetHard.IsValid() && from.AddrPort().Addr().Unmap() == targetHard:
+			// one of a hard target's birthday sockets: it takes packets
+			// bound to its address with port 0
+			answer = netip.AddrPortFrom(targetHard, 0)
+		default:
 			answer = checkDst(from.AddrPort())
 		}
 		all[i].WriteTo(key.Packet(DirGo, answer), from)
