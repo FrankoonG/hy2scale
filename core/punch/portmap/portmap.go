@@ -55,13 +55,68 @@ type Options struct {
 type Client struct {
 	o     Options
 	mu    sync.Mutex
-	known map[netip.Addr]string // gateway → the protocol that worked
-	igds  map[netip.Addr]*igd   // gateway → its discovered IGD
+	known map[netip.Addr]string   // gateway → the protocol that worked
+	igds  map[netip.Addr]*igd     // gateway → its discovered IGD
+	held  map[netip.AddrPort]bool // UPnP mappings of live leases (gateway, external port)
 }
 
 // New returns a Client; it opens nothing until used.
 func New(o Options) *Client {
-	return &Client{o: o, known: map[netip.Addr]string{}, igds: map[netip.Addr]*igd{}}
+	return &Client{o: o, known: map[netip.Addr]string{}, igds: map[netip.Addr]*igd{}, held: map[netip.AddrPort]bool{}}
+}
+
+// CleanupStale deletes the permanent UPnP mappings earlier runs on this
+// host left behind (a router taking only permanent leases keeps them when a
+// run ends without deleting them): UDP, to this host's LAN address, with
+// this package's description (or the one earlier versions used), none of a
+// live lease. It returns how many it deleted. Call it at startup.
+func (c *Client) CleanupStale(ctx context.Context) (int, error) {
+	if !c.enabled(UPnP) {
+		return 0, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*c.timeout())
+	defer cancel()
+	gw, err := c.gateway(false)
+	if err != nil {
+		return 0, err
+	}
+	src, err := c.sourceTo(ctx, gw)
+	if err != nil {
+		return 0, err
+	}
+	g, err := c.findIGD(ctx, src, gw)
+	if err != nil {
+		return 0, err
+	}
+	held := func(port uint16) bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.held[netip.AddrPortFrom(gw, port)]
+	}
+	hc := httpClient(src)
+	defer hc.CloseIdleConnections()
+	removed := 0
+	var errs []error
+	for i := range g.services {
+		s := &g.services[i]
+		ports, err := g.stale(ctx, hc, s, src, held)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, p := range ports {
+			if held(p) {
+				continue
+			}
+			if err := g.remove(ctx, s, p); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			removed++
+			c.logf("upnp: removed a stale permanent mapping of UDP %d on %s", p, gw)
+		}
+	}
+	return removed, errors.Join(errs...)
 }
 
 var errGatewayChanged = errors.New("portmap: gateway changed")
@@ -356,6 +411,9 @@ func (c *Client) mapWith(ctx context.Context, m *mapping, life time.Duration) er
 			return err
 		}
 		m.svc, m.ext, m.life, m.at = svc, netip.AddrPortFrom(ip, port), life, time.Now()
+		c.mu.Lock()
+		c.held[netip.AddrPortFrom(m.gw, port)] = true
+		c.mu.Unlock()
 		return nil
 	}
 	return fmt.Errorf("portmap: unknown protocol %q", m.proto)
@@ -409,6 +467,9 @@ func (c *Client) unmap(ctx context.Context, m *mapping) error {
 		if m.igd == nil || m.svc == nil {
 			return nil
 		}
+		c.mu.Lock()
+		delete(c.held, netip.AddrPortFrom(m.gw, m.ext.Port()))
+		c.mu.Unlock()
 		return m.igd.remove(ctx, m.svc, m.ext.Port())
 	}
 	return nil

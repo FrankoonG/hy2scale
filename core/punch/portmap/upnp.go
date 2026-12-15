@@ -29,8 +29,15 @@ const (
 	ssdpWindow  = 1500 * time.Millisecond // how long discovery listens
 	httpTimeout = 1500 * time.Millisecond
 	maxBody     = 256 << 10
-	mappingDesc = "hy2scale"
 	crlf        = "\r\n"
+	// mappingDesc: the description of our mappings, neutral text (routers
+	// show it in their pages and logs)
+	mappingDesc = "udp-portmap"
+	// legacyDesc: the description earlier versions used (their stale
+	// permanent mappings are cleaned up all the same)
+	legacyDesc = "hy2scale"
+	// maxEntries bounds the mapping table read when cleaning up
+	maxEntries = 512
 )
 
 var ssdpGroup = netip.AddrFrom4([4]byte{239, 255, 255, 250})
@@ -412,6 +419,35 @@ func (g *igd) addOn(ctx context.Context, hc *http.Client, s *igdService, local n
 		}
 	}
 	return 0, err
+}
+
+// stale lists the external ports of s's permanent UDP mappings to src with
+// one of our descriptions, skipping held. The table is read by index until
+// the router says the index is past its end.
+func (g *igd) stale(ctx context.Context, hc *http.Client, s *igdService, src netip.Addr, held func(uint16) bool) ([]uint16, error) {
+	var out []uint16
+	for i := 0; i < maxEntries; i++ {
+		f, err := soap(ctx, hc, s, "GetGenericPortMappingEntry", soapArg{"NewPortMappingIndex", strconv.Itoa(i)})
+		if err != nil {
+			if code := upnpCode(err); code == 713 || code == 714 || code == 402 {
+				return out, nil // the end of the table
+			}
+			if i == 0 {
+				return out, err
+			}
+			return out, nil
+		}
+		client, err := netip.ParseAddr(f["NewInternalClient"])
+		port, perr := strconv.ParseUint(f["NewExternalPort"], 10, 16)
+		desc := f["NewPortMappingDescription"]
+		if err != nil || perr != nil || port == 0 || client.Unmap() != src || !strings.EqualFold(f["NewProtocol"], "UDP") ||
+			strings.TrimSpace(f["NewLeaseDuration"]) != "0" || f["NewRemoteHost"] != "" ||
+			(desc != mappingDesc && desc != legacyDesc) || held(uint16(port)) {
+			continue
+		}
+		out = append(out, uint16(port))
+	}
+	return out, nil
 }
 
 func (g *igd) remove(ctx context.Context, s *igdService, ext uint16) error {
