@@ -120,7 +120,7 @@ type lazyFields struct {
 	city       string
 	asn        uint
 	sniffDone  bool
-	used       map[string]string // field → value seen, for /api/policy/test
+	used       map[string]string   // field → value seen, for /api/policy/test
 	host       map[string][]string // host field → its values (asked once)
 }
 
