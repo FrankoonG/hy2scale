@@ -184,8 +184,7 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 // openStream wraps the stream with QStream, which handles Close() properly
 func (c *clientImpl) openStream() (*utils.QStream, error) {
 	stream, err := c.conn.OpenStream()
-	var limit quic.StreamLimitReachedError
-	if errors.As(err, &limit) {
+	if streamLimitReached(err) {
 		// hy2scale: the peer's concurrent stream limit (stock servers: 1024)
 		// is reached: wait a while for a stream to close instead of failing
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -252,8 +251,12 @@ func (c *clientImpl) Close() error {
 	return nil
 }
 
-var nonPermanentErrors = []error{
-	quic.StreamLimitReachedError{},
+// streamLimitReached: quic-go returns its stream-limit error as a pointer
+// (and stock hysteria matched a value, so the case never applied).
+func streamLimitReached(err error) bool {
+	var pointer *quic.StreamLimitReachedError
+	var value quic.StreamLimitReachedError
+	return errors.As(err, &pointer) || errors.As(err, &value)
 }
 
 // wrapIfConnectionClosed checks if the error returned by quic-go
@@ -261,10 +264,8 @@ var nonPermanentErrors = []error{
 // Recoverable errors are returned as-is,
 // permanent ones are wrapped as ClosedError.
 func wrapIfConnectionClosed(err error) error {
-	for _, e := range nonPermanentErrors {
-		if errors.Is(err, e) {
-			return err
-		}
+	if streamLimitReached(err) {
+		return err
 	}
 	return coreErrs.ClosedError{Err: err}
 }
