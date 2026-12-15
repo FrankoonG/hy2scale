@@ -268,6 +268,16 @@ func (controller *Controller) Invite(id, expires string, approval bool) (string,
 	return result, classifyControlError(err)
 }
 
+// RevokeInvite makes an unused invite unusable (Manager.RevokeInvite).
+func (controller *Controller) RevokeInvite(id, token string) error {
+	if err := controller.ready(); err != nil {
+		return err
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	return classifyControlError(controller.manager.RevokeInvite(id, token))
+}
+
 func (controller *Controller) List() ([]NetworkView, error) {
 	if err := controller.ready(); err != nil {
 		return nil, err

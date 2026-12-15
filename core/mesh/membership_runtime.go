@@ -254,6 +254,8 @@ func (manager *Manager) deriveMembershipLocked(current *network) {
 	if state.Settings.Name != "" {
 		current.cfg.Name, current.id.IPv4 = state.Settings.Name, state.Settings.IPv4
 	}
+	order := current.membership.JoinOrder()
+	current.id.ipv4Order = &order
 	manager.refreshRangeClaimLocked(current)
 	var wire Identity
 	if current.ctx.Err() == nil && current.wantedEnabled && current.rangeConflict == "" && current.memberLocked(current.device) && !state.NeedsRotation &&
@@ -466,6 +468,34 @@ func (manager *Manager) IssueInviteWithApproval(id, expires string, requiresAppr
 		return "", err
 	}
 	return token, nil
+}
+
+// RevokeInvite makes an unused invite of network id unusable: a revoke entry
+// spends it in the membership (its issuer, the creator or an admin), and the
+// issuer stops serving it.
+func (manager *Manager) RevokeInvite(id, token string) error {
+	invite, err := ParseInvite(token)
+	if err != nil {
+		return ErrMembershipInvalid
+	}
+	return manager.editMembership(id, func(current *network, local *MembershipConfig, ledger *Membership) (bool, error) {
+		local.IssuedInvites = slices.DeleteFunc(local.IssuedInvites, func(candidate string) bool {
+			other, err := ParseInvite(candidate)
+			return err == nil && other.PossessionKey == invite.PossessionKey
+		})
+		if ledger.InviteSpent(invite) {
+			return true, nil
+		}
+		state := ledger.State()
+		role := state.Members[current.device]
+		if invite.NetworkID != state.NetworkID || (invite.Issuer != current.device && role != RoleCreator && role != RoleAdmin) {
+			return false, ErrMembershipForbidden
+		}
+		if _, err := ledger.RevokeInvite(current.key, invite, time.Now()); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
 func (manager *Manager) editMembership(id string, edit func(*network, *MembershipConfig, *Membership) (bool, error)) error {

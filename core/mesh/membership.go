@@ -2,6 +2,8 @@ package mesh
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,7 +12,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
@@ -29,10 +30,10 @@ const (
 	maxDERPHops     = 10
 	maxDERPHopBytes = 63
 )
-const invitePrefix = "h2i1-"
 const maxInviteTokenBytes = 16 * 1024
 
-const MaxMembershipOrdinaryEntries = 4096
+// MaxMembershipEntriesPerAuthor bounds an author's entries per epoch
+// (membership_replay.go); entries over it have no effect.
 const MaxMembershipEntriesPerAuthor = 256
 const membershipClockSkew = 5 * time.Minute
 const MaxMembershipEvents = 100
@@ -61,6 +62,9 @@ const (
 	MembershipRoleChange     MembershipKind = "role"
 	MembershipTransfer       MembershipKind = "transfer"
 	MembershipRotate         MembershipKind = "rotate"
+	// MembershipRevoke spends an unused invite (Change.Target: its
+	// possession key; Revoke: the invite) so it can no longer be used.
+	MembershipRevoke MembershipKind = "revoke"
 )
 
 type membershipRolePolicy struct {
@@ -70,14 +74,14 @@ type membershipRolePolicy struct {
 
 var membershipRolePolicies = map[MembershipRole]membershipRolePolicy{
 	RoleCreator: {
-		actions:       []MembershipKind{MembershipJoin, MembershipRemove, MembershipSettingsChange, MembershipRoleChange, MembershipTransfer, MembershipRotate},
+		actions:       []MembershipKind{MembershipJoin, MembershipRemove, MembershipSettingsChange, MembershipRoleChange, MembershipTransfer, MembershipRotate, MembershipRevoke},
 		removeTargets: []MembershipRole{RoleAdmin, RoleMember},
 	},
 	RoleAdmin: {
-		actions:       []MembershipKind{MembershipJoin, MembershipLeave, MembershipRemove, MembershipSettingsChange, MembershipRotate},
+		actions:       []MembershipKind{MembershipJoin, MembershipLeave, MembershipRemove, MembershipSettingsChange, MembershipRotate, MembershipRevoke},
 		removeTargets: []MembershipRole{RoleMember},
 	},
-	RoleMember: {actions: []MembershipKind{MembershipJoin, MembershipLeave, MembershipRotate}},
+	RoleMember: {actions: []MembershipKind{MembershipJoin, MembershipLeave, MembershipRotate, MembershipRevoke}},
 }
 
 // Allows reports a role's base permission; replay also checks the target and current state.
@@ -177,6 +181,7 @@ type MembershipEntry struct {
 	Change     MembershipChange `json:"change" yaml:"change"`
 	Join       *JoinRequest     `json:"join,omitempty" yaml:"join,omitempty"`
 	Epoch      *MembershipEpoch `json:"epoch,omitempty" yaml:"epoch,omitempty"`
+	Revoke     *Invite          `json:"revoke,omitempty" yaml:"revoke,omitempty"`
 	Signature  []byte           `json:"signature,omitempty" yaml:"signature,omitempty"`
 }
 
@@ -199,6 +204,17 @@ type membershipState struct {
 	spent      map[DeviceID]struct{}
 	maxEpoch   uint64
 	barriers   membershipAncestors
+	// membership_replay.go: the entry that set the current epoch, removals
+	// that took effect (by removed device), entries per author per epoch,
+	// the order devices joined in and the entry that admitted each.
+	epochSet *int
+	removed  map[DeviceID][]int
+	quota    map[membershipQuotaKey]int
+	joinRank map[DeviceID]int
+	joinSeq  int
+	joinedBy map[DeviceID]MembershipHash
+	// devices removed for forking their own history
+	equivocators map[DeviceID]bool
 }
 
 // MembershipEvent reports an entry's effect in the current replay. At is Unix milliseconds.
@@ -269,7 +285,7 @@ func (invite Invite) Verify() error {
 	_, founderOK := parseDevice(invite.Founder)
 	if !issuerOK || !possessionOK || !founderOK || invite.NetworkID == (RoomID{}) ||
 		invite.Issuer == invite.PossessionKey || invite.Founder == invite.PossessionKey ||
-		invite.IssuedAt <= 0 || invite.ExpiresAt <= invite.IssuedAt || !ValidDERPPaths(invite.DERP) ||
+		invite.IssuedAt <= 0 || invite.ExpiresAt <= invite.IssuedAt || !inviteShape(invite) ||
 		!validDHTBootstrap(invite.DHTBootstrap) ||
 		(invite.Settings != nil && !ValidMembershipSettings(invite.Settings)) ||
 		!ed25519.Verify(issuer, invite.signaturePayload(), invite.Signature) {
@@ -328,25 +344,53 @@ func (ledger *Membership) issueInvite(author ed25519.PrivateKey, derp []string, 
 	if err != nil {
 		return "", err
 	}
-	token := invitePrefix + base64.RawURLEncoding.EncodeToString(encoded) + "." + base64.RawURLEncoding.EncodeToString(secret[:ed25519.SeedSize])
+	token, err := sealInviteToken(secret[:ed25519.SeedSize], encoded)
+	if err != nil {
+		return "", err
+	}
 	if len(token) > maxInviteTokenBytes {
 		return "", errors.New("membership invite exceeds wire size limit")
 	}
 	return token, nil
 }
 
+// An invite token is base64url(seed || seal(invite)): the possession seed
+// and the signed invite encrypted with a key derived from the seed, so the
+// token shows no network, node or relay names and has no fixed prefix.
+
+func inviteSealKey(seed []byte) cipher.AEAD {
+	key := MembershipDerive("invite/seal", RoomID{}, seed)
+	defer clear(key[:])
+	block, _ := aes.NewCipher(key[:])
+	aead, _ := cipher.NewGCM(block)
+	return aead
+}
+
+func sealInviteToken(seed, encoded []byte) (string, error) {
+	if len(seed) != ed25519.SeedSize {
+		return "", errors.New("invalid invite seed")
+	}
+	// each invite has its own key: a fixed nonce is safe
+	sealed := inviteSealKey(seed).Seal(nil, make([]byte, 12), encoded, nil)
+	return base64.RawURLEncoding.EncodeToString(append(slices.Clone(seed), sealed...)), nil
+}
+
 func parseInviteToken(token string) (Invite, ed25519.PrivateKey, error) {
-	if len(token) > maxInviteTokenBytes || !strings.HasPrefix(token, invitePrefix) || strings.ContainsAny(token, "\r\n") {
+	token = strings.TrimSpace(token)
+	if len(token) > maxInviteTokenBytes {
 		return Invite{}, nil, errors.New("invalid membership invite token")
 	}
-	publicText, seedText, ok := strings.Cut(strings.TrimPrefix(token, invitePrefix), ".")
-	if !ok {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil || len(raw) < ed25519.SeedSize+16 {
 		return Invite{}, nil, errors.New("invalid membership invite token")
 	}
-	encoded, err := base64.RawURLEncoding.Strict().DecodeString(publicText)
+	seedBytes := raw[:ed25519.SeedSize]
+	encoded, err := inviteSealKey(seedBytes).Open(nil, make([]byte, 12), raw[ed25519.SeedSize:], nil)
 	if err != nil {
-		return Invite{}, nil, errors.New("invalid membership invite encoding")
+		return Invite{}, nil, errors.New("invalid membership invite token")
 	}
+	seedText := base64.RawURLEncoding.EncodeToString(seedBytes)
+	clear(raw)
 	var invite Invite
 	if err := json.Unmarshal(encoded, &invite); err != nil {
 		return Invite{}, nil, errors.New("invalid membership invite payload")
@@ -450,9 +494,32 @@ func ValidMembershipSettings(settings *MembershipSettings) bool {
 	return settings != nil && ValidateName(settings.Name) && membershipIPv4Capacity(settings.IPv4) != 0
 }
 
+// membershipIPv4Ranges: a network's IPv4 range lies inside one of these
+// (private and shared address space), never public or other reserved space —
+// nodes route the range to their member interface.
+var membershipIPv4Ranges = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+// ValidMembershipIPv4 reports whether prefix may be a network's IPv4 range.
+func ValidMembershipIPv4(prefix netip.Prefix) bool { return membershipIPv4Capacity(prefix) != 0 }
+
 func membershipIPv4Capacity(prefix netip.Prefix) uint64 {
 	bits := prefix.Bits()
 	if !prefix.Addr().Is4() || bits < 1 || bits > 30 || prefix.Masked() != prefix {
+		return 0
+	}
+	inside := false
+	for _, allowed := range membershipIPv4Ranges {
+		if bits >= allowed.Bits() && allowed.Contains(prefix.Addr()) {
+			inside = true
+			break
+		}
+	}
+	if !inside {
 		return 0
 	}
 	return uint64(1)<<(32-bits) - 2
@@ -505,13 +572,7 @@ func CloneMembershipEntry(entry MembershipEntry) MembershipEntry {
 	}
 	if entry.Join != nil {
 		join := *entry.Join
-		join.Invite.DERP = slices.Clone(join.Invite.DERP)
-		join.Invite.DHTBootstrap = slices.Clone(join.Invite.DHTBootstrap)
-		if join.Invite.Settings != nil {
-			settings := *join.Invite.Settings
-			join.Invite.Settings = &settings
-		}
-		join.Invite.Signature = slices.Clone(join.Invite.Signature)
+		join.Invite = cloneInvite(join.Invite)
 		join.PossessionProof = slices.Clone(join.PossessionProof)
 		join.NewcomerSignature = slices.Clone(join.NewcomerSignature)
 		entry.Join = &join
@@ -520,7 +581,23 @@ func CloneMembershipEntry(entry MembershipEntry) MembershipEntry {
 		epoch := *entry.Epoch
 		entry.Epoch = &epoch
 	}
+	if entry.Revoke != nil {
+		invite := cloneInvite(*entry.Revoke)
+		entry.Revoke = &invite
+	}
 	return entry
+}
+
+func cloneInvite(invite Invite) Invite {
+	invite.DERP = slices.Clone(invite.DERP)
+	invite.DHTBootstrap = slices.Clone(invite.DHTBootstrap)
+	invite.Lanes = slices.Clone(invite.Lanes)
+	if invite.Settings != nil {
+		settings := *invite.Settings
+		invite.Settings = &settings
+	}
+	invite.Signature = slices.Clone(invite.Signature)
+	return invite
 }
 
 func (ledger *Membership) State() MembershipState {
@@ -658,15 +735,37 @@ func (entry MembershipEntry) ValidShape() bool { return membershipEntryShape(ent
 func membershipEntryShape(entry MembershipEntry) bool {
 	if len(entry.Author) != 64 || len(entry.Change.Target) > 64 || len(entry.Change.Role) > len(RoleMember) ||
 		len(entry.Change.Kind) > len(MembershipTransfer) || len(entry.Signature) != ed25519.SignatureSize ||
-		(entry.Change.Settings != nil && len(entry.Change.Settings.Name) > 63) {
+		(entry.Change.Settings != nil && len(entry.Change.Settings.Name) > 63) || len(entry.Frontier) > membershipMaxFrontier {
 		return false
 	}
 	if entry.Join != nil {
 		request := entry.Join
-		if len(request.Newcomer) != 64 || len(request.Invite.Issuer) != 64 || len(request.Invite.Founder) != 64 ||
-			len(request.Invite.PossessionKey) != 64 || len(request.Invite.Signature) != ed25519.SignatureSize ||
-			len(request.NewcomerSignature) != ed25519.SignatureSize || len(request.PossessionProof) != ed25519.SignatureSize ||
-			!ValidDERPPaths(request.Invite.DERP) {
+		if len(request.Newcomer) != 64 || len(request.NewcomerSignature) != ed25519.SignatureSize ||
+			len(request.PossessionProof) != ed25519.SignatureSize || !inviteShape(request.Invite) {
+			return false
+		}
+	}
+	if entry.Revoke != nil && !inviteShape(*entry.Revoke) {
+		return false
+	}
+	return true
+}
+
+// Bounds of an invite's public part (in Join and Revoke entries too).
+const (
+	maxInviteDHTBootstrap = 16
+	maxInviteLaneBytes    = 256
+)
+
+func inviteShape(invite Invite) bool {
+	if len(invite.Issuer) != 64 || len(invite.Founder) != 64 || len(invite.PossessionKey) != 64 ||
+		len(invite.Signature) != ed25519.SignatureSize || !ValidDERPPaths(invite.DERP) ||
+		len(invite.DHTBootstrap) > maxInviteDHTBootstrap || len(invite.Lanes) > maxLaneAnnounce ||
+		(invite.Settings != nil && len(invite.Settings.Name) > 63) {
+		return false
+	}
+	for _, lane := range invite.Lanes {
+		if len(lane) > maxInviteLaneBytes {
 			return false
 		}
 	}
@@ -715,15 +814,6 @@ func (ledger *Membership) mergeLocked(entries []MembershipEntry, now time.Time) 
 	return nil
 }
 
-func membershipUsesQuota(kind MembershipKind) bool {
-	switch kind {
-	case MembershipJoin, MembershipSettingsChange, MembershipRoleChange, MembershipTransfer:
-		return true
-	default:
-		return false
-	}
-}
-
 type membershipAncestors []uint64
 
 func (set *membershipAncestors) grow(size int) {
@@ -759,155 +849,6 @@ func (set membershipAncestors) covers(other membershipAncestors) bool {
 
 func compareMembershipHash(left, right MembershipHash) int { return bytes.Compare(left[:], right[:]) }
 
-func replayMembershipEntries(root membershipState, records map[MembershipHash]MembershipEntry) (membershipState, []MembershipHash, []MembershipEvent, error) {
-	ordered := orderMembershipEntries(records)
-	ancestors := make([]membershipAncestors, len(ordered))
-	epochMembers := make([]map[DeviceID]MembershipRole, len(ordered))
-	indices := make(map[MembershipHash]int, len(ordered))
-	remaining := make(map[MembershipHash]int)
-	for _, item := range ordered {
-		for _, dependency := range item.entry.Frontier {
-			remaining[dependency]++
-		}
-	}
-	states := make(map[MembershipHash]membershipState)
-	authorCounts := make(map[DeviceID]int)
-	ordinaryCount := 0
-	frontier := make(map[MembershipHash]struct{})
-	merged := root
-	events := make([]MembershipEvent, 0, min(len(ordered), MaxMembershipEvents))
-	for index, item := range ordered {
-		entry := item.entry
-		causal := root
-		var dependencies membershipAncestors
-		var previous MembershipHash
-		for _, dependency := range entry.Frontier {
-			ancestor, ok := indices[dependency]
-			if !ok || compareMembershipHash(dependency, previous) <= 0 {
-				return membershipState{}, nil, nil, errors.New("missing, duplicate, or unordered membership dependency")
-			}
-			previous = dependency
-			dependencies.union(ancestors[ancestor])
-			delete(frontier, dependency)
-		}
-		for _, dependency := range entry.Frontier {
-			if dependencies.has(indices[dependency]) {
-				return membershipState{}, nil, nil, errors.New("membership frontier contains a non-tip dependency")
-			}
-		}
-		for _, dependency := range entry.Frontier {
-			dependencies.add(indices[dependency])
-		}
-		ancestors[index] = dependencies
-		switch len(entry.Frontier) {
-		case 0:
-		case 1:
-			causal = states[entry.Frontier[0]]
-		default:
-			for ancestor := range index {
-				if dependencies.has(ancestor) {
-					causal, _ = projectMembershipEntry(causal, ordered[ancestor], ancestor, &ancestors[ancestor], epochMembers[ancestor])
-				}
-			}
-		}
-		for _, dependency := range entry.Frontier {
-			remaining[dependency]--
-			if remaining[dependency] == 0 {
-				delete(states, dependency)
-			}
-		}
-		public, ok := parseDevice(entry.Author)
-		if !ok || !ed25519.Verify(public, entry.signaturePayload(), entry.Signature) {
-			return membershipState{}, nil, nil, errors.New("invalid membership entry signature")
-		}
-		if !validMembershipClock(causal, entry) {
-			return membershipState{}, nil, nil, errors.New("wrong membership parent or logical clock")
-		}
-		if entry.PriorEpoch != causal.Epoch.Commitment {
-			return membershipState{}, nil, nil, errors.New("wrong membership prior epoch")
-		}
-		next, rotates, err := applyMembershipChange(causal, entry, true)
-		if err == nil {
-			err = validateMembershipEpoch(next, entry.Epoch, rotates)
-		}
-		if err != nil {
-			return membershipState{}, nil, nil, fmt.Errorf("invalid causal membership entry: %w", err)
-		}
-		if rotates {
-			epochMembers[index] = next.Members
-		}
-		if membershipUsesQuota(entry.Change.Kind) {
-			ordinaryCount++
-			if ordinaryCount > MaxMembershipOrdinaryEntries {
-				return membershipState{}, nil, nil, errors.New("membership ordinary history limit reached")
-			}
-			authorCounts[entry.Author]++
-			if authorCounts[entry.Author] > MaxMembershipEntriesPerAuthor {
-				return membershipState{}, nil, nil, errors.New("membership author history limit reached")
-			}
-		}
-		if remaining[item.hash] > 0 {
-			states[item.hash], _ = projectMembershipEntry(causal, item, index, &ancestors[index], epochMembers[index])
-		}
-		merged, err = projectMembershipEntry(merged, item, index, &ancestors[index], epochMembers[index])
-		if err == nil && (entry.Change.Kind == MembershipRemove || entry.Change.Kind == MembershipLeave) {
-			if merged.departures == nil {
-				merged.departures = make(map[DeviceID]MembershipHash)
-			}
-			merged.departures[entry.Change.Target] = item.hash
-		}
-		if index >= len(ordered)-MaxMembershipEvents {
-			event := MembershipEvent{Kind: entry.Change.Kind, Author: entry.Author, Target: entry.Change.Target,
-				At: entry.Clock.Physical, Valid: err == nil}
-			if err != nil {
-				event.Reason = err.Error()
-			}
-			events = append(events, event)
-		}
-		indices[item.hash] = index
-		frontier[item.hash] = struct{}{}
-	}
-	tips := slices.Collect(maps.Keys(frontier))
-	slices.SortFunc(tips, compareMembershipHash)
-	merged.Revision = sha256.Sum256(membershipPayload("revision", tips))
-	slices.Reverse(events)
-	return merged, tips, events, nil
-}
-
-// projectMembershipEntry accumulates membership-changing key forks as causal
-// barriers, even when their membership change loses global replay. A candidate
-// key must observe every earlier barrier and seal to the exact projected roster.
-// Explicit reconciliations are not barriers: concurrent safe rotations resolve
-// by replay order without triggering another round of rotations.
-func projectMembershipEntry(parent membershipState, item membershipEntryRef, index int, ancestors *membershipAncestors, causalMembers map[DeviceID]MembershipRole) (membershipState, error) {
-	entry := item.entry
-	state, _, err := applyMembershipChange(parent, entry, false)
-	if err != nil {
-		state = parent
-	}
-	state.Head, state.Clock = item.hash, entry.Clock
-	if err == nil && entry.Change.Kind == MembershipLeave {
-		state.barriers = slices.Clone(state.barriers)
-		state.barriers.add(index)
-		state.NeedsRotation = true
-	}
-	if entry.Epoch != nil {
-		state.maxEpoch = max(state.maxEpoch, entry.Epoch.Number)
-		usable := err == nil && ancestors.covers(state.barriers) && epochMembersMatch(state.Members, causalMembers) && entry.Epoch.Number >= state.Epoch.Number
-		if usable {
-			state.Epoch, state.NeedsRotation = *entry.Epoch, false
-		}
-		if entry.Change.Kind != MembershipRotate {
-			state.barriers = slices.Clone(state.barriers)
-			state.barriers.add(index)
-			state.NeedsRotation = !usable
-		} else if err == nil && !usable {
-			err = errors.New("rotation does not cover projected membership and key history")
-		}
-	}
-	return state, err
-}
-
 func validMembershipClock(parent membershipState, entry MembershipEntry) bool {
 	return entry.NetworkID == parent.NetworkID && entry.Parent == parent.Head && entry.Clock.Physical > 0 &&
 		entry.Clock.compare(parent.Clock) > 0 &&
@@ -917,7 +858,9 @@ func validMembershipClock(parent membershipState, entry MembershipEntry) bool {
 
 func applyMembershipChange(parent membershipState, entry MembershipEntry, verifyProof bool) (membershipState, bool, error) {
 	state, change := parent, entry.Change
-	state.Clock = entry.Clock
+	if entry.Clock.compare(state.Clock) > 0 {
+		state.Clock = entry.Clock
+	}
 	if parent.Head == (MembershipHash{}) {
 		if change.Kind != MembershipGenesis || entry.Author != parent.Founder || entry.Nonce == ([32]byte{}) ||
 			membershipNetworkID(parent.Founder, entry.Nonce) != entry.NetworkID || change.Target != "" ||
@@ -936,7 +879,7 @@ func applyMembershipChange(parent membershipState, entry MembershipEntry, verify
 	if author == "" {
 		return membershipState{}, false, errors.New("author is not an active member")
 	}
-	if entry.Nonce != ([32]byte{}) || (change.Kind != MembershipJoin && entry.Join != nil) ||
+	if entry.Nonce != ([32]byte{}) || (change.Kind != MembershipJoin && entry.Join != nil) || (change.Kind != MembershipRevoke && entry.Revoke != nil) ||
 		(change.Kind != MembershipSettingsChange && change.Settings != nil) || (change.Kind != MembershipRoleChange && change.Role != "") {
 		return membershipState{}, false, errors.New("unexpected membership entry fields")
 	}
@@ -1009,10 +952,31 @@ func applyMembershipChange(parent membershipState, entry MembershipEntry, verify
 		state.Members[change.Target] = RoleCreator
 		state.Owner = change.Target
 	case MembershipRotate:
-		if change.Target != "" || verifyProof && !parent.NeedsRotation {
+		// Any member when the membership requires it; the creator and
+		// admins at any time (a network whose key went missing recovers).
+		if change.Target != "" || verifyProof && !parent.NeedsRotation && author != RoleCreator && author != RoleAdmin {
 			return membershipState{}, false, denied
 		}
 		return state, true, nil
+	case MembershipRevoke:
+		revoked := entry.Revoke
+		if revoked == nil || change.Target != revoked.PossessionKey || revoked.NetworkID != parent.NetworkID ||
+			revoked.Founder != parent.Founder || (entry.Author != revoked.Issuer && author != RoleCreator && author != RoleAdmin) {
+			return membershipState{}, false, denied
+		}
+		if _, spent := parent.spent[revoked.PossessionKey]; spent {
+			return membershipState{}, false, errors.New("invite already spent")
+		}
+		if verifyProof {
+			if err := revoked.Verify(); err != nil {
+				return membershipState{}, false, err
+			}
+		}
+		state.spent = maps.Clone(parent.spent)
+		if state.spent == nil {
+			state.spent = make(map[DeviceID]struct{})
+		}
+		state.spent[revoked.PossessionKey] = struct{}{}
 	default:
 		return membershipState{}, false, denied
 	}
@@ -1081,16 +1045,31 @@ func (ledger *Membership) appendLocked(author ed25519.PrivateKey, entry Membersh
 	if err != nil {
 		return MembershipEntry{}, err
 	}
-	entry.NetworkID = ledger.state.NetworkID
-	entry.Parent = ledger.state.Head
-	entry.PriorEpoch = ledger.state.Epoch.Commitment
-	entry.Frontier = ledger.frontier
-	entry.Clock, err = membershipTick(ledger.state.Clock, now)
+	// An entry names at most membershipMaxFrontier tips; with more (many
+	// concurrent branches) it covers the first ones and sees only them, and a
+	// later entry covers the rest.
+	base, frontier := ledger.state, ledger.frontier
+	if len(frontier) > membershipMaxFrontier {
+		root := EmptyMembership(ledger.state.NetworkID, ledger.state.Founder).state
+		_, _, _, graph, err := replayMembershipGraph(root, ledger.entries)
+		if err != nil {
+			return MembershipEntry{}, err
+		}
+		frontier = graph.partialFrontier(ledger.frontier, entry.Author)
+		if base, err = graph.subsetState(root, frontier); err != nil {
+			return MembershipEntry{}, err
+		}
+	}
+	entry.NetworkID = base.NetworkID
+	entry.Parent = base.Head
+	entry.PriorEpoch = base.Epoch.Commitment
+	entry.Frontier = frontier
+	entry.Clock, err = membershipTick(base.Clock, now)
 	if err != nil {
 		return MembershipEntry{}, err
 	}
 	entry = CloneMembershipEntry(entry)
-	state, rotates, err := applyMembershipChange(ledger.state, entry, true)
+	state, rotates, err := applyMembershipChange(base, entry, true)
 	if err != nil {
 		return MembershipEntry{}, err
 	}
@@ -1138,30 +1117,36 @@ func (ledger *Membership) ProvesLobbyAdmissionEntry(admitter, newcomer DeviceID,
 			entry.Author == admitter && entry.Join.Newcomer == newcomer && entry.Join.Invite.ID() == invite &&
 			(hash == (MembershipHash{}) || entry.Hash() == hash)
 	}
-	found := false
-	for _, entry := range ledger.entries {
-		if exactJoin(entry) {
-			found = true
-			break
+	// the entry that admitted the newcomer in the replay
+	entry, ok := ledger.entries[ledger.state.joinedBy[newcomer]]
+	return ok && exactJoin(entry)
+}
+
+// JoinOrder: the position each current member joined at in the replay (the
+// founder first); earlier members keep their IPv4 address on a conflict.
+func (ledger *Membership) JoinOrder() map[DeviceID]int {
+	ledger.mu.RLock()
+	defer ledger.mu.RUnlock()
+	order := make(map[DeviceID]int, len(ledger.state.Members))
+	for device := range ledger.state.Members {
+		if rank, ok := ledger.state.joinRank[device]; ok {
+			order[device] = rank
 		}
 	}
-	if !found {
-		return false
+	return order
+}
+
+// RevokeInvite spends an unused invite of this network (its issuer, the
+// creator or an admin) so it can no longer be used.
+func (ledger *Membership) RevokeInvite(author ed25519.PrivateKey, invite Invite, now time.Time) (MembershipEntry, error) {
+	if err := invite.Verify(); err != nil {
+		return MembershipEntry{}, err
 	}
-	projected := EmptyMembership(ledger.state.NetworkID, ledger.state.Founder).state
-	matched := false
-	for _, item := range orderMembershipEntries(ledger.entries) {
-		next, _, err := applyMembershipChange(projected, item.entry, false)
-		if err != nil {
-			continue
-		}
-		if projected.HasMember(newcomer) != next.HasMember(newcomer) {
-			matched = exactJoin(item.entry)
-		}
-		next.Head = item.hash
-		projected = next
-	}
-	return matched
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	revoked := cloneInvite(invite)
+	return ledger.appendLocked(author, MembershipEntry{Change: MembershipChange{Kind: MembershipRevoke, Target: invite.PossessionKey},
+		Revoke: &revoked}, now)
 }
 
 func ValidateName(name string) bool {

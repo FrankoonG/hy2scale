@@ -24,6 +24,16 @@ type Identity struct {
 	IPv6   netip.Prefix
 	auth   [32]byte
 	frame  [32]byte
+	// ipv4Order: the order members joined in (membership replay); on an
+	// IPv4 conflict the earlier member keeps the address
+	ipv4Order *map[DeviceID]int
+}
+
+// WithJoinOrder: id with the order members joined in (Membership.JoinOrder),
+// which settles contested IPv4 addresses in AllocateIPv4.
+func (id Identity) WithJoinOrder(order map[DeviceID]int) Identity {
+	id.ipv4Order = &order
+	return id
 }
 
 func randomSeed() string {

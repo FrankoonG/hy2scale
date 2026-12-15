@@ -48,6 +48,9 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			current.mu.Lock()
 			defer current.mu.Unlock()
 			state := current.membership.State()
+			if manager.keyRecoveryDueLocked(current, state, time.Now()) {
+				state.NeedsRotation = true // the election runs to rekey
+			}
 			return state, manager.rotationReadyLocked(current, state)
 		}
 		hooks.Rotate = func(revision MembershipHash, now time.Time) {

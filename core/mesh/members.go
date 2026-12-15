@@ -161,7 +161,24 @@ func (id Identity) AllocateIPv4(records []Record) map[DeviceID]netip.Addr {
 		return result
 	}
 	ordered := slices.Clone(records)
-	slices.SortFunc(ordered, func(left, right Record) int { return cmp.Compare(left.Device, right.Device) })
+	// The earlier member wins a contested address: a device cannot take
+	// another's address by choosing a smaller device ID.
+	var order map[DeviceID]int
+	if id.ipv4Order != nil {
+		order = *id.ipv4Order
+	}
+	rank := func(device DeviceID) int {
+		if position, ok := order[device]; ok {
+			return position
+		}
+		return int(^uint(0) >> 1)
+	}
+	slices.SortFunc(ordered, func(left, right Record) int {
+		if byOrder := cmp.Compare(rank(left.Device), rank(right.Device)); byOrder != 0 {
+			return byOrder
+		}
+		return cmp.Compare(left.Device, right.Device)
+	})
 	occupied := make(map[netip.Addr]bool)
 	var collisions []Record
 	seen := make(map[DeviceID]bool)
