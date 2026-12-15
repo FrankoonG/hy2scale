@@ -108,17 +108,25 @@ func (conn *topicConn) Watch(ctx context.Context, topics []string) error {
 			delete(conn.sessions, name)
 		}
 	}
+	// topics come most important first; one the lane will not open (a
+	// broker's session limit, a rejected subscription) is left out, and the
+	// connection fails only when it carries none
+	var failure error
 	for _, name := range topics {
 		if conn.sessions[name] != nil {
 			continue
 		}
 		session, err := conn.lane.Open(ctx, LaneTopic{Name: name})
 		if err != nil {
-			return err
+			failure = err
+			continue
 		}
 		readCtx, stop := context.WithCancel(context.Background())
 		conn.sessions[name] = &topicConnSession{session: session, stop: stop}
 		go conn.read(readCtx, name, session)
+	}
+	if failure != nil && len(conn.sessions) == 0 {
+		return failure
 	}
 	return nil
 }

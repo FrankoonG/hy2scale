@@ -18,8 +18,7 @@ type publicTransport struct {
 	mu        sync.Mutex
 	lanes     map[string]Lane
 	hubs      map[string]*laneHub
-	failing   map[string]time.Time // relays failing since (cleared on success)
-	jammed    map[string]time.Time // relays whose topics were flooded
+	failing   map[string]*laneFailure // relays failing (cleared on success)
 	stop      context.CancelFunc
 	directory atomic.Pointer[DHTDirectory]
 }
@@ -55,6 +54,7 @@ func (manager *Manager) SetPublicRendezvous(catalog *PublicCatalog, factory func
 	public := &publicTransport{catalog: catalog, newLane: factory, ctx: ctx, lanes: make(map[string]Lane), stop: stop}
 	manager.publicLanes.Store(public)
 	manager.runtimeWorkers.Go(func() { manager.runPublicDirectory(ctx, public, directoryOptions) })
+	manager.runtimeWorkers.Go(public.probeRelays)
 }
 
 // publicActive: the device uses public rendezvous now (not turned off, some
@@ -75,13 +75,25 @@ type publicRoom struct {
 	stop  context.CancelFunc
 }
 
-// publicRankScope: the key a network ranks relays by. Every scope of the
-// network (lobbies of all epochs, mailboxes, the data room, invites) uses the
-// relays it ranks first, so a device uses the same one or two relays for the
-// whole network, a joiner (who knows the network id from the invite) and a
-// member back from a long absence (still on an old epoch) find them too.
-func publicRankScope(network RoomID) RendezvousScope {
-	return RendezvousScope{Secret: sha256.Sum256(append([]byte(domain+"public-rank/"), network[:]...))}
+// publicRankScope: the key relays are ranked by, the same on every device and
+// for every network, so a device uses the same one or two relays for all its
+// networks and scopes (lobbies of all epochs, mailboxes, data rooms,
+// invites), and its peers, joiners and members back from a long absence pick
+// the same ones.
+var publicRankScope = RendezvousScope{Secret: sha256.Sum256([]byte(domain + "public-rank/device"))}
+
+// probeRelays probes down relays while the transport runs.
+func (public *publicTransport) probeRelays() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-public.ctx.Done():
+			return
+		case now := <-ticker.C:
+			public.probeDown(now)
+		}
+	}
 }
 
 func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicRoute]publicRoom, scopes []RendezvousScope, wireID Identity, now time.Time) {
@@ -98,12 +110,8 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 		}
 		current.mu.Lock()
 		hints := current.laneHintsLocked(now)
-		var networkID RoomID
-		if current.membership != nil {
-			networkID = current.membership.State().NetworkID
-		}
 		current.mu.Unlock()
-		own := public.chooseLanes(active, nil, publicRankScope(networkID), now)
+		own := public.chooseLanes(active, nil, publicRankScope, now)
 		// the relays this device announces (presence, invites)
 		if wireID.RoomID != (RoomID{}) && current.publicWantedLocked() {
 			for _, endpoint := range own {

@@ -1,10 +1,13 @@
 package mesh
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,17 +15,18 @@ import (
 
 // A laneHub is this device's one connection to one relay. Every public room
 // (lobbies, mailboxes, data rooms, of every network) using the relay is
-// carried on it: the hub watches the union of their topics and hands each
-// received message to the rooms of its topic. The rooms authenticate frames
-// themselves and report those that fail; a relay whose topics are flooded with
-// unauthentic frames is marked jammed, so members move to the next relay.
+// carried on it: the hub watches the union of their topics, most important
+// first (a lane may cap how many it carries), and hands each received message
+// to the rooms of its topic. Rooms authenticate frames themselves; frames
+// that fail cost a decryption and nothing else. A connection that ends soon
+// after it came up is redialled with a growing delay.
 const (
 	hubIdle        = 30 * time.Second // no rooms this long: the connection closes
-	hubJamWindow   = 10 * time.Second
-	hubJamFrames   = 256 // unauthentic frames in a window that mark the relay jammed
-	hubJamRatio    = 8   // ... when they outnumber authentic ones this many times
 	hubRoomQueue   = 256
 	hubOpenTimeout = 15 * time.Second
+	hubRedialMin   = 2 * time.Second
+	hubRedialMax   = 30 * time.Second
+	hubLongSession = time.Minute // a session this long resets the redial delay
 )
 
 var errLaneNotConnected = errors.New("public lane not connected")
@@ -38,15 +42,12 @@ type laneHub struct {
 	mu         sync.Mutex
 	rooms      map[*publicLobby]struct{}
 	byTopic    map[string][]*publicLobby
-	watched    []string
+	watched    []string // sorted
 	conn       LaneConn
 	changed    chan struct{} // closed and replaced when conn or watched change
 	wake       chan struct{}
 	emptySince time.Time
 	generation atomic.Uint64
-
-	bad, good   atomic.Int64
-	windowStart time.Time
 }
 
 func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicEndpoint, lane Lane) *laneHub {
@@ -99,7 +100,8 @@ func (hub *laneHub) waitWatching(ctx context.Context, topic string) error {
 	defer cancel()
 	for {
 		hub.mu.Lock()
-		ready := hub.conn != nil && slices.Contains(hub.watched, topic)
+		_, watching := slices.BinarySearch(hub.watched, topic)
+		ready := hub.conn != nil && watching
 		changed := hub.changed
 		hub.mu.Unlock()
 		if ready {
@@ -118,7 +120,7 @@ func (hub *laneHub) waitWatching(ctx context.Context, topic string) error {
 func (hub *laneHub) publish(ctx context.Context, topic string, data []byte) error {
 	hub.mu.Lock()
 	conn := hub.conn
-	watching := slices.Contains(hub.watched, topic)
+	_, watching := slices.BinarySearch(hub.watched, topic)
 	hub.mu.Unlock()
 	if conn == nil {
 		return errLaneNotConnected
@@ -133,18 +135,11 @@ func (hub *laneHub) publish(ctx context.Context, topic string, data []byte) erro
 	return conn.Publish(ctx, topic, data)
 }
 
-func (hub *laneHub) noteFrame(authentic bool) {
-	if authentic {
-		hub.good.Add(1)
-	} else {
-		hub.bad.Add(1)
-	}
-}
-
 func (hub *laneHub) run() {
 	defer close(hub.done)
 	defer hub.closeRooms()
-	delay := 2 * time.Second
+	defer hub.forget()
+	delay := hubRedialMin
 	for hub.ctx.Err() == nil {
 		if hub.idle() {
 			hub.cancel()
@@ -154,12 +149,9 @@ func (hub *laneHub) run() {
 		conn, err := hub.connect()
 		if err == nil {
 			err = hub.serve(conn, start)
-			if err == nil {
-				delay = 2 * time.Second
-				if time.Since(start) < time.Minute {
-					delay = 4 * time.Second
-				}
-			}
+		}
+		if err == nil && time.Since(start) >= hubLongSession {
+			delay = hubRedialMin
 		}
 		if err != nil && hub.ctx.Err() == nil && hub.owner != nil {
 			message := "connection unavailable"
@@ -167,7 +159,7 @@ func (hub *laneHub) run() {
 				message = "rate limited"
 			}
 			hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{Error: message})
-			hub.owner.noteLaneResult(hub.endpoint.ID, false, time.Now())
+			hub.owner.noteLaneResult(hub.endpoint, false, time.Now())
 		}
 		timer := time.NewTimer(delay + rand.N(delay/2))
 		select {
@@ -175,9 +167,26 @@ func (hub *laneHub) run() {
 		case <-timer.C:
 		}
 		timer.Stop()
-		if err != nil {
-			delay = min(delay*2, time.Minute)
+		// failures, and sessions that end soon after they began, back off
+		if err != nil || time.Since(start) < hubLongSession {
+			delay = min(delay*2, hubRedialMax)
 		}
+	}
+}
+
+// forget drops what was kept for a relay a member announced (not one this
+// device lists) once its hub is gone.
+func (hub *laneHub) forget() {
+	if hub.owner == nil || !strings.HasPrefix(hub.endpoint.ID, "hint-") {
+		return
+	}
+	public := hub.owner
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	if public.hubs[hub.endpoint.ID] == hub {
+		delete(public.hubs, hub.endpoint.ID)
+		delete(public.lanes, hub.endpoint.ID)
+		delete(public.failing, hub.endpoint.ID)
 	}
 }
 
@@ -187,9 +196,19 @@ func (hub *laneHub) idle() bool {
 	return len(hub.rooms) == 0 && time.Since(hub.emptySince) >= hubIdle
 }
 
+var errLaneAddress = errors.New("relay name resolves to a local address")
+
 func (hub *laneHub) connect() (LaneConn, error) {
 	ctx, cancel := context.WithTimeout(hub.ctx, hubOpenTimeout)
 	defer cancel()
+	if strings.HasPrefix(hub.endpoint.ID, "hint-") {
+		// an announced relay must not lead this device to its own network
+		if host := publicEndpointHost(hub.endpoint); host != "" {
+			if ips, err := lookupPublicHost(ctx, "ip", host); err == nil && slices.ContainsFunc(ips, func(ip netip.Addr) bool { return !publicIP(ip) }) {
+				return nil, errLaneAddress
+			}
+		}
+	}
 	conn, err := ConnectLane(ctx, hub.lane)
 	if err != nil {
 		return nil, err
@@ -198,6 +217,13 @@ func (hub *laneHub) connect() (LaneConn, error) {
 		return nil, errLaneNotConnected
 	}
 	return conn, nil
+}
+
+// publicIP: an address a public service may have (not loopback, private,
+// link-local, shared (CGNAT), unspecified or multicast).
+func publicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
 }
 
 // serve runs one connection; it is healthy once it watches some topic.
@@ -227,9 +253,6 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 		hub.mu.Unlock()
 		_ = conn.Close()
 	}()
-	hub.windowStart = time.Now()
-	hub.bad.Store(0)
-	hub.good.Store(0)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	healthy := false
@@ -249,10 +272,9 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 			if hub.owner != nil {
 				stamp, latency := time.Now(), time.Since(started).Milliseconds()
 				hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
-				hub.owner.noteLaneResult(hub.endpoint.ID, true, stamp)
+				hub.owner.noteLaneResult(hub.endpoint, true, stamp)
 			}
 		}
-		hub.checkJam(now)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -267,13 +289,19 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 	}
 }
 
-// rewatch watches the topics the rooms want now.
+// rewatch watches the topics the rooms want now, most important first.
 func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) error {
 	hub.mu.Lock()
 	byTopic := make(map[string][]*publicLobby)
+	rank := make(map[string]int)
 	for room := range hub.rooms {
-		for _, topic := range room.topics(now) {
+		for index, topic := range room.topics(now) {
 			byTopic[topic] = append(byTopic[topic], room)
+			// the current period's topic before the overlapping ones
+			order := 2*room.priority() + min(index, 1)
+			if previous, ok := rank[topic]; !ok || order < previous {
+				rank[topic] = order
+			}
 		}
 	}
 	wanted := make([]string, 0, len(byTopic))
@@ -288,7 +316,9 @@ func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) e
 	if same {
 		return nil
 	}
-	if err := conn.Watch(ctx, wanted); err != nil {
+	ordered := slices.Clone(wanted)
+	slices.SortStableFunc(ordered, func(a, b string) int { return cmp.Compare(rank[a], rank[b]) })
+	if err := conn.Watch(ctx, ordered); err != nil {
 		return err
 	}
 	hub.mu.Lock()
@@ -313,17 +343,6 @@ func (hub *laneHub) dispatch(message LaneMessage) {
 	hub.mu.Unlock()
 }
 
-func (hub *laneHub) checkJam(now time.Time) {
-	if now.Sub(hub.windowStart) < hubJamWindow {
-		return
-	}
-	bad, good := hub.bad.Swap(0), hub.good.Swap(0)
-	hub.windowStart = now
-	if hub.owner != nil && bad >= hubJamFrames && bad > hubJamRatio*good {
-		hub.owner.noteJam(hub.endpoint.ID, now)
-	}
-}
-
 func (hub *laneHub) closeRooms() {
 	hub.mu.Lock()
 	rooms := make([]*publicLobby, 0, len(hub.rooms))
@@ -336,6 +355,28 @@ func (hub *laneHub) closeRooms() {
 	}
 }
 
+// laneFor returns the lane of endpoint, creating it if needed.
+func (public *publicTransport) laneFor(endpoint PublicEndpoint) (Lane, error) {
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	return public.laneLocked(endpoint)
+}
+
+func (public *publicTransport) laneLocked(endpoint PublicEndpoint) (Lane, error) {
+	if lane := public.lanes[endpoint.ID]; lane != nil {
+		return lane, nil
+	}
+	lane, err := public.newLane(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if lane == nil {
+		return nil, errLaneNotConnected
+	}
+	public.lanes[endpoint.ID] = lane
+	return lane, nil
+}
+
 // hub returns the live hub for endpoint, starting one if needed.
 func (public *publicTransport) hub(endpoint PublicEndpoint) (*laneHub, error) {
 	public.mu.Lock()
@@ -343,17 +384,9 @@ func (public *publicTransport) hub(endpoint PublicEndpoint) (*laneHub, error) {
 	if hub := public.hubs[endpoint.ID]; hub != nil && hub.ctx.Err() == nil {
 		return hub, nil
 	}
-	lane := public.lanes[endpoint.ID]
-	if lane == nil {
-		var err error
-		lane, err = public.newLane(endpoint)
-		if err != nil {
-			return nil, err
-		}
-		if lane == nil {
-			return nil, errLaneNotConnected
-		}
-		public.lanes[endpoint.ID] = lane
+	lane, err := public.laneLocked(endpoint)
+	if err != nil {
+		return nil, err
 	}
 	if public.hubs == nil {
 		public.hubs = make(map[string]*laneHub)
@@ -361,26 +394,4 @@ func (public *publicTransport) hub(endpoint PublicEndpoint) (*laneHub, error) {
 	hub := newLaneHub(public.ctx, public, endpoint, lane)
 	public.hubs[endpoint.ID] = hub
 	return hub, nil
-}
-
-const publicJamFor = 10 * time.Minute
-
-func (public *publicTransport) noteJam(id string, now time.Time) {
-	public.mu.Lock()
-	defer public.mu.Unlock()
-	if public.jammed == nil {
-		public.jammed = make(map[string]time.Time)
-	}
-	public.jammed[id] = now
-}
-
-func (public *publicTransport) isJammed(id string, now time.Time) bool {
-	public.mu.Lock()
-	defer public.mu.Unlock()
-	since, ok := public.jammed[id]
-	if ok && now.Sub(since) >= publicJamFor {
-		delete(public.jammed, id)
-		return false
-	}
-	return ok
 }
