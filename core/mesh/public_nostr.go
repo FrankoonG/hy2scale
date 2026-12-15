@@ -234,7 +234,7 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1), watchGate: make(chan struct{}, 1),
 		topics: make(map[string]bool), acks: make(map[string]chan error), clients: make(map[string][2][32]byte),
 		keys: make(map[string]nostrKeyRole), pending: make(map[string]chan error),
-		correspondents: make(map[string]map[string]time.Time), newKeys: rate.NewLimiter(nostrConnRate, nostrConnBurst),
+		correspondents: make(map[string]map[string]time.Time), newKeys: nostrConnBudget(), strangers: rate.NewLimiter(nostrStrangerConnRate, 2*nostrStrangerConnRate),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -312,6 +312,7 @@ type nostrConn struct {
 	terminal, closeErr error
 	okMisses           atomic.Int32
 	newKeys            *rate.Limiter // this connection's share of the ECDH budget
+	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
 
 	mu             sync.Mutex
 	topics         map[string]bool
@@ -419,7 +420,7 @@ func (conn *nostrConn) clientKeyLocked(topic string) ([32]byte, [32]byte, error)
 	if pair, ok := conn.clients[topic]; ok {
 		return pair[0], pair[1], nil
 	}
-	secret, public, err := newNostrClientKey(conn.lane.crypto)
+	secret, public, err := newNostrClientKey(conn.lane.crypto, topic)
 	if err != nil {
 		return secret, public, err
 	}
@@ -718,6 +719,10 @@ func (conn *nostrConn) anyOpen() bool {
 // once; a key replayed with junk content then costs no new ECDH). A flood of
 // fresh keys churns probation only.
 //
+// A new author with the members' mark (nostrClientMarked) or the topic key
+// takes the budgets below; any other takes a small strangers' budget, so
+// outsiders' fresh keys do not crowd out a member's first frame.
+//
 // An author not yet known costs an ECDH from two budgets: its connection's
 // (a relay flooding one connection spends only that one's) within the
 // node's, both sized by the ECDH cost measured on this device (at most a
@@ -727,27 +732,66 @@ var nostrConversations = conversationTiers{
 }
 
 var (
-	nostrBudgetOnce            sync.Once
-	nostrNewKeys               *rate.Limiter
-	nostrConnRate              rate.Limit
-	nostrConnBurst, nostrBurst int
+	nostrBudgetOnce sync.Once
+	nostrBudgetMu   sync.Mutex
+	nostrNewKeys    *rate.Limiter
+	nostrConnRate   rate.Limit
+	nostrConnBurst  int
 )
 
-// nostrBudgets sizes the ECDH budgets from the measured cost of one.
+// nostrBudgets sizes the ECDH budgets from the measured cost of one (after
+// an untimed first call, which builds the library's tables; the median of a
+// few), measured again a minute later, once the process has settled.
 func nostrBudgets(crypto NostrCrypto) {
 	nostrBudgetOnce.Do(func() {
-		var secret, peer [32]byte
-		secret[31], peer = 1, [32]byte{0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98}
-		start := time.Now()
-		const samples = 4
-		for range samples {
-			_, _ = nip44Conversation(crypto, secret, peer)
-		}
-		cost := max(time.Since(start)/samples, 10*time.Microsecond)
-		node := min(100, max(10, float64(100*time.Millisecond)/float64(cost)))
-		nostrNewKeys = rate.NewLimiter(rate.Limit(node), int(2*node))
-		nostrConnRate, nostrConnBurst, nostrBurst = rate.Limit(node/3), int(2*node/3), int(2*node)
+		nostrSizeBudgets(crypto)
+		time.AfterFunc(time.Minute, func() { nostrSizeBudgets(crypto) })
 	})
+}
+
+func nostrSizeBudgets(crypto NostrCrypto) {
+	var secret, peer [32]byte
+	secret[31], peer = 1, [32]byte{0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98}
+	_, _ = nip44Conversation(crypto, secret, peer)
+	var costs [5]time.Duration
+	for i := range costs {
+		start := time.Now()
+		_, _ = nip44Conversation(crypto, secret, peer)
+		costs[i] = time.Since(start)
+	}
+	slices.Sort(costs[:])
+	cost := max(costs[len(costs)/2], 10*time.Microsecond)
+	node := min(100, max(10, float64(100*time.Millisecond)/float64(cost)))
+	nostrBudgetMu.Lock()
+	if nostrNewKeys == nil {
+		nostrNewKeys = rate.NewLimiter(rate.Limit(node), int(2*node))
+	} else {
+		nostrNewKeys.SetLimit(rate.Limit(node))
+		nostrNewKeys.SetBurst(int(2 * node))
+	}
+	nostrConnRate, nostrConnBurst = rate.Limit(node/3), int(2*node/3)
+	nostrBudgetMu.Unlock()
+}
+
+// nostrBudget: whose ECDH a new conversation key is.
+type nostrBudget int
+
+const (
+	nostrBudgetOwn      nostrBudget = iota // this device's own publish
+	nostrBudgetMember                      // an author with the members' mark (or the topic key)
+	nostrBudgetStranger                    // any other author
+
+	nostrStrangerRate     = 5 // ECDHs a second for strangers, node-wide
+	nostrStrangerConnRate = 2 // and on one connection
+)
+
+var nostrStrangers = rate.NewLimiter(nostrStrangerRate, 2*nostrStrangerRate)
+
+// nostrConnBudget: a new connection's share of the ECDH budget.
+func nostrConnBudget() *rate.Limiter {
+	nostrBudgetMu.Lock()
+	defer nostrBudgetMu.Unlock()
+	return rate.NewLimiter(nostrConnRate, nostrConnBurst)
 }
 
 func conversationIndex(secret, theirs [32]byte) [32]byte {
@@ -757,14 +801,22 @@ func conversationIndex(secret, theirs [32]byte) [32]byte {
 // conversation: the NIP-44 key between our secret and their key; known when
 // it came from the cache. A fresh key (our own publish) is pinned at once;
 // any other enters probation, moving up as its frames authenticate.
-func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) (key [32]byte, known, ok bool) {
+func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget) (key [32]byte, known, ok bool) {
 	index := conversationIndex(secret, theirs)
 	if key, ok := nostrConversations.get(index); ok {
 		return key, true, true
 	}
-	if !fresh && !(conn.newKeys.Allow() && nostrNewKeys.Allow()) {
-		return key, false, false
+	switch budget {
+	case nostrBudgetMember:
+		if !(conn.newKeys.Allow() && nostrNewKeys.Allow()) {
+			return key, false, false
+		}
+	case nostrBudgetStranger:
+		if !(conn.strangers.Allow() && nostrStrangers.Allow()) {
+			return key, false, false
+		}
 	}
+	fresh := budget == nostrBudgetOwn
 	key, err := nip44Conversation(conn.lane.crypto, secret, theirs)
 	if err != nil {
 		return key, false, false
@@ -884,6 +936,12 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if len(data) > NostrPayloadLimit {
 		return ErrNostrFrameLimit
 	}
+	return conn.PublishSealed(ctx, topic, to, func(string) ([]byte, error) { return data, nil })
+}
+
+// PublishSealed: as PublishTo, the frame sealed for its author's key (the
+// binding is the author's hex key, as receivers see it on the event).
+func (conn *nostrConn) PublishSealed(ctx context.Context, topic, to string, seal func(binding string) ([]byte, error)) error {
 	if !nostrValidTopic(topic) {
 		return errors.New("invalid nostr topic")
 	}
@@ -914,13 +972,20 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if to != "" && known && nostrDecodeHex(peer[:], to) && peer != clientKey {
 		author, authorKey, recipient = topicSecret, topicKey, peer
 	}
+	data, err := seal(hex.EncodeToString(authorKey[:]))
+	if err != nil {
+		return err
+	}
+	if len(data) > NostrPayloadLimit {
+		return ErrNostrFrameLimit
+	}
 	return conn.sendEvent(ctx, author, authorKey, recipient, []byte(base64.StdEncoding.EncodeToString(data)))
 }
 
 // sendEvent publishes a kind-24133 event from author to recipient, its
 // content plaintext encrypted with NIP-44, and waits for the relay's OK.
 func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipient [32]byte, plaintext []byte) error {
-	conversation, _, ok := conn.conversation(author, recipient, true)
+	conversation, _, ok := conn.conversation(author, recipient, nostrBudgetOwn)
 	if !ok {
 		return errNostrKey
 	}
@@ -1199,7 +1264,11 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		}
 		secret, from = topicSecret, event.PublicKey
 	}
-	conversation, known, ok := conn.conversation(secret, author, false)
+	budget := nostrBudgetStranger
+	if role.client || nostrClientMarked(role.topic, author) {
+		budget = nostrBudgetMember
+	}
+	conversation, known, ok := conn.conversation(secret, author, budget)
 	if !ok {
 		return
 	}
@@ -1215,7 +1284,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		return
 	}
 	select {
-	case conn.inbox <- LaneMessage{Topic: role.topic, Data: data, From: from}:
+	case conn.inbox <- LaneMessage{Topic: role.topic, Data: data, From: from, Binding: hex.EncodeToString(author[:])}:
 	default:
 	}
 }

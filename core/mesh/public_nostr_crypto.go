@@ -199,13 +199,35 @@ var nostrTopicKeys = struct {
 	items map[string][2][32]byte
 }{items: make(map[string][2][32]byte)}
 
-// newNostrClientKey: a throwaway key (a NIP-46 client's).
-func newNostrClientKey(crypto NostrCrypto) (secret, public [32]byte, err error) {
-	for range 8 {
+// A member's client key for a topic carries a mark only members can check:
+// an HMAC of the key under the topic name (secret material of the members)
+// begins with nostrClientMarkBits zero bits. A device checks the mark of a
+// new author before spending an ECDH on it, so fresh keys from outsiders
+// (who cannot make or check the mark: to them the keys are random) take
+// only a small budget of their own. A member makes a marked key by trying
+// keys (2^nostrClientMarkBits on average).
+const nostrClientMarkBits = 8
+
+func nostrClientMarked(topic string, client [32]byte) bool {
+	mac := hmac.New(sha256.New, []byte(domain+"nostr-client-mark/"+topic))
+	mac.Write(client[:])
+	sum := mac.Sum(nil)
+	return sum[0]>>(8-nostrClientMarkBits) == 0
+}
+
+// newNostrClientKey: a throwaway key (a NIP-46 client's) for topic, marked.
+func newNostrClientKey(crypto NostrCrypto, topic string) (secret, public [32]byte, err error) {
+	for range 64 << nostrClientMarkBits {
 		rand.Read(secret[:])
-		if public, err = crypto.PublicKey(secret); err == nil {
+		if public, err = crypto.PublicKey(secret); err == nil && nostrClientMarked(topic, public) {
 			return secret, public, nil
 		}
 	}
 	return secret, public, errNostrKey
+}
+
+// NostrClientKey: a fresh client key for topic, as a member's connection
+// makes one (default crypto).
+func NostrClientKey(topic string) (secret, public [32]byte, err error) {
+	return newNostrClientKey(defaultNostrCrypto, topic)
 }

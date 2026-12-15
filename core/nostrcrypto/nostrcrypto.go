@@ -58,16 +58,24 @@ func (Crypto) Sign(secret, message [32]byte) ([64]byte, error) {
 
 // SharedX: the x-coordinate of secret·P, P the even-y point of the x-only
 // key peer (what NIP-44 extracts its conversation key from).
+// One scalar multiplication: the secret's own public key is not computed.
 func (Crypto) SharedX(secret, peer [32]byte) ([32]byte, error) {
-	key, err := private(secret)
-	if err != nil {
-		return [32]byte{}, err
+	var scalar btcec.ModNScalar
+	defer scalar.Zero()
+	if overflow := scalar.SetBytes(&secret); overflow != 0 || scalar.IsZero() {
+		return [32]byte{}, ErrKey
 	}
 	point, err := schnorr.ParsePubKey(peer[:])
 	if err != nil {
 		return [32]byte{}, ErrKey
 	}
-	return [32]byte(btcec.GenerateSharedSecret(key, point)), nil
+	var base, product btcec.JacobianPoint
+	point.AsJacobian(&base)
+	btcec.ScalarMultNonConst(&scalar, &base, &product)
+	product.ToAffine()
+	var x [32]byte
+	product.X.PutBytes(&x)
+	return x, nil
 }
 
 // ValidX: x is an x-only key on the curve.

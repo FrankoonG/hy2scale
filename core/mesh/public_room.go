@@ -132,8 +132,9 @@ type publicLobby struct {
 	direct       LaneSession
 	directPeriod int64
 
+	replay *publicReplay // the device's, shared by its rooms on every lane
+
 	mu      sync.Mutex
-	seen    map[[12]byte]time.Time
 	keys    map[int64]publicPeriodKey
 	from    map[Tag]string    // a device's lane key, from its last authentic frame
 	answers map[Tag]time.Time // tags another device last wrote to
@@ -178,9 +179,55 @@ func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now 
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
 	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(32, 64),
 		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
-		seen: make(map[[12]byte]time.Time), keys: make(map[int64]publicPeriodKey)}
+		keys: make(map[int64]publicPeriodKey)}
+	room.replay = &publicReplay{}
+	if hub != nil && hub.owner != nil {
+		room.replay = &hub.owner.replay
+	}
 	rand.Read(room.tag[:])
 	return room
+}
+
+// publicReplay: the frames a device accepted lately (by nonce, until they
+// are stale), across all its rooms and lanes: a member's frame copied from
+// one lane to another is a replay too.
+type publicReplay struct {
+	mu   sync.Mutex
+	seen map[[12]byte]time.Time
+}
+
+const publicReplayLimit = 16384
+
+func (replay *publicReplay) known(nonce [12]byte, now time.Time) bool {
+	replay.mu.Lock()
+	defer replay.mu.Unlock()
+	expires, ok := replay.seen[nonce]
+	return ok && !now.After(expires)
+}
+
+// add records nonce until expires; false when it is known already (or the
+// set is full of frames not yet stale).
+func (replay *publicReplay) add(nonce [12]byte, expires, now time.Time) bool {
+	replay.mu.Lock()
+	defer replay.mu.Unlock()
+	if replay.seen == nil {
+		replay.seen = make(map[[12]byte]time.Time)
+	}
+	if at, ok := replay.seen[nonce]; ok && !now.After(at) {
+		return false
+	}
+	if len(replay.seen) >= publicReplayLimit {
+		for key, at := range replay.seen {
+			if now.After(at) {
+				delete(replay.seen, key)
+			}
+		}
+		if len(replay.seen) >= publicReplayLimit {
+			return false
+		}
+	}
+	replay.seen[nonce] = expires
+	return true
 }
 
 func openPublicRoom(ctx context.Context, hub *laneHub, scope RendezvousScope, now time.Time, member bool) (*publicLobby, error) {
@@ -311,8 +358,11 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 	binary.BigEndian.PutUint16(plain[40:42], uint16(len(body)))
 	copy(plain[publicHeader:], body)
 	rand.Read(plain[publicHeader+len(body):])
-	sealed := key.aead.Seal(nil, nil, plain, []byte(key.topic))
+	seal := func(binding string) ([]byte, error) {
+		return key.aead.Seal(nil, nil, plain, publicAssociated(key.topic, binding)), nil
+	}
 	if room.direct != nil {
+		sealed, _ := seal("")
 		return room.direct.Send(ctx, sealed)
 	}
 	via := ""
@@ -323,7 +373,7 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 		via = room.from[to]
 		room.mu.Unlock()
 	}
-	return room.hub.publish(ctx, key.topic, via, sealed)
+	return room.hub.publish(ctx, key.topic, via, seal)
 }
 
 // priority: how much the room's topics matter when a relay caps the topics
@@ -343,9 +393,20 @@ func (room *publicLobby) priority() int {
 	}
 }
 
+// publicAssociated: a frame's associated data: its topic and, on a lane
+// that binds frames to their author (LaneSealer), that author's key. A frame
+// copied onto another lane, or published again under another key, does not
+// open.
+func publicAssociated(topic, binding string) []byte {
+	if binding == "" {
+		return []byte(topic)
+	}
+	return []byte(topic + "/" + binding)
+}
+
 // open authenticates wire against the keys of the periods watched now,
 // trying the one of its topic first.
-func (room *publicLobby) open(topic string, wire []byte, now time.Time) ([]byte, int64, bool) {
+func (room *publicLobby) open(topic, binding string, wire []byte, now time.Time) ([]byte, int64, bool) {
 	periods := publicPeriods(room.scope, now)
 	if room.direct != nil {
 		periods = []int64{room.directPeriod}
@@ -356,7 +417,7 @@ func (room *publicLobby) open(topic string, wire []byte, now time.Time) ([]byte,
 			if err != nil || (key.topic == topic) != (pass == 0) {
 				continue
 			}
-			if plain, err := key.aead.Open(nil, nil, wire, []byte(key.topic)); err == nil {
+			if plain, err := key.aead.Open(nil, nil, wire, publicAssociated(key.topic, binding)); err == nil {
 				return plain, period, true
 			}
 		}
@@ -388,13 +449,10 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		}
 		now := time.Now()
 		nonce := [12]byte(wire[:12])
-		room.mu.Lock()
-		deadline, known := room.seen[nonce]
-		room.mu.Unlock()
-		if known && !now.After(deadline) {
+		if room.replay.known(nonce, now) {
 			continue
 		}
-		plain, period, ok := room.open(message.Topic, wire, now)
+		plain, period, ok := room.open(message.Topic, message.Binding, wire, now)
 		if !ok {
 			continue
 		}
@@ -428,22 +486,10 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			clear(plain)
 			continue
 		}
-		room.mu.Lock()
-		if len(room.seen) >= 4096 {
-			for key, expires := range room.seen {
-				if now.After(expires) {
-					delete(room.seen, key)
-				}
-			}
-		}
-		deadline, known = room.seen[nonce]
-		if (known && !now.After(deadline)) || len(room.seen) >= 4096 {
-			room.mu.Unlock()
+		if !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
 			clear(plain)
 			continue
 		}
-		room.seen[nonce] = stamp.Add(publicFreshness)
-		room.mu.Unlock()
 		if !room.limit.Allow() {
 			clear(plain)
 			continue

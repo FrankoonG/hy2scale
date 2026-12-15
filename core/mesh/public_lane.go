@@ -52,6 +52,18 @@ type LaneMessage struct {
 	// From names the sender's key on the lane when the lane can address a
 	// reply to it (LaneReplier); empty otherwise.
 	From string
+	// Binding names the lane key that authored the frame when the lane binds
+	// frames to their author (LaneSealer); empty otherwise.
+	Binding string
+}
+
+// LaneSealer is a connection whose frames are bound to the lane key that
+// authors them (Nostr: the event's author): seal is given that key's
+// binding, as receivers find it in LaneMessage.Binding, and the room seals
+// the frame for it, so a frame published again under another key, or on
+// another lane, does not open. to is as in LaneReplier.PublishTo.
+type LaneSealer interface {
+	PublishSealed(ctx context.Context, topic, to string, seal func(binding string) ([]byte, error)) error
 }
 
 // LaneReplier is a connection that can send a frame to one correspondent
