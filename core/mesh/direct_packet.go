@@ -6,6 +6,8 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"net"
+	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -18,7 +20,21 @@ const (
 	directRoom      // a packet of the signalling room's own QUIC
 	directRetire    // rotation: the sender asks to retire this path (direct_rotate.go)
 	directRetireAck // rotation: the receiver retires it too
+	// The listener takes its remote address only through a challenge: a
+	// probe from an address the initiator signalled is answered with the
+	// probe and a fresh challenge to that address; the initiator proves it
+	// received it (only for one of its own outstanding probes), and the
+	// address the proof comes from, the one challenged, is adopted. A probe
+	// replayed from elsewhere, or a proof moved to another address, adopts
+	// nothing.
+	directChallenge // listener → initiator: probe (16) + challenge (16)
+	directProof     // initiator → listener: challenge (16)
 	directLost      = 3 * time.Second
+)
+
+const (
+	directChallengeTTL = 10 * time.Second
+	directChallenges   = 4 // sources challenged at once
 )
 
 // Probe cadence by role: a path carrying data is probed often so a silent
@@ -66,6 +82,10 @@ type directPath struct {
 	dataFailure time.Time
 	health      healthTrack
 	rotation    pathRotation
+	// listener: the initiator's signalled addresses (its remote is one of
+	// them) and the challenges sent while it has none
+	allowed    []netip.Addr
+	challenges [directChallenges]directChallengeSent
 }
 
 type directNonce struct {
@@ -73,24 +93,33 @@ type directNonce struct {
 	at    time.Time
 }
 
+type directChallengeSent struct {
+	from  string
+	value [16]byte
+	at    time.Time
+}
+
 // installDirect starts the initiator's punched path; rotatable: both NATs
 // keep their port per destination, so this side may rotate it.
 func (link *memberLink) installDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte, rotatable bool) {
-	link.startDirect(plane, device, local, tag, socket, remote, release, key, rotatable)
+	link.startDirect(plane, device, local, tag, socket, remote, release, key, rotatable, nil)
 }
 
-func (link *memberLink) listenDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, key [32]byte) <-chan struct{} {
-	return link.startDirect(plane, device, local, tag, socket, nil, nil, key, false)
+// listenDirect starts the target's side of a punched path: its remote is
+// one of allowed (the initiator's signalled addresses), taken through a
+// challenge.
+func (link *memberLink) listenDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, key [32]byte, allowed []netip.Addr) <-chan struct{} {
+	return link.startDirect(plane, device, local, tag, socket, nil, nil, key, false, allowed)
 }
 
-func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte, rotatable bool) <-chan struct{} {
+func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Tag, socket net.PacketConn, remote net.Addr, release func(), key [32]byte, rotatable bool, allowed []netip.Addr) <-chan struct{} {
 	block, _ := aes.NewCipher(key[:])
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		panic(err)
 	}
 	path := &directPath{link: link, device: device, local: local, tag: tag, plane: plane, roomTag: tag, public: plane != nil && plane.public, socket: socket, aead: aead, remote: remote, done: make(chan struct{}),
-		rotation: newPathRotation(rotatable)}
+		rotation: newPathRotation(rotatable), allowed: allowed}
 	link.mu.Lock()
 	accepted := link.ctx.Err() == nil && device != "" && len(link.paths[device]) < 4 && len(link.paths) < 128
 	if accepted {
@@ -288,11 +317,28 @@ func (path *directPath) readLoop() {
 		}
 		kind, body := data[0], data[1:]
 		path.mu.Lock()
-		if path.remote == nil && kind == directProbe && len(body) == 16 {
-			path.remote = remote
-		}
-		if path.remote == nil || path.remote.String() != remote.String() {
+		if path.remote == nil {
+			reply := path.adoptLocked(remote, kind, body, time.Now())
 			path.mu.Unlock()
+			if reply != nil {
+				path.write(remote, directChallenge, reply)
+			}
+			continue
+		}
+		if path.remote.String() != remote.String() {
+			path.mu.Unlock()
+			continue
+		}
+		if kind == directChallenge {
+			// a challenge of the listener: answered for one of our own
+			// outstanding probes only
+			answer := len(body) == 32 && slices.ContainsFunc(path.probes[:], func(probe directNonce) bool {
+				return !probe.at.IsZero() && bytes.Equal(probe.value[:], body[:16])
+			})
+			path.mu.Unlock()
+			if answer {
+				path.write(remote, directProof, body[16:])
+			}
 			continue
 		}
 		if kind == directAck && len(body) == 16 {
@@ -334,6 +380,44 @@ func (path *directPath) readLoop() {
 			}
 		}
 	}
+}
+
+// adoptLocked handles a packet of a listener that has no remote yet: a
+// probe from a signalled address gets a challenge (the returned body, sent
+// back to from), a proof of the challenge sent to from adopts from.
+func (path *directPath) adoptLocked(from net.Addr, kind byte, body []byte, now time.Time) []byte {
+	udp, ok := from.(*net.UDPAddr)
+	if !ok || !slices.Contains(path.allowed, udp.AddrPort().Addr().Unmap().WithZone("")) {
+		return nil
+	}
+	source := from.String()
+	switch {
+	case kind == directProbe && len(body) == 16:
+		slot := &path.challenges[0]
+		for index := range path.challenges {
+			sent := &path.challenges[index]
+			if sent.from == source {
+				slot = sent
+				break
+			}
+			if sent.at.Before(slot.at) {
+				slot = sent
+			}
+		}
+		slot.from, slot.at = source, now
+		rand.Read(slot.value[:])
+		return append(slices.Clone(body), slot.value[:]...)
+	case kind == directProof && len(body) == 16:
+		for index := range path.challenges {
+			sent := &path.challenges[index]
+			if sent.from == source && now.Sub(sent.at) < directChallengeTTL && bytes.Equal(sent.value[:], body) {
+				path.remote = from
+				path.challenges = [directChallenges]directChallengeSent{}
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 // selectDirect picks the path for the next write among candidates: a healthy

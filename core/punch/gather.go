@@ -33,6 +33,9 @@ type Gatherer struct {
 	Manual  []string
 	Timeout time.Duration // per probe (default 5 s)
 	Logf    func(string, ...any)
+	// AllowLoopback: the other side's loopback candidates are taken (tests
+	// on one host); never otherwise.
+	AllowLoopback bool
 }
 
 // DefaultListen opens a socket through sockmark (the application's hook
@@ -221,11 +224,20 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 // request (an older node).
 func filtering(ctx context.Context, call Caller, sock net.PacketConn, h hit, timeout time.Duration) string {
 	nonce := RandToken()
-	rep, err := call(ctx, h.rf.Path, Msg{Op: "probe_back", Addr: h.addr, Nonce: nonce}, timeout)
+	mapped, err := netip.ParseAddrPort(h.addr)
+	if err != nil {
+		return FilterUnknown
+	}
+	rep, err := call(ctx, h.rf.Path, Msg{Op: "probe_back", Addr: h.addr, Nonce: nonce, V: Version}, timeout)
 	if err != nil || !rep.OK {
 		return FilterUnknown
 	}
-	if _, _, err := Await(ctx, []net.PacketConn{sock}, nonce, time.Second); err == nil {
+	// an older reflector answers without a version and sends protocol 2's
+	key, err := NewCheckKey(nonce, rep.V < Version)
+	if err != nil {
+		return FilterUnknown
+	}
+	if _, _, err := Await(ctx, []net.PacketConn{sock}, Expect{Key: key, Dir: DirProbeBack, To: []netip.AddrPort{mapped}}, time.Second); err == nil {
 		return FilterOpen
 	}
 	return FilterPort

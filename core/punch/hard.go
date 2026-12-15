@@ -59,7 +59,7 @@ func clamp(v, def, lo, hi int) int {
 // SprayRandom sends pkt from sock to random ports (each once, 1024–65535)
 // of ip at rate packets per second for d, or until stop closes. It
 // returns the number sent.
-func SprayRandom(sock net.PacketConn, ip net.IP, pkt []byte, rate int, d time.Duration, stop <-chan struct{}) int {
+func SprayRandom(sock net.PacketConn, ip net.IP, pkt Packets, rate int, d time.Duration, stop <-chan struct{}) int {
 	ports := rand.Perm(65536 - 1024)
 	every := time.Second / time.Duration(rate)
 	burst := 1
@@ -73,7 +73,8 @@ func SprayRandom(sock net.PacketConn, ip net.IP, pkt []byte, rate int, d time.Du
 	sent := 0
 	for sent < len(ports) && time.Now().Before(end) {
 		for i := 0; i < burst && sent < len(ports); i++ {
-			sock.WriteTo(pkt, &net.UDPAddr{IP: ip, Port: 1024 + ports[sent]})
+			dst := &net.UDPAddr{IP: ip, Port: 1024 + ports[sent]}
+			sock.WriteTo(pkt(dst), dst)
 			sent++
 		}
 		select {
@@ -102,7 +103,7 @@ func openHard(listen ListenFunc, network string, n int) []net.PacketConn {
 // keepHard sends pkt from every hard socket to every address in to — at
 // once (paced over half a second), then every 10 s — so each socket's
 // mapping lets those addresses in, for d or until stop.
-func keepHard(socks []net.PacketConn, to []*net.UDPAddr, pkt []byte, d time.Duration, stop <-chan struct{}) {
+func keepHard(socks []net.PacketConn, to []*net.UDPAddr, pkt Packets, d time.Duration, stop <-chan struct{}) {
 	if len(socks) == 0 || len(to) == 0 {
 		return
 	}
@@ -111,7 +112,7 @@ func keepHard(socks []net.PacketConn, to []*net.UDPAddr, pkt []byte, d time.Dura
 	for {
 		for _, s := range socks {
 			for _, a := range to {
-				s.WriteTo(pkt, a)
+				s.WriteTo(pkt(a), a)
 			}
 			select {
 			case <-stop:

@@ -13,7 +13,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -139,9 +142,9 @@ type PunchStatus struct {
 	Mapping string `json:"mapping,omitempty"` // the target's address the route uses
 	// Kind: how the address was found (host / srflx / map / manual /
 	// predict / birthday; "" = from the target's packets); Family: ipv4 / ipv6
-	Kind   string `json:"kind,omitempty"`
-	Family string `json:"family,omitempty"`
-	Since   int64  `json:"since"`             // unix seconds
+	Kind    string `json:"kind,omitempty"`
+	Family  string `json:"family,omitempty"`
+	Since   int64  `json:"since"` // unix seconds
 	Retries int    `json:"retries,omitempty"`
 }
 
@@ -154,6 +157,9 @@ type punchManager struct {
 
 	refl punch.Reflect // reflector side: probe tokens → observations
 	pm   *portmap.Client
+	// gate bounds the punch requests this node answers (target side): at
+	// once, per source and requester, their rate, birthday attempts
+	gate punch.Gate
 
 	mu      sync.Mutex
 	status  map[string]*PunchStatus
@@ -162,7 +168,7 @@ type punchManager struct {
 	// listeners: the live punch listeners (target side), closed together
 	// when this side's punch interface changes
 	listeners map[*punchListener]struct{}
-	inbound map[string]int       // target side: initiator → live punched connections
+	inbound   map[string]int // target side: initiator → live punched connections
 	// live: route → its connections that are up. The primary loop and the
 	// route's extra loop can both hold one (the primary moves through the
 	// entry's addresses); while one is up the route shows connected, and a
@@ -277,12 +283,24 @@ func (m *punchManager) gatherer(b addrBind, refl []punch.Reflector, timeout time
 func (m *punchManager) serve(stream net.Conn) {
 	cfg := m.a.store.Get()
 	bind, err := punchBindFor(cfg.PunchBind)
+	// the requester as the stream shows it: the client of a direct stream,
+	// the previous hop of one relayed through the mesh
+	observed, source := streamSource(stream)
+	certHash := ""
+	if c := m.a.serverCert.Load(); c != nil && len(c.Certificate) > 0 {
+		sum := sha256.Sum256(c.Certificate[0])
+		certHash = hex.EncodeToString(sum[:])
+	}
 	t := &punch.Target{
-		Gatherer: m.gatherer(bind, nil, 5*time.Second),
-		Ctx:      m.a.appCtx,
-		Reflect:  &m.refl,
-		Creds:    true,
-		Birthday: punch.Birthday{Disable: cfg.PunchNoBirthday},
+		Gatherer:   m.gatherer(bind, nil, 5*time.Second),
+		Ctx:        m.a.appCtx,
+		Reflect:    &m.refl,
+		Creds:      true,
+		Birthday:   punch.Birthday{Disable: cfg.PunchNoBirthday},
+		Observed:   observed,
+		Gate:       &m.gate,
+		Source:     source,
+		CertSHA256: certHash,
 		Accept: func(req punch.Msg) string {
 			if !cfg.AcceptPunch {
 				log.Printf("[punch] request from %q refused: accept_punch is off", req.From)
@@ -301,10 +319,45 @@ func (m *punchManager) serve(stream net.Conn) {
 			if c == nil {
 				return nil, errors.New("no server certificate")
 			}
+			if len(c.Certificate) > 0 {
+				if sum := sha256.Sum256(c.Certificate[0]); hex.EncodeToString(sum[:]) != certHash {
+					return nil, errors.New("server certificate changed")
+				}
+			}
 			return m.startPunchServer(socks, *c, token, req.From, window)
 		},
 	}
 	t.Handle(stream)
+}
+
+// streamSource: the address a stream comes from (its IP; invalid when it
+// shows none) and its source key for the punch gate.
+func streamSource(stream net.Conn) (netip.Addr, string) {
+	ra := stream.RemoteAddr()
+	if ra == nil {
+		return netip.Addr{}, ""
+	}
+	ap, err := netip.ParseAddrPort(ra.String())
+	if err != nil {
+		return netip.Addr{}, ra.String()
+	}
+	ip := ap.Addr().Unmap().WithZone("")
+	return ip, ip.String()
+}
+
+// pinCert: a TLS check accepting only the certificate whose SHA-256 is pin
+// (hex).
+func pinCert(pin string) func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return errors.New("punch: no certificate")
+		}
+		sum := sha256.Sum256(rawCerts[0])
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), pin) {
+			return errors.New("punch: the target's certificate is not the one it signalled")
+		}
+		return nil
+	}
 }
 
 // punchListener is the target-side hy2 server of one punched connection: it
@@ -479,18 +532,38 @@ type punchDial struct {
 	res      *punch.Result
 }
 
+// punchTLS is the TLS check of a dial: for a punched route whose target
+// signalled its certificate, that certificate is pinned (the entry's own
+// insecure / CA settings are for its configured addresses); otherwise tls
+// is left as the entry sets it.
+type punchTLS func(tls *hyclient.TLSConfig)
+
+func (p punchTLS) apply(tls *hyclient.TLSConfig) {
+	if p != nil {
+		p(tls)
+	}
+}
+
 // dialTarget resolves a dial address: a punched route is punched first.
 // done must be called with whether the connection came up.
-func (a *App) dialTarget(ctx context.Context, cl ClientEntry, dialAddr string) (net.Addr, hyclient.ConnFactory, string, func(up bool), error) {
+func (a *App) dialTarget(ctx context.Context, cl ClientEntry, dialAddr string) (net.Addr, hyclient.ConnFactory, string, punchTLS, func(up bool), error) {
 	if !IsPunchAddr(dialAddr) {
 		addr, f, _, err := hy2Dial(dialAddr)
-		return addr, f, cl.Password, func(bool) {}, err
+		return addr, f, cl.Password, nil, func(bool) {}, err
 	}
 	pd, err := a.punch.prepare(ctx, cl, dialAddr)
 	if err != nil {
-		return nil, nil, "", nil, err
+		return nil, nil, "", nil, nil, err
 	}
-	return pd.addr, pd.factory, pd.password, func(up bool) {
+	var pin punchTLS
+	if h := pd.res.CertSHA256; h != "" {
+		pin = func(tls *hyclient.TLSConfig) {
+			tls.InsecureSkipVerify = true // replaced by the pin
+			tls.RootCAs = nil
+			tls.VerifyPeerCertificate = pinCert(h)
+		}
+	}
+	return pd.addr, pd.factory, pd.password, pin, func(up bool) {
 		if up {
 			a.punch.connected(dialAddr, pd.res)
 			return
@@ -697,6 +770,19 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 // watch notices this node's addresses changing and lets every punched
 // route try again at once (no backoff). It runs while some entry punches.
 func (m *punchManager) watch(ctx context.Context) {
+	// permanent UPnP mappings an earlier run left (routers taking only
+	// permanent leases keep them when a run ends without deleting them)
+	if !m.a.store.Get().PunchNoPortMap {
+		go func() {
+			n, err := m.pm.CleanupStale(ctx)
+			if n > 0 {
+				log.Printf("[punch] removed %d stale permanent port mapping(s) of an earlier run", n)
+			}
+			if err != nil {
+				debugLog("[punch] stale port mappings: %v", err) // most routers have no UPnP
+			}
+		}()
+	}
 	for {
 		has := false
 		for _, c := range m.a.store.Get().Clients {

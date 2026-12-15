@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strconv"
@@ -19,7 +20,22 @@ import (
 // write, no packet information or offloads), puts this member's addresses on
 // it and routes the network's ranges to it. Closing it removes the
 // interface, and with it its addresses and routes.
+//
+// Every start of a network's data plane comes here (a node starting up, the
+// network enabled, its ranges changed: the run restarts and the previous
+// TUN, its routes with it, is gone first). Before anything is installed the
+// ranges are checked against the host: one overlapping an address or route
+// the host already has (other than this TUN's) is refused with a
+// *MeshRangeConflict and nothing is created. Routes and addresses are added,
+// never replaced: an existing one is never taken over.
 func openMeshTUN(name string, mtu int, v mesh.NetworkView) (*os.File, error) {
+	host, err := hostPrefixes(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := MeshHostConflict(meshWantPrefixes(v), host); err != nil {
+		return nil, err
+	}
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -38,15 +54,15 @@ func openMeshTUN(name string, mtu int, v mesh.NetworkView) (*os.File, error) {
 	f := os.NewFile(uintptr(fd), "/dev/net/tun")
 	cmds := [][]string{{"link", "set", "dev", name, "mtu", strconv.Itoa(mtu), "up"}}
 	if v.IPv4.IsValid() {
-		cmds = append(cmds, []string{"addr", "replace", v.IPv4.String() + "/32", "dev", name})
+		cmds = append(cmds, []string{"addr", "add", v.IPv4.String() + "/32", "dev", name})
 		if v.IPv4Prefix.IsValid() {
-			cmds = append(cmds, []string{"route", "replace", v.IPv4Prefix.Masked().String(), "dev", name, "src", v.IPv4.String()})
+			cmds = append(cmds, []string{"route", "add", v.IPv4Prefix.Masked().String(), "dev", name, "src", v.IPv4.String()})
 		}
 	}
 	if v.IPv6.IsValid() {
-		cmds = append(cmds, []string{"-6", "addr", "replace", v.IPv6.String() + "/128", "dev", name, "nodad"})
+		cmds = append(cmds, []string{"-6", "addr", "add", v.IPv6.String() + "/128", "dev", name, "nodad"})
 		if v.IPv6Prefix.IsValid() {
-			cmds = append(cmds, []string{"-6", "route", "replace", v.IPv6Prefix.Masked().String(), "dev", name, "src", v.IPv6.String()})
+			cmds = append(cmds, []string{"-6", "route", "add", v.IPv6Prefix.Masked().String(), "dev", name, "src", v.IPv6.String()})
 		}
 	}
 	for _, c := range cmds {
@@ -56,4 +72,22 @@ func openMeshTUN(name string, mtu int, v mesh.NetworkView) (*os.File, error) {
 		}
 	}
 	return f, nil
+}
+
+// hostPrefixes: the host's interface addresses and the destinations of its
+// routes in every table (IPv4 and IPv6), default routes and the TUN own
+// left out.
+func hostPrefixes(own string) ([]netip.Prefix, error) {
+	out := interfacePrefixes(own)
+	for _, family := range []string{"-4", "-6"} {
+		b, err := exec.Command("ip", family, "route", "show", "table", "all").Output()
+		if err != nil {
+			if family == "-6" {
+				continue // no IPv6 on the host
+			}
+			return nil, fmt.Errorf("reading the host's routes: %v", err)
+		}
+		out = append(out, ParseIPRoutes(string(b), own)...)
+	}
+	return out, nil
 }

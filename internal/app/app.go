@@ -1722,7 +1722,7 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 		}
 		log.Printf("[%s] connecting extra IP %s for %s (#%d)", a.node.Name(), extraAddr, peerName, index)
 
-		addr, connFactory, password, dialDone, err := a.dialTarget(ctx, cl, extraAddr)
+		addr, connFactory, password, pinTLS, dialDone, err := a.dialTarget(ctx, cl, extraAddr)
 		if err != nil {
 			log.Printf("[%s] extra IP %s: %v", a.node.Name(), extraAddr, err)
 			select {
@@ -1742,6 +1742,7 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 			pool.AppendCertsFromPEM([]byte(cl.CA))
 			tlsCfg.RootCAs = pool
 		}
+		pinTLS.apply(&tlsCfg) // a punched route: the certificate its target signalled
 
 		c, _, err := hyclient.NewClient(&hyclient.Config{
 			ConnFactory: connFactory,
@@ -1888,7 +1889,7 @@ func (a *App) connect(ctx context.Context, cl ClientEntry) error {
 
 // connectAt dials dialAddr; cl.Addr stays the peer's identity key.
 func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) error {
-	addr, connFactory, password, dialDone, err := a.dialTarget(ctx, cl, dialAddr)
+	addr, connFactory, password, pinTLS, dialDone, err := a.dialTarget(ctx, cl, dialAddr)
 	if err != nil {
 		return fmt.Errorf("address %q: %w", dialAddr, err)
 	}
@@ -1903,6 +1904,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 		pool.AppendCertsFromPEM([]byte(cl.CA))
 		tlsCfg.RootCAs = pool
 	}
+	pinTLS.apply(&tlsCfg) // a punched route: the certificate its target signalled
 
 	maxTx, maxRx := bandwidthOf(cl)
 

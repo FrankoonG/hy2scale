@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +42,162 @@ type meshNode struct {
 	runsMu sync.Mutex
 	runs   map[string]*meshRun // network id → its data plane
 	kick   chan struct{}
+
+	// refused: network id → why its data plane is off on this host (its
+	// ranges overlap the host's addresses or routes)
+	refusedMu sync.Mutex
+	refused   map[string]string
+}
+
+// MeshRangeConflict: a network's range overlaps an address or route the
+// host already has; its data plane stays off (no TUN, no route).
+type MeshRangeConflict struct {
+	Range, Host netip.Prefix
+}
+
+func (e *MeshRangeConflict) Error() string {
+	return "range " + e.Range.String() + " overlaps " + e.Host.String() + " on this host"
+}
+
+// MeshHostConflict: the first of want overlapping a host prefix (an
+// address's or a route's), as a *MeshRangeConflict; nil when none does.
+// Default routes, and the halves a VPN uses in their place (0.0.0.0/1 and
+// 128.0.0.0/1, ::/1 and 8000::/1), are not the host's own ranges.
+func MeshHostConflict(want, host []netip.Prefix) error {
+	for _, w := range want {
+		if !w.IsValid() {
+			continue
+		}
+		w = w.Masked()
+		for _, h := range host {
+			if h.IsValid() && h.Bits() > 1 && h.Addr().Is4() == w.Addr().Is4() && h.Overlaps(w) {
+				return &MeshRangeConflict{Range: w, Host: h.Masked()}
+			}
+		}
+	}
+	return nil
+}
+
+// meshWantPrefixes: what a network's data plane would install on the host:
+// its ranges, or a lone member address without one.
+func meshWantPrefixes(v mesh.NetworkView) []netip.Prefix {
+	var out []netip.Prefix
+	switch {
+	case v.IPv4Prefix.IsValid():
+		out = append(out, v.IPv4Prefix.Masked())
+	case v.IPv4.IsValid():
+		out = append(out, netip.PrefixFrom(v.IPv4, 32))
+	}
+	switch {
+	case v.IPv6Prefix.IsValid():
+		out = append(out, v.IPv6Prefix.Masked())
+	case v.IPv6.IsValid():
+		out = append(out, netip.PrefixFrom(v.IPv6, 128))
+	}
+	return out
+}
+
+// routeTypes: the leading words of `ip route` lines that name a route type.
+var routeTypes = map[string]bool{"unicast": true, "local": true, "broadcast": true, "multicast": true, "anycast": true,
+	"unreachable": true, "blackhole": true, "prohibit": true, "throw": true, "nat": true}
+
+// ParseIPRoutes reads the destinations of `ip route show table all`
+// output: default routes, and routes through dev own, left out.
+func ParseIPRoutes(out, own string) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && routeTypes[fields[0]] {
+			fields = fields[1:]
+		}
+		if len(fields) == 0 || fields[0] == "default" {
+			continue
+		}
+		if i := slices.Index(fields, "dev"); i >= 0 && i+1 < len(fields) && fields[i+1] == own {
+			continue
+		}
+		var p netip.Prefix
+		if strings.Contains(fields[0], "/") {
+			var err error
+			if p, err = netip.ParsePrefix(fields[0]); err != nil {
+				continue
+			}
+		} else {
+			a, err := netip.ParseAddr(fields[0])
+			if err != nil {
+				continue
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Bits() == 0 {
+			continue
+		}
+		prefixes = append(prefixes, p.Masked())
+	}
+	return prefixes
+}
+
+// interfacePrefixes: the prefixes of the host's interface addresses, the
+// interface own left out.
+func interfacePrefixes(own string) []netip.Prefix {
+	var out []netip.Prefix
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	for _, iface := range ifaces {
+		if iface.Name == own {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipnet.IP)
+			if !ok {
+				continue
+			}
+			ones, _ := ipnet.Mask.Size()
+			ip = ip.Unmap()
+			if ip.Is4() && ones > 32 {
+				ones -= 96
+			}
+			out = append(out, netip.PrefixFrom(ip, ones).Masked())
+		}
+	}
+	return out
+}
+
+// setRefused records (reason "" clears) why id's data plane is off; it
+// tells whether the reason changed.
+func (m *meshNode) setRefused(id, reason string) bool {
+	m.refusedMu.Lock()
+	defer m.refusedMu.Unlock()
+	if m.refused[id] == reason {
+		return false
+	}
+	if reason == "" {
+		delete(m.refused, id)
+	} else {
+		if m.refused == nil {
+			m.refused = make(map[string]string)
+		}
+		m.refused[id] = reason
+	}
+	return true
+}
+
+// DataPlaneRefused: network id → why its data plane is off on this host
+// (its ranges overlap the host's addresses or routes).
+func (m *meshNode) DataPlaneRefused() map[string]string {
+	m.refusedMu.Lock()
+	defer m.refusedMu.Unlock()
+	return maps.Clone(m.refused)
 }
 
 // meshRun is the data plane of one enabled network.
@@ -212,6 +370,13 @@ func (m *meshNode) reconcile(ctx context.Context) {
 			want[v.ID] = v
 		}
 	}
+	m.refusedMu.Lock()
+	for id := range m.refused {
+		if _, ok := want[id]; !ok {
+			delete(m.refused, id)
+		}
+	}
+	m.refusedMu.Unlock()
 	m.runsMu.Lock()
 	defer m.runsMu.Unlock()
 	for id, r := range m.runs {
@@ -265,14 +430,22 @@ func (m *meshNode) run(ctx context.Context, link *mesh.PacketLink, v mesh.Networ
 		}
 	}()
 	tun, err := openMeshTUN(m.tunName(v.ID), link.MTU(), v)
+	var conflict *MeshRangeConflict
+	if errors.As(err, &conflict) {
+		// the network's range would take over the host's own: nothing is
+		// installed; checked again each minute (and whenever the range
+		// changes, which restarts the run)
+		if m.setRefused(v.ID, conflict.Error()) {
+			log.Printf("[mesh] %s: %v: data plane off (no TUN, no route on this host)", v.Name, conflict)
+		}
+		drain(ctx, link, time.Minute)
+		return
+	}
+	m.setRefused(v.ID, "")
 	if err != nil {
 		log.Printf("[mesh] %s: no TUN (%v): exit and relay only", v.Name, err)
-		buf := make([]byte, 65535)
-		for { // packets for this host have nowhere to go
-			if _, err := link.ReadPacket(ctx, buf); err != nil && ctx.Err() != nil {
-				return
-			}
-		}
+		drain(ctx, link, 0)
+		return
 	}
 	defer tun.Close()
 	go func() {
@@ -302,6 +475,22 @@ func (m *meshNode) run(ctx context.Context, link *mesh.PacketLink, v mesh.Networ
 			continue
 		}
 		if _, err := tun.Write(buf[:n]); err != nil && ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// drain reads and drops the link's packets for this host (they have
+// nowhere to go) until ctx ends or, d > 0, d passes.
+func drain(ctx context.Context, link *mesh.PacketLink, d time.Duration) {
+	if d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+	buf := make([]byte, 65535)
+	for {
+		if _, err := link.ReadPacket(ctx, buf); err != nil && ctx.Err() != nil {
 			return
 		}
 	}
