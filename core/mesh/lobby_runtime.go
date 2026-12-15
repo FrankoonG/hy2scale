@@ -74,32 +74,38 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 		Expire: func(now time.Time) { manager.expireLobby(current, now) },
 	}
 	if scope.Historical {
-		// one member answers a beacon in a retained lobby: the one, among
-		// the members this device sees online (itself included), first by a
-		// hash of the beacon's tag and a 30 s slot (views that differ make
-		// two answer, or none until the next slot)
-		hooks.Designated = func(tag Tag, now time.Time) bool {
+		// one member answers a beacon in a retained lobby: the members this
+		// device sees online (itself included) take turns in the order of a
+		// hash of the beacon's tag and a 30 s slot; the next one answers only
+		// when no one has by its turn (the first may still be in that epoch,
+		// or offline after all)
+		hooks.ResponderRank = func(tag Tag, now time.Time) int {
 			current.mu.Lock()
 			defer current.mu.Unlock()
 			state := current.membership.State()
+			if !state.HasMember(current.device) {
+				return -1
+			}
 			link := current.linkLocked()
 			slot := binary.BigEndian.AppendUint64(nil, uint64(now.Unix()/30))
-			var best DeviceID
-			var bestKey []byte
-			for device := range state.Members {
-				if device != current.device && !current.nodePeerLocked(device) && (link == nil || !link.peerOnlineLocked(device)) {
-					continue
-				}
+			key := func(device DeviceID) []byte {
 				mac := hmac.New(sha256.New, scope.Secret[:])
 				mac.Write(tag[:])
 				mac.Write(slot)
 				mac.Write([]byte(device))
-				key := mac.Sum(nil)
-				if best == "" || bytes.Compare(key, bestKey) < 0 {
-					best, bestKey = device, key
+				return mac.Sum(nil)
+			}
+			own := key(current.device)
+			rank := 0
+			for device := range state.Members {
+				if device == current.device || !current.nodePeerLocked(device) && (link == nil || !link.peerOnlineLocked(device)) {
+					continue
+				}
+				if bytes.Compare(key(device), own) < 0 {
+					rank++
 				}
 			}
-			return best == current.device
+			return rank
 		}
 		hooks.Notices = func() [][]byte {
 			current.mu.Lock()

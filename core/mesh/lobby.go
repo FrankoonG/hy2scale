@@ -88,10 +88,19 @@ type LobbyHooks struct {
 	// device beaconing there; Notice receives one in a current lobby.
 	Notices func() [][]byte
 	Notice  func([]byte)
-	// Designated: in a retained lobby, whether this device is the one member
-	// that answers a beacon from tag now (so a beaconing device cannot count
-	// the members online by their answers).
-	Designated func(tag Tag, now time.Time) bool
+	// ResponderRank: in a retained lobby, this device's turn to answer a
+	// beacon from tag now (0 at once; n after n·historicalFallback, only when
+	// no other member has answered by then; negative: never). One member
+	// answers, so a beaconing device cannot count the members online by
+	// their answers.
+	ResponderRank func(tag Tag, now time.Time) int
+}
+
+// deferredBeacon: a retained-lobby beacon this device answers at due unless
+// another member answered it after since.
+type deferredBeacon struct {
+	since, due time.Time
+	body       []byte
 }
 
 type lobbyPacket struct {
@@ -99,9 +108,8 @@ type lobbyPacket struct {
 	Rotation MembershipHash `json:"rotation"`
 }
 
-// lobbyPacing: how often a lobby speaks. In a node room it beacons and polls
-// every established peer each second. On public relays it beacons when it
-// opens or reconnects, then every 30-60 s, and answers a newcomer's beacon at
+// lobbyPacing: how often a lobby speaks. In a node room and on public relays
+// alike it beacons when it opens or reconnects, then every 30-60 s, and answers a newcomer's beacon at
 // once (so meeting takes a round trip, not a beacon period); an established
 // peer is sent a packet when it changed (a transfer in progress moves at the
 // same pace as in a room), otherwise as a keepalive every 20-40 s, or every
@@ -119,7 +127,12 @@ type lobbyPacing struct {
 }
 
 var (
-	roomLobbyPacing   = lobbyPacing{idle: 8 * time.Second, handshake: 8 * time.Second}
+	// a node room is paced as the public relays are (an idle lobby on a busy
+	// connection is room bandwidth and a pattern of its own): only meeting is
+	// quicker there
+	roomLobbyPacing = lobbyPacing{beacon: 30 * time.Second, beaconJitter: 30 * time.Second,
+		keepalive: 20 * time.Second, keepaliveJitter: 20 * time.Second, busyKeepalive: 10 * time.Second,
+		idle: 110 * time.Second, handshake: 15 * time.Second, answer: time.Second, answerRepeat: 10 * time.Second}
 	publicLobbyPacing = lobbyPacing{beacon: 30 * time.Second, beaconJitter: 30 * time.Second,
 		keepalive: 20 * time.Second, keepaliveJitter: 20 * time.Second, busyKeepalive: 10 * time.Second,
 		idle: 110 * time.Second, handshake: 15 * time.Second, answer: 2 * time.Second, answerRepeat: 10 * time.Second}
@@ -141,6 +154,9 @@ func jittered(base, jitter time.Duration) time.Duration {
 const (
 	historicalStartEvery = 5 * time.Second
 	historicalTagOnce    = 30 * time.Second
+	historicalFallback   = 2 * time.Second // the next member's turn to answer
+	historicalReply      = time.Second     // a beacon this soon after ours answers it
+	lobbyRotationRepeat  = 4 * time.Second // a rotation offer counts while 8 s fresh
 	// a quiet peer (reached another way, hooks.Quiet) is sent packets only
 	// when they change and is kept this long without hearing from it
 	quietIdle = 15 * time.Minute
@@ -237,7 +253,13 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 		if keepalive && pacing.keepalive > 0 {
 			stamp := now()
 			same := bytes.Equal(body, peer.lastPacket)
-			if same && (stamp.Sub(peer.lastSent) < peer.keepalive || quiet(peer)) ||
+			// a rotation offer counts only while fresh (the election's 8 s):
+			// repeated every lobbyRotationRepeat, to quiet peers as well
+			rotating := packet.Rotation != (MembershipHash{})
+			if rotating && peer.keepalive > lobbyRotationRepeat {
+				peer.keepalive = lobbyRotationRepeat
+			}
+			if same && (stamp.Sub(peer.lastSent) < peer.keepalive || quiet(peer) && !rotating) ||
 				scope.Historical && packet.Message == nil {
 				// a retained lobby keeps no session alive once it is idle,
 				// nor does any lobby with a peer reached another way
@@ -251,6 +273,9 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				message.Cursor != nil || message.WantKey || message.Removal != nil) {
 				// admission or catching up: the other side waits on it
 				peer.keepalive = jittered(pacing.busyKeepalive, pacing.busyKeepalive/2)
+			}
+			if rotating {
+				peer.keepalive = min(peer.keepalive, lobbyRotationRepeat)
 			}
 		}
 		defer clear(body)
@@ -269,6 +294,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 	// a retained lobby beacons only when it opens or reconnects, with a
 	// beacon of its own kind: members still on that epoch answer it with
 	// theirs, and the retained lobby starts the handshake
+	var retainedBeaconAt, otherRetainedAt time.Time
 	beacon := func() {
 		kind := lobbyBeacon
 		if scope.Historical {
@@ -278,6 +304,9 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 		rand.Read(nonce[:])
 		body := sessionHeaderFor(kind, nonce, now())
 		mac := sessionMAC(endpoint.state.macKey, local, Tag{}, body)
+		if scope.Historical {
+			retainedBeaconAt = now()
+		}
 		_ = stream.Send(ctx, Tag{}, append(body, mac[:]...))
 	}
 	resetAssembly := func(peer *lobbyPeer) {
@@ -297,9 +326,62 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			delete(peers, tag)
 		}
 	}
+	// startHistorical answers a beacon in a retained lobby: removals made
+	// since that epoch go to whoever beacons there, without a handshake (a
+	// removed device learns its removal and nothing of who sent it), then a
+	// handshake only a current member completes
+	startHistorical := func(sender Tag, beaconBody []byte, stamp time.Time) {
+		for tag, at := range historicalTags {
+			if stamp.Sub(at) >= historicalTagOnce {
+				delete(historicalTags, tag)
+			}
+		}
+		if _, tried := historicalTags[sender]; tried || len(historicalTags) >= 4*hooks.PeerLimit+16 || !historicalStarts.AllowN(stamp, 1) {
+			return
+		}
+		historicalTags[sender] = stamp
+		// the answer begins with notice frames, an empty one when there is
+		// no removal (ignored on receipt): other members see that it was
+		// answered and do not answer too
+		var notices [][]byte
+		if hooks.Notices != nil {
+			notices = hooks.Notices()
+		}
+		sent := false
+		for _, entry := range append(notices, nil) {
+			if len(entry) > lobbyNoticeMax || entry == nil && sent {
+				continue
+			}
+			body := append(sessionHeaderFor(lobbyNotice, [32]byte{}, stamp), entry...)
+			rand.Read(body[10:sessionHeader])
+			mac := sessionMAC(endpoint.state.macKey, local, sender, body)
+			if stream.Send(ctx, sender, append(body, mac[:]...)) == nil {
+				sent = true
+			}
+		}
+		if endpoint.state.admit(stamp, &sessionHello{from: sender, id: [32]byte(beaconBody[10:sessionHeader])}, sessionTimestamp(beaconBody)) != nil {
+			return
+		}
+		var start *SessionInitiator
+		var body []byte
+		var err error
+		if scope.Mailbox {
+			start, body, err = endpoint.StartMailbox(sender, scope.Secret)
+		} else {
+			start, body, err = endpoint.Start(sender)
+		}
+		if err == nil && stream.Send(ctx, sender, body) == nil {
+			peers[sender] = &lobbyPeer{initiator: start, started: stamp, seen: stamp}
+		}
+	}
+	// deferred: beacons in a retained lobby this device answers only if no
+	// other member has by its turn (the room tells which tags others wrote to)
+	deferred := make(map[Tag]deferredBeacon)
+	observer, _ := stream.(interface{ answeredSince(Tag, time.Time) bool })
 	beacon()
 	nextBeacon := now().Add(jittered(pacing.beacon, pacing.beaconJitter))
 	var lastAnswer time.Time
+	answerPending := false
 	answered := make(map[Tag]time.Time)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -323,6 +405,20 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					beacon()
 				}
 				nextBeacon = stamp.Add(jittered(pacing.beacon, pacing.beaconJitter))
+			}
+			if answerPending && stamp.Sub(lastAnswer) >= pacing.answer {
+				answerPending, lastAnswer = false, stamp
+				beacon()
+			}
+			for tag, item := range deferred {
+				if stamp.Before(item.due) {
+					continue
+				}
+				delete(deferred, tag)
+				if observer != nil && observer.answeredSince(tag, item.since) || !sessionFresh(sessionTimestamp(item.body), stamp, sessionWindow) {
+					continue
+				}
+				startHistorical(tag, item.body, stamp)
 			}
 			var projection MembershipState
 			var ready bool
@@ -379,6 +475,9 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			stamp := now()
 			if frame.Body[1] == lobbyBeacon || frame.Body[1] == lobbyRetainedBeacon {
 				retained := frame.Body[1] == lobbyRetainedBeacon
+				if retained && scope.Historical {
+					otherRetainedAt = stamp
+				}
 				if retained && (scope.Historical || scope.Mailbox) || peer != nil || len(peers) >= hooks.PeerLimit ||
 					len(frame.Body) != sessionHeader+sessionMACSize || !sessionFresh(sessionTimestamp(frame.Body), stamp, sessionWindow) {
 					continue
@@ -390,8 +489,9 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				if retained || scope.Mailbox && scope.Listen || !scope.Mailbox && !scope.Historical && string(local[:]) >= string(frame.Sender[:]) {
 					// the newcomer starts the handshake: tell it at once that
 					// this device is here rather than at the next beacon
-					if pacing.answer > 0 && stamp.Sub(lastAnswer) >= pacing.answer && stamp.Sub(answered[frame.Sender]) >= pacing.answerRepeat {
-						lastAnswer = stamp
+					// (one beacon answers every newcomer: one within the
+					// answer gap is sent when the gap ends, not dropped)
+					if pacing.answer > 0 && stamp.Sub(answered[frame.Sender]) >= pacing.answerRepeat {
 						if len(answered) >= 4*hooks.PeerLimit+16 {
 							for tag, at := range answered {
 								if stamp.Sub(at) >= pacing.answerRepeat {
@@ -401,38 +501,44 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 						}
 						if len(answered) < 4*hooks.PeerLimit+16 {
 							answered[frame.Sender] = stamp
-							beacon()
+							if stamp.Sub(lastAnswer) >= pacing.answer {
+								lastAnswer = stamp
+								beacon()
+							} else {
+								answerPending = true
+							}
 						}
 					}
 					continue
 				}
+				if scope.Historical && hooks.ResponderRank != nil {
+					// one member answers: the first by rank at once, the next
+					// ones only when nobody has answered by their turn (the
+					// first may not hold this lobby: a member still in that
+					// epoch, offline from the others' view)
+					rank := hooks.ResponderRank(frame.Sender, stamp)
+					if rank < 0 {
+						continue
+					}
+					switch {
+					case stamp.Sub(retainedBeaconAt) < historicalReply:
+						// an answer to this lobby's own beacon (it told who
+						// is here already): a member still in that epoch
+						rank = 0
+					case rank == 0 && stamp.Sub(otherRetainedAt) < historicalReply:
+						// it may answer another member's: that one goes first
+						rank = 1
+					}
+					if rank > 0 {
+						if _, waiting := deferred[frame.Sender]; !waiting && len(deferred) < 4*hooks.PeerLimit+16 {
+							deferred[frame.Sender] = deferredBeacon{since: stamp, due: stamp.Add(time.Duration(rank) * historicalFallback), body: bytes.Clone(frame.Body)}
+						}
+						continue
+					}
+				}
 				if scope.Historical {
-					if hooks.Designated != nil && !hooks.Designated(frame.Sender, stamp) {
-						continue
-					}
-					for tag, at := range historicalTags {
-						if stamp.Sub(at) >= historicalTagOnce {
-							delete(historicalTags, tag)
-						}
-					}
-					if _, tried := historicalTags[frame.Sender]; tried || len(historicalTags) >= 4*hooks.PeerLimit+16 || !historicalStarts.AllowN(stamp, 1) {
-						continue
-					}
-					historicalTags[frame.Sender] = stamp
-					// removals made since that epoch go to whoever beacons
-					// there, without a handshake: a removed device learns its
-					// removal and nothing of who sent it
-					if hooks.Notices != nil {
-						for _, entry := range hooks.Notices() {
-							if len(entry) > lobbyNoticeMax {
-								continue
-							}
-							body := append(sessionHeaderFor(lobbyNotice, [32]byte{}, stamp), entry...)
-							rand.Read(body[10:sessionHeader])
-							mac := sessionMAC(endpoint.state.macKey, local, frame.Sender, body)
-							_ = stream.Send(ctx, frame.Sender, append(body, mac[:]...))
-						}
-					}
+					startHistorical(frame.Sender, frame.Body, stamp)
+					continue
 				}
 				if endpoint.state.admit(stamp, &sessionHello{from: frame.Sender, id: [32]byte(frame.Body[10:sessionHeader])}, sessionTimestamp(frame.Body)) != nil {
 					continue

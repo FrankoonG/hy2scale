@@ -117,7 +117,22 @@ func (hub *laneHub) waitWatching(ctx context.Context, topic string) error {
 	}
 }
 
-func (hub *laneHub) publish(ctx context.Context, topic string, data []byte) error {
+// noteCorrespondent: the room authenticated a frame from lane key from.
+func (hub *laneHub) noteCorrespondent(topic, from string) {
+	if from == "" {
+		return
+	}
+	hub.mu.Lock()
+	conn := hub.conn
+	hub.mu.Unlock()
+	if replier, ok := conn.(LaneReplier); ok {
+		replier.NoteCorrespondent(topic, from)
+	}
+}
+
+// publish sends data on topic; to, when the lane can address it, names the
+// one correspondent it is for.
+func (hub *laneHub) publish(ctx context.Context, topic, to string, data []byte) error {
 	hub.mu.Lock()
 	conn := hub.conn
 	_, watching := slices.BinarySearch(hub.watched, topic)
@@ -131,6 +146,9 @@ func (hub *laneHub) publish(ctx context.Context, topic string, data []byte) erro
 		if err := hub.waitWatching(ctx, topic); err != nil {
 			return err
 		}
+	}
+	if replier, ok := conn.(LaneReplier); ok && to != "" {
+		return replier.PublishTo(ctx, topic, to, data)
 	}
 	return conn.Publish(ctx, topic, data)
 }

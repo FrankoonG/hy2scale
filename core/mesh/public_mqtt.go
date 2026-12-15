@@ -21,7 +21,7 @@ import (
 
 const (
 	mqttIOTimeout   = 5 * time.Second
-	mqttKeepAlive   = 60 * time.Second
+	mqttKeepAlive   = 30 * time.Second
 	mqttMaxTopic    = 512
 	mqttMaxPayload  = 4096
 	mqttMaxBody     = mqttMaxTopic + mqttMaxPayload + 2

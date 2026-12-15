@@ -2,15 +2,17 @@ package mesh
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
+	mathrand "math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -27,7 +29,6 @@ type directoryDirect struct {
 	transport *quic.Transport
 	listener  *quic.Listener
 	tls       *tls.Config
-	quic      *quic.Config
 	addresses []netip.AddrPort
 }
 
@@ -86,36 +87,144 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 		return nil, errors.New("no directory punch candidates")
 	}
 	seed := scope.derive("direct/transport", scope.Key[:])
-	key := ed25519.NewKeyFromSeed(seed[:])
+	direct.tls, err = directoryTLS(seed)
 	clear(seed[:])
-	topic := scope.derive("direct/alpn", scope.Key[:])
+	if err != nil {
+		return nil, err
+	}
+	if listen {
+		direct.transport = &quic.Transport{Conn: socket}
+		direct.listener, err = direct.transport.Listen(direct.tls, directoryServerQUIC())
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// a dialing socket carries one connection: Chrome's zero-length
+		// source connection id, as hysteria's client
+		direct.transport = &quic.Transport{Conn: socket, ConnectionIDGenerator: quic.ZeroLengthConnectionIDGenerator{}}
+	}
+	return direct, nil
+}
+
+// The directory's direct connection is a hysteria connection to look at: the
+// client's Initial is stock hysteria's (apernet quic-go's Chrome parrot,
+// ALPN h3 as HTTP/3 sets it, hysteria's windows and timeouts, no SNI to an
+// IP), the listener answers as a hysteria server does. Both ends pin the
+// scope-derived key; nothing names the scope on the wire.
+func directoryTLS(seed [32]byte) (*tls.Config, error) {
+	// a P-256 key (a Chrome ClientHello offers no Ed25519 signatures; a
+	// hysteria server's certificate is ECDSA or RSA), its scalar derived from
+	// the seed
+	material := sha256.Sum256(append([]byte(domain+"directory-transport/"), seed[:]...))
+	var key *ecdsa.PrivateKey
+	for {
+		var err error
+		if key, err = ecdsa.ParseRawPrivateKey(elliptic.P256(), material[:]); err == nil {
+			break
+		}
+		material = sha256.Sum256(material[:])
+	}
+	clear(material[:])
 	now := time.Now()
 	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(48 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 	if err != nil {
 		return nil, err
 	}
-	direct.tls = &tls.Config{
+	certificate := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	// the listener's configuration; dial takes the client's from it (the
+	// Chrome parrot takes no server-side field and no VerifyConnection: the
+	// key is pinned in VerifyPeerCertificate, the certificate given by
+	// GetClientCertificate, as hysteria's client does)
+	return &tls.Config{
 		InsecureSkipVerify: true, // Both ends pin the scope-derived ephemeral key, not a DNS identity.
 		ClientAuth:         tls.RequireAnyClientCert,
-		Certificates:       []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
-		NextProtos:         []string{hex.EncodeToString(topic[:16])},
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if !slices.Equal(peerPublic(state), ed25519.PublicKey(key[ed25519.SeedSize:])) {
+		Certificates:       []tls.Certificate{certificate},
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return &certificate, nil
+		},
+		NextProtos: []string{"h3"},
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) == 0 {
+				return errors.New("no directory transport certificate")
+			}
+			peer, err := x509.ParseCertificate(raw[0])
+			if err != nil {
+				return err
+			}
+			public, ok := peer.PublicKey.(*ecdsa.PublicKey)
+			if !ok || !public.Equal(&key.PublicKey) {
 				return errors.New("incorrect directory transport key")
 			}
 			return nil
 		},
+	}, nil
+}
+
+// directoryClientQUIC: hysteria's client QUIC configuration (core/client),
+// with HTTP/3's (one version, no incoming bidirectional streams).
+func directoryClientQUIC() *quic.Config {
+	return &quic.Config{
+		InitialStreamReceiveWindow: 8 << 20, MaxStreamReceiveWindow: 8 << 20,
+		InitialConnectionReceiveWindow: 20 << 20, MaxConnectionReceiveWindow: 20 << 20,
+		MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: 10 * time.Second, HandshakeIdleTimeout: 3 * time.Second,
+		EnableDatagrams: true, MaxDatagramFrameSize: 1200, OmitMaxDatagramFrameSize: true,
+		DisablePathManager: true, ChromeParrot: true,
+		MaxIncomingStreams: -1, Versions: []quic.Version{quic.SupportedVersions()[0]},
 	}
-	direct.quic = &quic.Config{MaxIncomingStreams: 1, MaxIncomingUniStreams: -1, HandshakeIdleTimeout: 3 * time.Second, MaxIdleTimeout: 15 * time.Second, DisablePathMTUDiscovery: true}
-	direct.transport = &quic.Transport{Conn: socket}
-	if listen {
-		direct.listener, err = direct.transport.Listen(direct.tls, direct.quic)
-		if err != nil {
-			return nil, err
-		}
+}
+
+// directoryServerQUIC: hysteria's server QUIC configuration (core/server).
+func directoryServerQUIC() *quic.Config {
+	return &quic.Config{
+		InitialStreamReceiveWindow: 8 << 20, MaxStreamReceiveWindow: 8 << 20,
+		InitialConnectionReceiveWindow: 20 << 20, MaxConnectionReceiveWindow: 20 << 20,
+		MaxIdleTimeout: 30 * time.Second, MaxIncomingStreams: 1024, HandshakeIdleTimeout: 3 * time.Second,
+		EnableDatagrams: true, MaxDatagramFrameSize: 1200, AssumePeerMaxDatagramFrameSize: 1200,
+		DisablePathManager: true,
 	}
-	return direct, nil
+}
+
+// dial: the directory's direct connection to address (its IP as the server
+// name: Go sends no SNI for it, as a hysteria client to an IP).
+func (direct *directoryDirect) dial(ctx context.Context, address *net.UDPAddr) (*quic.Conn, error) {
+	config := &tls.Config{
+		ServerName:            address.IP.String(),
+		InsecureSkipVerify:    true,
+		GetClientCertificate:  direct.tls.GetClientCertificate,
+		VerifyPeerCertificate: direct.tls.VerifyPeerCertificate,
+		NextProtos:            []string{"h3"},
+	}
+	return direct.transport.Dial(ctx, address, config, directoryClientQUIC())
+}
+
+// directoryNudge: what a listener sends towards a dialer to open its own NAT
+// for it: shaped as a QUIC stateless reset (a short header and random bytes),
+// which a server sends to an unknown connection.
+func directoryNudge() []byte {
+	nudge := make([]byte, 21+mathrand.N(22))
+	rand.Read(nudge)
+	nudge[0] = 0x40 | nudge[0]&0x3f
+	return nudge
+}
+
+// DirectoryDirectProbe dials peer from socket as the directory's direct
+// connection does, with a throwaway key (tests compare its Initial with
+// stock hysteria's).
+func DirectoryDirectProbe(ctx context.Context, socket net.PacketConn, peer *net.UDPAddr) error {
+	var seed [32]byte
+	rand.Read(seed[:])
+	config, err := directoryTLS(seed)
+	if err != nil {
+		return err
+	}
+	direct := &directoryDirect{socket: socket, tls: config, transport: &quic.Transport{Conn: socket, ConnectionIDGenerator: quic.ZeroLengthConnectionIDGenerator{}}}
+	defer direct.transport.Close()
+	connection, err := direct.dial(ctx, peer)
+	if err == nil {
+		_ = connection.CloseWithError(0, "")
+	}
+	return err
 }
 
 func (direct *directoryDirect) close() {

@@ -190,11 +190,11 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 			}
 			udp := net.UDPAddrFromAddrPort(address)
 			if listener {
-				_, _ = direct.transport.WriteTo([]byte{0}, udp)
+				_, _ = direct.transport.WriteTo(directoryNudge(), udp)
 				continue
 			}
 			handshake, cancel := context.WithTimeout(ctx, 3*time.Second)
-			connection, err := direct.transport.Dial(handshake, udp, direct.tls, direct.quic)
+			connection, err := direct.dial(handshake, udp)
 			if err != nil {
 				cancel()
 				continue

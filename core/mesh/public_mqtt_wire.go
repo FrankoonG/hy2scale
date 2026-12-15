@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	mathrand "math/rand/v2"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +23,8 @@ type mqttConnection struct {
 	started   time.Time
 	stopOnce  sync.Once
 	pong      chan struct{}
+
+	sentAt, receivedAt atomic.Int64 // unix nanoseconds
 
 	mu     sync.Mutex
 	topics map[string][]*mqttSession
@@ -69,21 +71,20 @@ func (lane *MQTTLane) connect(ctx context.Context) (*mqttConnection, error) {
 		writeGate: make(chan struct{}, 1), done: make(chan struct{}), pong: make(chan struct{}, 1),
 		topics: make(map[string][]*mqttSession), started: time.Now()}
 	if lane.endpoint.Scheme == "wss" {
-		wire, err := openPublicWebSocket(secure, lane.endpoint, "mqtt", mqttWSLimit)
+		wire, err := openMQTTWebSocket(raw, secure, lane.endpoint)
 		if err != nil {
 			return nil, err
 		}
-		wire.control = func(opcode byte, body []byte) error {
-			return conn.writeBounded(context.Background(), func() error { return wire.write(opcode, body) })
-		}
-		conn.reader = bufio.NewReader(&mqttWebSocketReader{wire: wire})
-		conn.writeWire = func(packet []byte) error { return wire.write(2, packet) }
+		conn.reader = bufio.NewReader(&wsStream{ws: wire})
+		conn.writeWire = func(packet []byte) error { return wire.writeMessage(context.Background(), 2, packet) }
 	}
-	// a random client id of random length (no client's default form)
+	// the CONNECT eclipse/paho.mqtt.golang sends by default: MQTT 3.1.1,
+	// clean session, keepalive 30 s, an empty client id (the broker assigns
+	// one), no will, no credentials
 	body := mqttString(nil, "MQTT")
 	body = append(body, 4, 2)
 	body = binary.BigEndian.AppendUint16(body, uint16(mqttKeepAlive/time.Second))
-	body = mqttString(body, randomToken(10+mathrand.N(14)))
+	body = mqttString(body, "")
 	if err := conn.writeWire(mqttPacket(0x10, body)); err != nil {
 		return nil, err
 	}
@@ -103,6 +104,8 @@ func (lane *MQTTLane) connect(ctx context.Context) (*mqttConnection, error) {
 	if err := raw.SetDeadline(time.Time{}); err != nil {
 		return nil, err
 	}
+	conn.sentAt.Store(time.Now().UnixNano())
+	conn.receivedAt.Store(time.Now().UnixNano())
 	ok = true
 	go conn.readLoop()
 	go conn.keepAlive()
@@ -153,6 +156,9 @@ func (conn *mqttConnection) writeBounded(ctx context.Context, write func() error
 	if !stop() {
 		<-interrupt
 	}
+	if err == nil {
+		conn.sentAt.Store(time.Now().UnixNano())
+	}
 	if err != nil {
 		conn.stop()
 		if ctx.Err() != nil {
@@ -197,10 +203,12 @@ func (conn *mqttConnection) subscription(ctx context.Context, topic string, subs
 func (conn *mqttConnection) readLoop() {
 	defer conn.stop()
 	for {
-		if err := conn.raw.SetReadDeadline(time.Now().Add(mqttKeepAlive + mqttIOTimeout)); err != nil {
+		// pings answer within keepalive + check interval + ping timeout
+		if err := conn.raw.SetReadDeadline(time.Now().Add(mqttKeepAlive + 5*time.Second + mqttPingTimeout)); err != nil {
 			return
 		}
 		header, body, err := readMQTTPacket(conn.reader)
+		conn.receivedAt.Store(time.Now().UnixNano())
 		if errors.Is(err, errMQTTOversized) && header&0xf0 == 0x30 {
 			continue
 		}
@@ -289,46 +297,52 @@ var (
 // larger one ends the connection.
 const mqttDiscardLimit = 4 << 20
 
-// randomToken: n random characters of [0-9a-z].
-func randomToken(n int) string {
-	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
-	out := make([]byte, n)
-	for index := range out {
-		out[index] = alphabet[mathrand.N(len(alphabet))]
-	}
-	return string(out)
-}
-
+// keepAlive pings as eclipse/paho.mqtt.golang does: checked every 5 s, a
+// PINGREQ once nothing was sent or received for the keepalive, the
+// connection lost when no PINGRESP comes within 10 s.
 func (conn *mqttConnection) keepAlive() {
 	defer conn.stop()
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	var pingSent time.Time
 	for {
-		timer := time.NewTimer(50*time.Second + mathrand.N(5*time.Second))
 		select {
 		case <-conn.done:
-			timer.Stop()
 			return
-		case <-timer.C:
+		case <-ticker.C:
 		}
 		select {
 		case <-conn.pong:
+			pingSent = time.Time{}
 		default:
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), mqttIOTimeout)
-		if err := conn.write(ctx, mqttPacket(0xc0, nil)); err != nil {
-			cancel()
-			return
+		now := time.Now()
+		if !pingSent.IsZero() {
+			if now.Sub(pingSent) >= mqttPingTimeout {
+				return
+			}
+			continue
 		}
-		select {
-		case <-conn.pong:
+		if now.Sub(conn.lastSent()) >= mqttKeepAlive || now.Sub(conn.lastReceived()) >= mqttKeepAlive {
+			ctx, cancel := context.WithTimeout(context.Background(), mqttIOTimeout)
+			err := conn.write(ctx, mqttPacket(0xc0, nil))
 			cancel()
-		case <-conn.done:
-			cancel()
-			return
-		case <-ctx.Done():
-			cancel()
-			return
+			if err != nil {
+				return
+			}
+			pingSent = now
 		}
 	}
+}
+
+const mqttPingTimeout = 10 * time.Second
+
+func (conn *mqttConnection) lastSent() time.Time {
+	return time.Unix(0, conn.sentAt.Load())
+}
+
+func (conn *mqttConnection) lastReceived() time.Time {
+	return time.Unix(0, conn.receivedAt.Load())
 }
 
 func mqttPacket(header byte, body []byte) []byte {

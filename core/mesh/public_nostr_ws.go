@@ -1,24 +1,50 @@
 package mesh
 
 import (
+	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
 
+// The relay connection go-nostr (nbd-wtf/go-nostr, the Go Nostr library;
+// this is a Go TLS client) makes through coder/websocket: the upgrade request
+// net/http writes for it (go-nostr's User-Agent, Go-canonical header names,
+// sorted, permessage-deflate offered, TLS without ALPN as net/http does for
+// an upgrade), messages as coder/websocket frames them, a ping every 29 s
+// whose pong must come within 10 s.
+const (
+	nostrUserAgent    = "github.com/nbd-wtf/go-nostr"
+	nostrPingInterval = 29 * time.Second
+	nostrPingTimeout  = 10 * time.Second
+)
+
 type nostrWebSocket struct {
-	conn net.Conn
-	wire *publicWebSocket
-	gate chan struct{}
+	ws      *wsConn
+	stop    chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	failure error
 }
 
 func dialNostrWebSocket(ctx context.Context, endpoint string) (NostrWire, error) {
+	return dialNostrWebSocketWith(ctx, endpoint, nil)
+}
+
+func dialNostrWebSocketWith(ctx context.Context, endpoint string, roots *x509.CertPool) (NostrWire, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, err
@@ -33,93 +59,166 @@ func dialNostrWebSocket(ctx context.Context, endpoint string) (NostrWire, error)
 	if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 || strings.HasSuffix(parsed.Host, ":") {
 		return nil, errors.New("invalid nostr relay port")
 	}
-	raw, err := dialPublicTCP(ctx, parsed.Hostname(), port)
+	var mu sync.Mutex
+	var raw net.Conn
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			conn, err := dialPublicTCP(ctx, host, port)
+			if err == nil {
+				mu.Lock()
+				raw = conn
+				mu.Unlock()
+			}
+			return conn, err
+		},
+		TLSClientConfig:     &tls.Config{RootCAs: roots},
+		TLSHandshakeTimeout: nostrTimeout,
+	}
+	defer transport.CloseIdleConnections()
+	target := *parsed
+	target.Scheme = map[string]string{"ws": "http", "wss": "https"}[parsed.Scheme]
+	if target.Scheme == "" {
+		return nil, errors.New("invalid nostr relay endpoint")
+	}
+	var entropy [16]byte
+	rand.Read(entropy[:])
+	key := base64.StdEncoding.EncodeToString(entropy[:])
+	// the request outlives ctx once upgraded; ctx ends only the handshake
+	request, err := http.NewRequestWithContext(context.WithoutCancel(ctx), "GET", target.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	defer stop()
-	succeeded := false
-	defer func() {
-		if !succeeded {
+	request.Header = http.Header{"User-Agent": {nostrUserAgent}}
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("Sec-WebSocket-Version", "13")
+	request.Header.Set("Sec-WebSocket-Key", key)
+	request.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate")
+	interrupt := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if raw != nil {
 			_ = raw.Close()
 		}
-	}()
-	stream := raw
-	if parsed.Scheme == "wss" {
-		secure := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname()})
-		if err := secure.HandshakeContext(ctx); err != nil {
-			return nil, err
+	})
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	if !interrupt() || ctx.Err() != nil {
+		if err == nil {
+			response.Body.Close()
 		}
-		stream = secure
-	}
-	wire, err := openPublicWebSocket(stream, parsed, "", nostrFrameLimit)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if err.Error() == "WebSocket upgrade rejected (HTTP 429)" {
-			return nil, ErrNostrRateLimited
-		}
-		return nil, err
-	}
-	if !stop() || ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	socket := &nostrWebSocket{conn: raw, wire: wire, gate: make(chan struct{}, 1)}
-	wire.control = func(opcode byte, data []byte) error {
-		controlCtx, cancel := context.WithTimeout(context.Background(), nostrTimeout)
-		defer cancel()
-		return socket.write(controlCtx, opcode, data)
+	if err != nil {
+		return nil, err
 	}
-	succeeded = true
+	body, ok := response.Body.(io.ReadWriteCloser)
+	if response.StatusCode != http.StatusSwitchingProtocols || !ok {
+		response.Body.Close()
+		if response.StatusCode == http.StatusTooManyRequests {
+			return nil, ErrNostrRateLimited
+		}
+		return nil, fmt.Errorf("WebSocket upgrade rejected (HTTP %d)", response.StatusCode)
+	}
+	mu.Lock()
+	conn := raw
+	mu.Unlock()
+	ws := &wsConn{raw: conn, reader: bufio.NewReader(body), writer: body, closer: body, pongs: make(chan string, 1)}
+	if !wsAccepted(response, key) || len(response.Header.Values("Sec-WebSocket-Protocol")) != 0 {
+		body.Close()
+		return nil, errors.New("invalid WebSocket upgrade response")
+	}
+	if err := ws.wsExtension(response.Header.Values("Sec-WebSocket-Extensions")); err != nil {
+		body.Close()
+		return nil, err
+	}
+	ws.coderFraming = ws.deflate
+	socket := &nostrWebSocket{ws: ws, stop: make(chan struct{})}
+	go socket.pinger()
 	return socket, nil
 }
 
-func (socket *nostrWebSocket) Close() error { return socket.conn.Close() }
+// pinger: coder/websocket's Ping as go-nostr calls it (payload a counter).
+func (socket *nostrWebSocket) pinger() {
+	ticker := time.NewTicker(nostrPingInterval)
+	defer ticker.Stop()
+	for counter := 1; ; counter++ {
+		select {
+		case <-socket.stop:
+			return
+		case <-ticker.C:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), nostrPingTimeout)
+		err := socket.ws.ping(ctx, strconv.Itoa(counter))
+		cancel()
+		if err != nil {
+			socket.fail(errWSPingTimeout)
+			return
+		}
+	}
+}
 
+func (socket *nostrWebSocket) fail(err error) {
+	socket.mu.Lock()
+	if socket.failure == nil {
+		socket.failure = err
+	}
+	socket.mu.Unlock()
+	_ = socket.Close()
+}
+
+func (socket *nostrWebSocket) failed(err error) error {
+	socket.mu.Lock()
+	defer socket.mu.Unlock()
+	if socket.failure != nil {
+		return socket.failure
+	}
+	return err
+}
+
+func (socket *nostrWebSocket) Close() error {
+	var err error
+	socket.once.Do(func() {
+		close(socket.stop)
+		err = socket.ws.close()
+	})
+	return err
+}
+
+// Read: the next text message. An oversized one (anyone may publish one) is
+// read and dropped as ErrNostrFrameLimit, the socket staying usable, within
+// the discard budget; a stalled one, a missing pong or a message past
+// wsDiscardLimit ends the socket.
 func (socket *nostrWebSocket) Read(ctx context.Context, limit int) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	frame, err := socket.wire.readMessage(1)
-	if errors.Is(err, errWSOversized) {
-		return nil, ErrNostrFrameLimit // dropped; the socket stays usable
+	frame, err := socket.ws.readText(limit)
+	if errors.Is(err, errWSOversizedDropped) {
+		return nil, ErrNostrFrameLimit
 	}
 	if err != nil {
-		return nil, err
+		return nil, socket.failed(err)
 	}
-	if len(frame) > limit || !utf8.Valid(frame) {
+	if !utf8.Valid(frame) {
 		return nil, ErrNostrFrameLimit
 	}
 	return frame, nil
 }
 
 func (socket *nostrWebSocket) Write(ctx context.Context, frame []byte) error {
-	return socket.write(ctx, 1, frame)
-}
-
-func (socket *nostrWebSocket) write(ctx context.Context, opcode byte, frame []byte) error {
-	select {
-	case socket.gate <- struct{}{}:
-		defer func() { <-socket.gate }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	deadline, _ := ctx.Deadline()
-	if err := socket.conn.SetWriteDeadline(deadline); err != nil {
-		return err
+	if err := socket.ws.writeMessage(ctx, 1, frame); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return socket.failed(err)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
-	err := socket.wire.write(opcode, frame)
-	if !stop() || ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
-		return err
-	}
-	return socket.conn.SetWriteDeadline(time.Time{})
+	return nil
 }

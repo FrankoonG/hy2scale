@@ -26,8 +26,11 @@ import (
 // change (same tag, same sessions). A sealed frame is padded by a random
 // length. Every received frame is authenticated (AES-GCM) before anything
 // else; only authentic frames from another device count against the room's
-// rate limit. Topic names are valid secp256k1 x-coordinates (they stand in
-// for public keys on Nostr; an MQTT lane maps them to ordinary topic paths).
+// rate limit. Topic names are secret material of the members and never go on
+// the wire: a Nostr lane derives the topic's NIP-46 key pair from them, an
+// MQTT lane maps them to ordinary topic paths. A frame for one member goes,
+// where the lane can address it, to the lane key that member's frames came
+// from (on Nostr, as the topic key's reply).
 const (
 	publicHeader    = 16 + 16 + 8 + 2
 	publicFrameMax  = 3072
@@ -142,9 +145,19 @@ type publicLobby struct {
 	direct       LaneSession
 	directPeriod int64
 
-	mu   sync.Mutex
-	seen map[[12]byte]time.Time
-	keys map[int64]publicPeriodKey
+	mu      sync.Mutex
+	seen    map[[12]byte]time.Time
+	keys    map[int64]publicPeriodKey
+	from    map[Tag]string    // a device's lane key, from its last authentic frame
+	answers map[Tag]time.Time // tags another device last wrote to
+}
+
+// answeredSince: another device wrote to tag after since.
+func (room *publicLobby) answeredSince(tag Tag, since time.Time) bool {
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	at, ok := room.answers[tag]
+	return ok && !at.Before(since)
 }
 
 // OpenPublicLobby adapts one lane to the authenticated membership lobby for
@@ -272,7 +285,7 @@ func (room *publicLobby) lobbyPacing() lobbyPacing { return publicLobbyPacing }
 func isLobbyFrame(body []byte) bool {
 	return SessionFrameType(body) != 0 || (len(body) == sessionHeader+sessionMACSize && body[0] == SessionVersion &&
 		(body[1] == lobbyBeacon || body[1] == lobbyRetainedBeacon)) ||
-		len(body) > sessionHeader+sessionMACSize && body[0] == SessionVersion && body[1] == lobbyNotice
+		len(body) >= sessionHeader+sessionMACSize && body[0] == SessionVersion && body[1] == lobbyNotice
 }
 
 func (room *publicLobby) accepts(body []byte) bool {
@@ -315,7 +328,13 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 	if room.direct != nil {
 		return room.direct.Send(ctx, sealed)
 	}
-	return room.hub.publish(ctx, key.topic, sealed)
+	via := ""
+	if to != (Tag{}) {
+		room.mu.Lock()
+		via = room.from[to]
+		room.mu.Unlock()
+	}
+	return room.hub.publish(ctx, key.topic, via, sealed)
 }
 
 // priority: how much the room's topics matter when a relay caps the topics
@@ -398,9 +417,25 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		// frame counts against the room's limit (stale or replayed copies
 		// anyone republishes cost nothing but a decryption)
 		if stamped := publicPeriodAt(room.scope, stamp); stamped < period-1 || stamped > period+1 ||
-			sender == (Tag{}) || sender == room.tag || (dest != (Tag{}) && dest != room.tag) ||
+			sender == (Tag{}) || sender == room.tag ||
 			stamp.After(now.Add(publicFreshness)) || now.After(stamp.Add(publicFreshness)) ||
 			length > len(plain)-publicHeader || !room.accepts(plain[publicHeader:publicHeader+length]) {
+			clear(plain)
+			continue
+		}
+		if dest != (Tag{}) && dest != room.tag {
+			// for another device: dropped; a retained lobby's answer (it
+			// begins with a notice frame) is noted, since a retained lobby
+			// answers a beacon only when no other member has
+			body := plain[publicHeader : publicHeader+length]
+			if len(body) >= 2 && body[0] == SessionVersion && body[1] == lobbyNotice {
+				room.mu.Lock()
+				if room.answers == nil || len(room.answers) >= 1024 {
+					room.answers = make(map[Tag]time.Time)
+				}
+				room.answers[dest] = now
+				room.mu.Unlock()
+			}
 			clear(plain)
 			continue
 		}
@@ -426,6 +461,15 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		}
 		body := append([]byte(nil), plain[publicHeader:publicHeader+length]...)
 		clear(plain)
+		if message.From != "" && room.hub != nil {
+			room.mu.Lock()
+			if room.from == nil || len(room.from) >= 1024 {
+				room.from = make(map[Tag]string)
+			}
+			room.from[sender] = message.From
+			room.mu.Unlock()
+			room.hub.noteCorrespondent(message.Topic, message.From)
+		}
 		return Frame{Sender: sender, Body: body}, nil
 	}
 }
