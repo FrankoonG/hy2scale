@@ -248,11 +248,11 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 				}
 				udp := net.UDPAddrFromAddrPort(addr)
 				if item.writer {
-					_, _ = direct.transport.WriteTo([]byte{0}, udp)
+					_, _ = direct.transport.WriteTo(directoryNudge(), udp)
 					continue
 				}
 				dialCtx, stopDial := context.WithTimeout(ctx, 2*time.Second)
-				connection, err := direct.transport.Dial(dialCtx, udp, direct.tls, direct.quic)
+				connection, err := direct.dial(dialCtx, udp)
 				stopDial()
 				if err == nil {
 					manager.useDirectoryInvite(ctx, current, connection, scope, false)
