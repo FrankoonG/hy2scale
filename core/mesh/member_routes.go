@@ -2,6 +2,8 @@ package mesh
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
@@ -9,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/binary"
 	"encoding/hex"
 	"math/big"
 	"net"
@@ -27,22 +30,42 @@ import (
 //
 // The origin a relay names is only as good as the relay: a relay can name
 // any member. So nothing trusts it except through the pair key of the two
-// ends (memberPairKey): probes and their answers carry a MAC under it, so
-// only the probed member can answer (a relay dropping data cannot keep its
-// route looking healthy by answering probes), and a member counts as heard
-// through a relay only on such a MAC. A relay's budget is charged to the
-// member it received the packet from, which it authenticated itself.
+// ends (memberPairKey): probes and their answers carry a MAC under it over
+// their kind, sender, recipient, route, nonce and time, so only the probed
+// member can answer and a relay can neither forge an answer nor turn a probe
+// or an answer back to its sender. A member counts as heard through a relay
+// only on such a MAC, on a probe of a nonce not seen before and a time near
+// its own clock. A relay's budget is charged to the member it received the
+// packet from, which it authenticated itself.
+//
+// A relay must not tell probes from data (it could carry the probes and drop
+// the rest): the inner envelope a relay carries is masked under the pair key
+// (maskRelayed), and a relayed probe or answer is padded to a random size up
+// to a full packet's.
 const (
 	envQUIC      = 0 // [QUIC packet]
-	envForward   = 1 // [origin 32][n][n×32 hops, the last is the destination][t][t×32 relays so far][inner envelope]
-	envForwarded = 2 // [origin 32][t][t×32 relays traversed][inner envelope]
-	envProbe     = 3 // [16 nonce][16 MAC(pair key, probe, nonce)]
-	envAck       = 4 // [16 nonce][16 MAC(pair key, ack, nonce)]
-	envRefused   = 5 // [16 nonce]: a relay refused to carry this probe (relay off, budget)
+	envForward   = 1 // [origin 32][n][n×32 hops, the last is the destination][t][t×32 relays so far][masked inner envelope]
+	envForwarded = 2 // [origin 32][t][t×32 relays traversed][masked inner envelope]
+	envProbe     = 3 // [16 nonce][8 time][8 route][padding][16 MAC] (probeTag)
+	envAck       = 4 // the same, nonce, time and route echoed
+	envRefused   = 5 // [32 destination]: the first relay refuses to carry this device's packets to it (relay off, budget)
 
 	probeNonce = 16
+	probeTime  = 8 // the prober's clock, unix ms
+	probeRoute = 8 // the route probed, as the prober names it (routeTag)
 	probeMAC   = 16
-	probeSize  = probeNonce + probeMAC
+	probeHead  = probeNonce + probeTime + probeRoute
+	probeSize  = probeHead + probeMAC // without padding
+	// relayed probes and answers: inner envelope sizes up to a full packet
+	probeRelayedMax = 1200
+	// a probe through relays marks its sender heard only within this of the
+	// local clock, its nonce once
+	probeWindow     = 30 * time.Second
+	probeSeenMax    = 2048 // nonces remembered per member
+	refusalInterval = time.Second
+
+	maskSample = 16 // the inner envelope's last bytes: the mask's IV
+	maskCover  = 48 // bytes masked at most (type byte and headers)
 	// relayPayerPairs bounds the pairs one member's packets hold in a relay's meter.
 	relayPayerPairs = 64
 
@@ -116,16 +139,25 @@ type pendingProbe struct {
 	route  string
 	first  DeviceID // the first relay of a member or custom route ("" otherwise)
 	sent   time.Time
+	stamp  [probeTime]byte
 }
 
 // steering is the member link's per-destination route state.
 type steering struct {
-	mu      sync.Mutex
-	heard   map[DeviceID]time.Time // last authenticated probe or answer from the member through a relay
-	dests   map[DeviceID]*destState
-	pending map[[16]byte]pendingProbe
-	relay   relayMeter
-	keys    map[DeviceID][32]byte // pair keys (memberPairKey)
+	mu       sync.Mutex
+	heard    map[DeviceID]time.Time // last authenticated probe or answer from the member through a relay
+	dests    map[DeviceID]*destState
+	pending  map[[16]byte]pendingProbe
+	relay    relayMeter
+	keys     map[DeviceID]pairState              // memberPairKey and its mask
+	seen     map[DeviceID]map[[16]byte]time.Time // relayed probes' nonces by sender (replay window)
+	refusals map[[2]DeviceID]time.Time           // as a relay: last refusal sent per (origin, destination)
+	forgotAt time.Time                           // last forgetLocked
+}
+
+type pairState struct {
+	key  [32]byte
+	mask cipher.Block
 }
 
 // Pair keys: a static X25519 agreement of two members' device keys (their
@@ -196,65 +228,179 @@ func memberPairKey(network RoomID, self ed25519.PrivateKey, peer DeviceID) ([32]
 	return [32]byte(key), true
 }
 
-// pairKey: this device's pair key with peer (cached).
-func (link *memberLink) pairKey(peer DeviceID) ([32]byte, bool) {
+// pairState: this device's pair key with peer and its mask (cached).
+func (link *memberLink) pairState(peer DeviceID) (pairState, bool) {
 	link.steer.mu.Lock()
-	key, ok := link.steer.keys[peer]
+	state, ok := link.steer.keys[peer]
 	link.steer.mu.Unlock()
 	if ok {
-		return key, true
+		return state, true
 	}
 	link.current.mu.Lock()
 	self, network, allowed := link.current.key, link.current.id.RoomID, link.peerAllowedLocked(peer)
 	link.current.mu.Unlock()
 	if !allowed {
-		return [32]byte{}, false
+		return pairState{}, false
 	}
-	if key, ok = memberPairKey(network, self, peer); !ok {
-		return [32]byte{}, false
+	key, ok := memberPairKey(network, self, peer)
+	if !ok {
+		return pairState{}, false
 	}
+	maskKey, err := hkdf.Key(sha256.New, key[:], nil, domain+"member-mask", 16)
+	if err != nil {
+		return pairState{}, false
+	}
+	block, err := aes.NewCipher(maskKey)
+	if err != nil {
+		return pairState{}, false
+	}
+	state = pairState{key: key, mask: block}
 	link.steer.mu.Lock()
 	if link.steer.keys == nil {
-		link.steer.keys = make(map[DeviceID][32]byte)
+		link.steer.keys = make(map[DeviceID]pairState)
 	}
-	link.steer.keys[peer] = key
+	link.steer.keys[peer] = state
 	link.steer.mu.Unlock()
-	return key, true
+	return state, true
 }
 
-// probeTag: the MAC of a probe (kind envProbe) or its answer (envAck).
-func probeTag(key [32]byte, kind byte, nonce []byte) []byte {
+// pairKey: this device's pair key with peer.
+func (link *memberLink) pairKey(peer DeviceID) ([32]byte, bool) {
+	state, ok := link.pairState(peer)
+	return state.key, ok
+}
+
+// maskRelayed masks (or unmasks) inner, the envelope two members send each
+// other through relays, in place: its first bytes (at most maskCover, never
+// its last maskSample) are XORed with AES-CTR under the pair's mask key, its
+// last maskSample bytes the IV. Those are a QUIC packet's AEAD tag or a
+// probe's MAC: unique and unknown to a relay. False when inner is too short
+// or peer has no key.
+func (link *memberLink) maskRelayed(peer DeviceID, inner []byte) bool {
+	if len(inner) <= maskSample {
+		return false
+	}
+	state, ok := link.pairState(peer)
+	if !ok {
+		return false
+	}
+	covered := inner[:min(len(inner)-maskSample, maskCover)]
+	cipher.NewCTR(state.mask, inner[len(inner)-maskSample:]).XORKeyStream(covered, covered)
+	return true
+}
+
+// routeTag names a route in probes: the first bytes of its id's hash.
+func routeTag(route string) [probeRoute]byte {
+	sum := sha256.Sum256([]byte(route))
+	return [probeRoute]byte(sum[:probeRoute])
+}
+
+// probeTag: the MAC of a probe (kind envProbe) or its answer (envAck) from
+// sender to recipient; signed is the body before the MAC.
+func probeTag(key [32]byte, kind byte, sender, recipient DeviceID, signed []byte) []byte {
 	mac := hmac.New(sha256.New, key[:])
+	mac.Write([]byte(domain + "member-probe/"))
 	mac.Write([]byte{kind})
-	mac.Write(nonce)
+	mac.Write(encodeDevice(sender))
+	mac.Write(encodeDevice(recipient))
+	mac.Write(signed)
 	return mac.Sum(nil)[:probeMAC]
 }
 
-// probeFrom: body (nonce, MAC) is a probe or answer of kind made by peer.
+// probeFrom: body is a probe or answer of kind made by peer for this device.
 func (link *memberLink) probeFrom(peer DeviceID, kind byte, body []byte) bool {
-	if len(body) != probeSize {
+	if len(body) < probeSize {
 		return false
 	}
 	key, ok := link.pairKey(peer)
-	return ok && hmac.Equal(body[probeNonce:], probeTag(key, kind, body[:probeNonce]))
+	signed := body[:len(body)-probeMAC]
+	return ok && hmac.Equal(body[len(signed):], probeTag(key, kind, peer, link.current.device, signed))
 }
 
-// probeBody: nonce and its MAC of kind for peer (nil without a key).
-func (link *memberLink) probeBody(peer DeviceID, kind byte, nonce []byte) []byte {
+// probeBody: a probe or answer of kind for peer with head (nonce, time,
+// route) and pad random bytes (nil without a key).
+func (link *memberLink) probeBody(peer DeviceID, kind byte, head []byte, pad int) []byte {
 	key, ok := link.pairKey(peer)
-	if !ok {
+	if !ok || len(head) != probeHead {
 		return nil
 	}
-	return append(slices.Clip(nonce), probeTag(key, kind, nonce)...)
+	pad = max(pad, 0)
+	body := make([]byte, probeHead+pad, probeHead+pad+probeMAC)
+	copy(body, head)
+	rand.Read(body[probeHead:])
+	return append(body, probeTag(key, kind, link.current.device, peer, body)...)
 }
 
-func (link *memberLink) markHeard(device DeviceID) {
+// relayedPad: padding for a relayed probe or answer, so that its inner
+// envelope takes a random size up to probeRelayedMax.
+func relayedPad() int {
+	var raw [2]byte
+	rand.Read(raw[:])
+	return int(binary.BigEndian.Uint16(raw[:])) % (probeRelayedMax - 1 - probeSize + 1)
+}
+
+// freshProbe: a relayed probe from device with head counts as hearing it
+// (then marked heard): its time is within probeWindow of this device's
+// clock and its nonce new (then remembered). stale: the time alone failed
+// (the two clocks may differ).
+func (link *memberLink) freshProbe(device DeviceID, head []byte, now time.Time) (fresh, stale bool) {
+	stamp := int64(binary.BigEndian.Uint64(head[probeNonce : probeNonce+probeTime]))
+	if offset := now.UnixMilli() - stamp; offset > probeWindow.Milliseconds() || -offset > probeWindow.Milliseconds() {
+		return false, true
+	}
+	nonce := [probeNonce]byte(head[:probeNonce])
 	link.steer.mu.Lock()
 	defer link.steer.mu.Unlock()
+	if link.steer.seen == nil {
+		link.steer.seen = make(map[DeviceID]map[[16]byte]time.Time)
+	}
+	seen := link.steer.seen[device]
+	if seen == nil {
+		seen = make(map[[16]byte]time.Time)
+		link.steer.seen[device] = seen
+	}
+	if _, replayed := seen[nonce]; replayed {
+		return false, false
+	}
+	if len(seen) >= probeSeenMax {
+		forgetSeen(seen, now)
+		if len(seen) >= probeSeenMax {
+			return false, false
+		}
+	}
+	seen[nonce] = now
 	if link.steer.heard == nil {
 		link.steer.heard = make(map[DeviceID]time.Time)
 	}
-	link.steer.heard[device] = time.Now()
+	link.steer.heard[device] = now
+	return true, false
+}
+
+// forgetSeen drops nonces no longer replayable: their probes' times are past
+// the window by now (a nonce is kept twice the window from its arrival).
+func forgetSeen(seen map[[16]byte]time.Time, now time.Time) {
+	for nonce, at := range seen {
+		if now.Sub(at) > 2*probeWindow {
+			delete(seen, nonce)
+		}
+	}
+}
+
+func (s *steering) forgetLocked(now time.Time) {
+	if now.Sub(s.forgotAt) < 5*time.Second {
+		return
+	}
+	s.forgotAt = now
+	for device, seen := range s.seen {
+		if forgetSeen(seen, now); len(seen) == 0 {
+			delete(s.seen, device)
+		}
+	}
+	for pair, at := range s.refusals {
+		if now.Sub(at) > refusalInterval {
+			delete(s.refusals, pair)
+		}
+	}
 }
 
 func (s *steering) destLocked(device DeviceID) *destState {
@@ -363,15 +509,15 @@ func (link *memberLink) receiveEnvelope(line linkLine, from DeviceID, env []byte
 		link.enqueue(from, body)
 	case envProbe:
 		if link.probeFrom(from, envProbe, body) {
-			if answer := link.probeBody(from, envAck, body[:probeNonce]); answer != nil {
+			if answer := link.probeBody(from, envAck, body[:probeHead], 0); answer != nil {
 				line.send(append([]byte{envAck}, answer...))
 			}
 		}
 	case envAck:
 		link.ackProbe(from, body, false)
 	case envRefused:
-		if len(body) == probeNonce {
-			link.refuseProbe(from, [probeNonce]byte(body))
+		if len(body) == 32 {
+			link.refuseProbes(from, decodeDevice(body))
 		}
 	case envForward:
 		link.relayEnvelope(from, body)
@@ -379,22 +525,32 @@ func (link *memberLink) receiveEnvelope(line linkLine, from DeviceID, env []byte
 		if len(body) < 32 {
 			return
 		}
-		// origin is the last relay's word: trusted only through a MAC
-		// under the pair key with origin (probes and answers)
+		// origin is the last relay's word: trusted only through the pair
+		// key with origin (the mask, and the MAC of probes and answers)
 		origin := decodeDevice(body[:32])
 		trail, inner, ok := readDevices(body[32:])
-		if !ok || len(trail) == 0 || trail[len(trail)-1] != from || len(inner) == 0 || !link.peerAllowed(origin) {
+		if !ok || len(trail) == 0 || trail[len(trail)-1] != from || len(inner) == 0 || !link.peerAllowed(origin) ||
+			!link.maskRelayed(origin, inner) {
 			return
 		}
 		switch inner[0] {
 		case envQUIC:
 			link.enqueue(origin, inner[1:])
 		case envProbe:
-			if !link.probeFrom(origin, envProbe, inner[1:]) {
+			probe := inner[1:]
+			if !link.probeFrom(origin, envProbe, probe) {
 				return
 			}
-			link.markHeard(origin)
-			if answer := link.probeBody(origin, envAck, inner[1:1+probeNonce]); answer != nil {
+			fresh, stale := link.freshProbe(origin, probe[:probeHead], time.Now())
+			if !fresh && !stale {
+				return // a replay
+			}
+			if stale {
+				// the clocks differ: this device's own probes tell whether
+				// origin is there
+				link.watch(origin)
+			}
+			if answer := link.probeBody(origin, envAck, probe[:probeHead], relayedPad()); answer != nil {
 				back := slices.Clone(trail)
 				slices.Reverse(back)
 				link.sendRelayed(back, origin, append([]byte{envAck}, answer...))
@@ -433,8 +589,10 @@ func (link *memberLink) relayEnvelope(from DeviceID, body []byte) {
 	// the budget is charged to the member this device authenticated (from):
 	// the origin itself on the first hop, else the previous relay
 	if !allowed || !link.steer.relay.allow(from, final, len(inner), link.manager.relayBudget()) {
-		if len(trail) == 0 && inner[0] == envProbe && len(inner) == 1+probeSize && link.peerAllowed(origin) {
-			link.sendLine(origin, "", append([]byte{envRefused}, inner[1:1+probeNonce]...))
+		// the origin's probes cannot be told from its data: it hears that
+		// this device refuses its packets to final, once a second at most
+		if len(trail) == 0 && link.peerAllowed(origin) && link.refusalDue(origin, final) {
+			link.sendLine(origin, "", append([]byte{envRefused}, encodeDevice(final)...))
 		}
 		return
 	}
@@ -453,13 +611,46 @@ func (link *memberLink) relayEnvelope(from DeviceID, body []byte) {
 	link.sendHop(next, "", env)
 }
 
+// refusalDue: as a relay, a refusal to origin for final is due (and noted).
+func (link *memberLink) refusalDue(origin, final DeviceID) bool {
+	now := time.Now()
+	key := [2]DeviceID{origin, final}
+	link.steer.mu.Lock()
+	defer link.steer.mu.Unlock()
+	if now.Sub(link.steer.refusals[key]) < refusalInterval {
+		return false
+	}
+	if link.steer.refusals == nil {
+		link.steer.refusals = make(map[[2]DeviceID]time.Time)
+	}
+	if len(link.steer.refusals) >= 4096 {
+		link.steer.forgetLocked(now)
+		if len(link.steer.refusals) >= 4096 {
+			return false
+		}
+	}
+	link.steer.refusals[key] = now
+	return true
+}
+
+// relayedEnvelope wraps inner (masked for destination) for relays, the
+// first of which hops lists after it; nil when inner cannot be masked.
+func (link *memberLink) relayedEnvelope(destination DeviceID, hops []DeviceID, inner []byte) []byte {
+	env := forwardEnvelope(link.current.device, hops, nil, inner)
+	if !link.maskRelayed(destination, env[len(env)-len(inner):]) {
+		return nil
+	}
+	return env
+}
+
 // sendRelayed sends inner to destination through relays (in order).
 func (link *memberLink) sendRelayed(relays []DeviceID, destination DeviceID, inner []byte) bool {
 	if len(relays) == 0 {
-		return link.sendLine(destination, "", append([]byte{envQUIC}, inner...))
+		return false
 	}
 	hops := append(slices.Clone(relays[1:]), destination)
-	return link.sendHop(relays[0], "", forwardEnvelope(link.current.device, hops, nil, inner))
+	env := link.relayedEnvelope(destination, hops, inner)
+	return env != nil && link.sendHop(relays[0], "", env)
 }
 
 // sendLine sends env to the member device over one line: the given room, or
@@ -527,22 +718,26 @@ func (link *memberLink) sendRoute(device DeviceID, route linkRoute, env []byte) 
 			return false
 		}
 		hops := append(slices.Clone(route.via[1:]), device)
-		return link.sendHop(route.via[0], route.room, forwardEnvelope(link.current.device, hops, nil, env))
+		relayed := link.relayedEnvelope(device, hops, env)
+		return relayed != nil && link.sendHop(route.via[0], route.room, relayed)
 	}
 }
 
-// ackProbe takes body (nonce, MAC) as device's answer to a probe of this
-// device: only the probed member, holding the pair key, can make it.
-// relayed: it came through relays (device counts as heard).
+// ackProbe takes body as device's answer to a probe of this device: only
+// the probed member, holding the pair key, can make it, and only for the
+// route, nonce and time of the probe. relayed: it came through relays
+// (device counts as heard).
 func (link *memberLink) ackProbe(device DeviceID, body []byte, relayed bool) {
-	if len(body) != probeSize {
+	if len(body) < probeSize {
 		return
 	}
 	nonce := [probeNonce]byte(body[:probeNonce])
 	link.steer.mu.Lock()
 	probe, ok := link.steer.pending[nonce]
 	link.steer.mu.Unlock()
-	if !ok || probe.device != device || !link.probeFrom(device, envAck, body) {
+	tag := routeTag(probe.route)
+	if !ok || probe.device != device || [probeTime]byte(body[probeNonce:probeNonce+probeTime]) != probe.stamp ||
+		[probeRoute]byte(body[probeNonce+probeTime:probeHead]) != tag || !link.probeFrom(device, envAck, body) {
 		return
 	}
 	now := time.Now()
@@ -609,17 +804,20 @@ func (link *memberLink) watch(device DeviceID) {
 	link.steer.destLocked(device).watched = time.Now()
 }
 
-// refuseProbe: the first relay of a probe's route (from) refuses to carry it.
-func (link *memberLink) refuseProbe(from DeviceID, nonce [probeNonce]byte) {
+// refuseProbes: the first relay (from) of routes to device refuses to carry
+// this device's packets to it; the probes pending on those routes are
+// refused.
+func (link *memberLink) refuseProbes(from, device DeviceID) {
 	link.steer.mu.Lock()
 	defer link.steer.mu.Unlock()
-	probe, ok := link.steer.pending[nonce]
-	if !ok || probe.first == "" || probe.first != from {
-		return
-	}
-	delete(link.steer.pending, nonce)
-	if dest := link.steer.dests[probe.device]; dest != nil {
-		dest.state(probe.route).refused = true
+	for nonce, probe := range link.steer.pending {
+		if probe.device != device || probe.first == "" || probe.first != from {
+			continue
+		}
+		delete(link.steer.pending, nonce)
+		if dest := link.steer.dests[probe.device]; dest != nil {
+			dest.state(probe.route).refused = true
+		}
 	}
 }
 
@@ -774,6 +972,7 @@ func (link *memberLink) steerOnce(now time.Time) {
 			delete(link.steer.pending, nonce)
 		}
 	}
+	link.steer.forgetLocked(now)
 	link.steer.mu.Unlock()
 	for _, device := range devices {
 		link.steerDevice(device, now)
@@ -860,22 +1059,29 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 			due = append(due, route)
 		}
 	}
-	var nonces [][probeNonce]byte
+	var heads [][]byte
 	for _, route := range due {
-		var nonce [probeNonce]byte
-		rand.Read(nonce[:])
+		head := make([]byte, probeHead)
+		rand.Read(head[:probeNonce])
+		binary.BigEndian.PutUint64(head[probeNonce:], uint64(now.UnixMilli()))
+		tag := routeTag(route.id)
+		copy(head[probeNonce+probeTime:], tag[:])
 		if len(link.steer.pending) < 4096 {
-			probe := pendingProbe{device: device, route: route.id, sent: now}
+			probe := pendingProbe{device: device, route: route.id, sent: now, stamp: [probeTime]byte(head[probeNonce:])}
 			if len(route.via) != 0 {
 				probe.first = route.via[0]
 			}
-			link.steer.pending[nonce] = probe
+			link.steer.pending[[probeNonce]byte(head)] = probe
 		}
-		nonces = append(nonces, nonce)
+		heads = append(heads, head)
 	}
 	link.steer.mu.Unlock()
 	for index, route := range due {
-		if body := link.probeBody(device, envProbe, nonces[index][:]); body != nil {
+		pad := 0
+		if route.kind != RouteRoom {
+			pad = relayedPad()
+		}
+		if body := link.probeBody(device, envProbe, heads[index], pad); body != nil {
 			link.sendRoute(device, route, append([]byte{envProbe}, body...))
 		}
 	}
