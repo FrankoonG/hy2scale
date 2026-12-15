@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -85,26 +86,37 @@ func NewMQTTLane(endpoint string, options ...MQTTLaneOptions) (*MQTTLane, error)
 		tls: config, gate: make(chan struct{}, 1)}, nil
 }
 
-// mqttTopicWords and mqttTopicLeaves make a room's topic (64 hex digits) an
-// ordinary looking MQTT topic path: place/id/leaf, as home automation and
-// telemetry publish. The payloads stay binary: on a broker the traffic is
-// recognisable as encrypted, not as anything in particular.
-var (
-	mqttTopicWords = []string{"home", "office", "garden", "kitchen", "garage", "lab", "shop", "studio",
-		"room", "hall", "porch", "attic", "cellar", "yard", "barn", "shed", "dev", "node", "devices", "sensors",
-		"site", "unit", "tele", "station", "farm", "boat", "car", "flat", "house", "cabin", "plant", "rack"}
-	mqttTopicLeaves = []string{"status", "state", "data", "events", "telemetry", "sensor", "config", "update",
-		"report", "info", "notify", "log", "metrics", "reading", "value", "feed"}
-)
-
-// mqttWireTopic: the broker topic of a lane topic.
+// mqttWireTopic: the broker topic of a lane topic (64 hex digits): a path of
+// one to four segments of 3-12 random characters, all taken from the topic
+// (no word list, no fixed form). The payloads stay binary: on a broker the
+// traffic is recognisable as encrypted, not as anything in particular.
 func mqttWireTopic(name string) string {
 	raw, err := hex.DecodeString(name)
 	if err != nil || len(raw) != 32 {
 		return name
 	}
-	id := strconv.FormatUint(binary.BigEndian.Uint64(raw[8:16])>>16, 36)
-	return mqttTopicWords[int(raw[0])%len(mqttTopicWords)] + "/" + id + "/" + mqttTopicLeaves[int(raw[1])%len(mqttTopicLeaves)]
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	stream := sha256.Sum256(append([]byte(domain+"mqtt-topic/"), raw...))
+	position := 0
+	next := func() int {
+		if position == len(stream) {
+			stream = sha256.Sum256(stream[:])
+			position = 0
+		}
+		position++
+		return int(stream[position-1])
+	}
+	segments := 1 + next()%4
+	var path []byte
+	for index := range segments {
+		if index > 0 {
+			path = append(path, '/')
+		}
+		for range 3 + next()%10 {
+			path = append(path, alphabet[next()%len(alphabet)])
+		}
+	}
+	return string(path)
 }
 
 func (lane *MQTTLane) Open(ctx context.Context, topic LaneTopic) (LaneSession, error) {
