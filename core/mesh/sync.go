@@ -198,14 +198,14 @@ func (plane *relay) keepDirectsChecked(ctx context.Context) {
 }
 
 // publicPresenceDelay: fast while a member has no direct path (busy: this
-// device's, or another member's asking for fresh presence), every 8-12 s
+// device's, or another member's asking for fresh presence), every 4-6 s
 // while this device only punches a standby path (standby), else slow.
 func (plane *relay) publicPresenceDelay(busy, standby bool, now time.Time) time.Duration {
 	switch {
 	case busy || plane.othersBusy(now):
 		return 2*time.Second + rand.N(time.Second)
 	case standby:
-		return 8*time.Second + rand.N(4*time.Second)
+		return 4*time.Second + rand.N(2*time.Second)
 	}
 	return publicPresenceIdle + rand.N(30*time.Second)
 }
