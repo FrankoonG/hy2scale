@@ -332,10 +332,17 @@ func (ledger *Membership) issueInvite(author ed25519.PrivateKey, derp []string, 
 		return "", err
 	}
 	defer clear(secret)
+	// only relays any device could use: public DNS hosts of a relay kind
+	var announced []string
+	for _, lane := range lanes {
+		if len(announced) < maxLaneAnnounce && len(lane) <= maxInviteLaneBytes && ValidLaneToken(lane) && !slices.Contains(announced, lane) {
+			announced = append(announced, lane)
+		}
+	}
 	invite := Invite{
 		NetworkID: state.NetworkID, Founder: state.Founder, Issuer: issuer,
 		PossessionKey: hex.EncodeToString(public), DERP: slices.Clone(derp),
-		DHTBootstrap: slices.Clone(bootstrap), Lanes: slices.Clone(lanes[:min(len(lanes), maxLaneAnnounce)]),
+		DHTBootstrap: slices.Clone(bootstrap), Lanes: announced,
 		Settings: &state.Settings,
 		IssuedAt: now.UnixMilli(), ExpiresAt: expires.UnixMilli(), RequiresApproval: requiresApproval,
 	}
