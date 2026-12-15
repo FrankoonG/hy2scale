@@ -104,6 +104,11 @@ const headerLen = 11
 type JoinRequest struct {
 	Room string `json:"room"` // ID in hex
 	V    int    `json:"v"`
+	// Owner: set by the gateway that forwards a node-access user's room
+	// stream through the mesh ("user:<name>@<gateway>", whatever the user
+	// wrote replaced); a hub takes it only from a stream it knows comes from
+	// that gateway.
+	Owner string `json:"owner,omitempty"`
 }
 
 // JoinReply answers it.

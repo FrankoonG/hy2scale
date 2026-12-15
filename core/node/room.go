@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,7 +82,41 @@ func (n *Node) ServeRoomMesh(ctx context.Context, stream net.Conn) {
 		room.Refuse(stream, room.ReasonDERPOff)
 		return
 	}
-	n.ServeRoom(ctx, stream)
+	// a gateway's user (its stamp, JoinRequest.Owner) is the owner only
+	// when the stream comes from that gateway; else the stream's own
+	hop := n.StreamPeer(stream)
+	n.hub().ServeWith(ctx, stream, func(req room.JoinRequest) string {
+		if hop != "" && req.Owner != "" && StampGateway(req.Owner) == hop {
+			return req.Owner
+		}
+		return room.Owner(stream)
+	})
+}
+
+// StreamPeer: the mesh peer a stream comes from, as this node authenticated
+// it ("" = none known): the peer of a stream it reverse-dialled, or the
+// inbound peer registered at the stream's address.
+func (n *Node) StreamPeer(stream net.Conn) string {
+	if c, ok := stream.(interface{ PeerName() string }); ok {
+		return c.PeerName()
+	}
+	if ra := stream.RemoteAddr(); ra != nil {
+		return n.PeerNameAt(ra.String())
+	}
+	return ""
+}
+
+// StampGateway: the gateway named by a stamp "user:<name>@<gateway>" (""
+// = not a stamp).
+func StampGateway(stamp string) string {
+	if !strings.HasPrefix(stamp, "user:") {
+		return ""
+	}
+	i := strings.LastIndexByte(stamp, '@')
+	if i < 0 {
+		return ""
+	}
+	return stamp[i+1:]
 }
 
 // ServeReflect serves StreamReflect: only while DERP is on with a reflect
