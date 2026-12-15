@@ -210,7 +210,9 @@ func (plane *relay) runPunch(tag Tag) {
 	// socket, of the other address family when there is one.
 	var count int
 	var ipv4, ipv6 bool
+	var spacing time.Duration
 	if link := plane.memberLink(); link != nil {
+		spacing = link.punchSpacing(device, time.Now())
 		if count, ipv4, ipv6 = link.aliveDirects(device); count > 0 {
 			link.rebind(plane, device, tag) // a path outliving its room serves this one
 		}
@@ -236,6 +238,9 @@ func (plane *relay) runPunch(tag Tag) {
 		peer.standbyTries++
 	} else if peer != nil {
 		peer.standbyTries = 0
+	}
+	if peer != nil && spacing > 0 && peer.next.Before(now.Add(spacing)) {
+		peer.next = now.Add(spacing)
 	}
 	// the birthday method: no direct path yet, a plain punch failed on a
 	// hard NAT, allowed here and within this device's limits
