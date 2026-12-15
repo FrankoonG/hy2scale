@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net/netip"
 	"slices"
+	"sync"
 )
 
 // Public addresses: the embedder tells the mesh this device's public IPv4
@@ -36,6 +37,9 @@ func usablePublic(addr netip.Addr, v4 bool) netip.Addr {
 // change every network announces them at once.
 func (manager *Manager) SetPublicAddrs(v4, v6 netip.Addr) {
 	next := [2]netip.Addr{usablePublic(v4, true), usablePublic(v6, false)}
+	for _, addr := range next {
+		manager.noteOwnPublic(addr)
+	}
 	if previous := manager.publicSelf.Swap(&next); previous != nil && *previous == next || previous == nil && next == [2]netip.Addr{} {
 		return
 	}
@@ -146,4 +150,38 @@ func verifiedPublic(public ed25519.PublicKey, id Identity, tag Tag, message memb
 		return [2]netip.Addr{}, false
 	}
 	return addrs, true
+}
+
+// Every public address this device learned it has (SetPublicAddrs, or the
+// mappings two observers agreed on) is remembered, the last
+// ownPublicRemembered: as an exit it refuses them all, also while its
+// current address is unknown (a member reaching the router's WAN side by
+// its address).
+const ownPublicRemembered = 16
+
+type ownPublic struct {
+	mu    sync.Mutex
+	addrs []netip.Addr
+}
+
+func (manager *Manager) noteOwnPublic(addr netip.Addr) {
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() || !addr.IsGlobalUnicast() {
+		return
+	}
+	seen := &manager.ownPublic
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	seen.addrs = slices.DeleteFunc(seen.addrs, func(known netip.Addr) bool { return known == addr })
+	seen.addrs = append(seen.addrs, addr)
+	if len(seen.addrs) > ownPublicRemembered {
+		seen.addrs = slices.Delete(seen.addrs, 0, len(seen.addrs)-ownPublicRemembered)
+	}
+}
+
+func (manager *Manager) ownPublicAddrs() []netip.Addr {
+	seen := &manager.ownPublic
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	return slices.Clone(seen.addrs)
 }

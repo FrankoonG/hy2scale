@@ -77,6 +77,7 @@ type Manager struct {
 	pairSaves         pairSaves                                // when members' records were stored (congestion.go)
 	publicSelf        atomic.Pointer[[2]netip.Addr]            // this device's public IPv4, IPv6 (SetPublicAddrs)
 	exitHost          atomic.Pointer[func() (ExitHost, error)] // SetExitHost
+	ownPublic         ownPublic                                // every public address learned (public_addrs.go)
 	birthday          birthdayGate
 	rangeTxnMu        sync.Mutex
 	rangeMu           sync.Mutex

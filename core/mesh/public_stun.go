@@ -70,6 +70,11 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 				mapped = agreedMappings(observed)
 			}
 		}
+		for _, text := range mapped {
+			if addr, err := netip.ParseAddrPort(text); err == nil {
+				plane.manager.noteOwnPublic(addr.Addr())
+			}
+		}
 		return mapped
 	}
 	return gatherer

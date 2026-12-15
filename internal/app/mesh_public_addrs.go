@@ -12,16 +12,25 @@ const meshPublicEvery = 30 * time.Second
 
 // publicAddrsLoop keeps the mesh told this node's public addresses (the
 // egress detection), shown to the other members of its networks.
+//
+// It starts at once and asks every 5 s for the first minute (as an exit the
+// node refuses its own public addresses, so they are wanted as soon as the
+// detection has them), then every meshPublicEvery.
 func (m *meshNode) publicAddrsLoop(ctx context.Context) {
-	tick := time.NewTicker(meshPublicEvery)
-	defer tick.Stop()
+	started := time.Now()
 	for {
+		m.mgr.SetPublicAddrs(m.a.selfPublicAddrs())
+		delay := meshPublicEvery
+		if time.Since(started) < time.Minute {
+			delay = 5 * time.Second
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-tick.C:
+		case <-timer.C:
 		}
-		m.mgr.SetPublicAddrs(m.a.selfPublicAddrs())
 	}
 }
 
