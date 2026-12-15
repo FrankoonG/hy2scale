@@ -39,16 +39,17 @@ import (
 // packet from, which it authenticated itself.
 //
 // A relay must not tell probes from data (it could carry the probes and drop
-// the rest): the inner envelope a relay carries is masked under the pair key
-// (maskRelayed), and a relayed probe or answer is padded to a random size up
-// to a full packet's.
+// the rest), nor an observer of any line tell this protocol by its sizes:
+// the inner envelope a relay carries is masked under the pair key
+// (maskRelayed), and every probe, answer and refusal is padded to a random
+// size up to a full packet's.
 const (
 	envQUIC      = 0 // [QUIC packet]
 	envForward   = 1 // [origin 32][n][n×32 hops, the last is the destination][t][t×32 relays so far][masked inner envelope]
 	envForwarded = 2 // [origin 32][t][t×32 relays traversed][masked inner envelope]
 	envProbe     = 3 // [16 nonce][8 time][8 route][padding][16 MAC] (probeTag)
 	envAck       = 4 // the same, nonce, time and route echoed
-	envRefused   = 5 // [32 destination]: the first relay refuses to carry this device's packets to it (relay off, budget)
+	envRefused   = 5 // [32 destination][padding]: the first relay refuses to carry this device's packets to it (relay off, budget)
 
 	probeNonce = 16
 	probeTime  = 8 // the prober's clock, unix ms
@@ -56,8 +57,8 @@ const (
 	probeMAC   = 16
 	probeHead  = probeNonce + probeTime + probeRoute
 	probeSize  = probeHead + probeMAC // without padding
-	// relayed probes and answers: inner envelope sizes up to a full packet
-	probeRelayedMax = 1200
+	// probes, answers and refusals: random envelope sizes up to a full packet
+	probeMaxSize = 1200
 	// a probe through relays marks its sender heard only within this of the
 	// local clock, its nonce once
 	probeWindow     = 30 * time.Second
@@ -331,12 +332,35 @@ func (link *memberLink) probeBody(peer DeviceID, kind byte, head []byte, pad int
 	return append(body, probeTag(key, kind, link.current.device, peer, body)...)
 }
 
-// relayedPad: padding for a relayed probe or answer, so that its inner
-// envelope takes a random size up to probeRelayedMax.
-func relayedPad() int {
-	var raw [2]byte
+// probePad: padding for a probe or answer, so that its envelope takes a
+// random size up to probeMaxSize (no length marks it out on any line).
+func probePad() int {
+	return randomBelow(probeMaxSize - 1 - probeSize + 1)
+}
+
+func randomBelow(n int) int {
+	var raw [4]byte
 	rand.Read(raw[:])
-	return int(binary.BigEndian.Uint16(raw[:])) % (probeRelayedMax - 1 - probeSize + 1)
+	return int(binary.BigEndian.Uint32(raw[:]) % uint32(n))
+}
+
+// probeEnvelope: a probe or answer (kind) for peer with head, padded (nil
+// without a key).
+func (link *memberLink) probeEnvelope(peer DeviceID, kind byte, head []byte) []byte {
+	body := link.probeBody(peer, kind, head, probePad())
+	if body == nil {
+		return nil
+	}
+	return append([]byte{kind}, body...)
+}
+
+// refusalEnvelope: a relay refuses to carry the origin's packets to final:
+// [envRefused][final 32][random padding], up to probeMaxSize.
+func refusalEnvelope(final DeviceID) []byte {
+	env := append([]byte{envRefused}, encodeDevice(final)...)
+	pad := make([]byte, randomBelow(probeMaxSize-len(env)+1))
+	rand.Read(pad)
+	return append(env, pad...)
 }
 
 // freshProbe: a relayed probe from device with head counts as hearing it
@@ -509,15 +533,15 @@ func (link *memberLink) receiveEnvelope(line linkLine, from DeviceID, env []byte
 		link.enqueue(from, body)
 	case envProbe:
 		if link.probeFrom(from, envProbe, body) {
-			if answer := link.probeBody(from, envAck, body[:probeHead], 0); answer != nil {
-				line.send(append([]byte{envAck}, answer...))
+			if answer := link.probeEnvelope(from, envAck, body[:probeHead]); answer != nil {
+				line.send(answer)
 			}
 		}
 	case envAck:
 		link.ackProbe(from, body, false)
 	case envRefused:
-		if len(body) == 32 {
-			link.refuseProbes(from, decodeDevice(body))
+		if len(body) >= 32 {
+			link.refuseProbes(from, decodeDevice(body[:32]))
 		}
 	case envForward:
 		link.relayEnvelope(from, body)
@@ -550,10 +574,10 @@ func (link *memberLink) receiveEnvelope(line linkLine, from DeviceID, env []byte
 				// origin is there
 				link.watch(origin)
 			}
-			if answer := link.probeBody(origin, envAck, probe[:probeHead], relayedPad()); answer != nil {
+			if answer := link.probeEnvelope(origin, envAck, probe[:probeHead]); answer != nil {
 				back := slices.Clone(trail)
 				slices.Reverse(back)
-				link.sendRelayed(back, origin, append([]byte{envAck}, answer...))
+				link.sendRelayed(back, origin, answer)
 			}
 		case envAck:
 			link.ackProbe(origin, inner[1:], true)
@@ -592,7 +616,7 @@ func (link *memberLink) relayEnvelope(from DeviceID, body []byte) {
 		// the origin's probes cannot be told from its data: it hears that
 		// this device refuses its packets to final, once a second at most
 		if len(trail) == 0 && link.peerAllowed(origin) && link.refusalDue(origin, final) {
-			link.sendLine(origin, "", append([]byte{envRefused}, encodeDevice(final)...))
+			link.sendLine(origin, "", refusalEnvelope(final))
 		}
 		return
 	}
@@ -1077,12 +1101,8 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 	}
 	link.steer.mu.Unlock()
 	for index, route := range due {
-		pad := 0
-		if route.kind != RouteRoom {
-			pad = relayedPad()
-		}
-		if body := link.probeBody(device, envProbe, heads[index], pad); body != nil {
-			link.sendRoute(device, route, append([]byte{envProbe}, body...))
+		if env := link.probeEnvelope(device, envProbe, heads[index]); env != nil {
+			link.sendRoute(device, route, env)
 		}
 	}
 }
