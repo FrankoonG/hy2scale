@@ -24,6 +24,12 @@ const (
 	healthLossJudge = 10 // probes in the window before loss is judged
 	healthLoadRate  = 1 << 20
 	healthLoadHold  = 2 * time.Second
+	// a route answered this recently is one to compare others with (a
+	// degraded one is probed seldom; one never answering is no route)
+	healthAnswering = 2 * healthWindow
+	// a route silent this much longer than another is worse than it (an
+	// outage), whatever their shares
+	healthQuieter = 2 * time.Second
 )
 
 type healthSample struct {
@@ -44,9 +50,15 @@ type healthTrack struct {
 	minute    int64
 	minuteRTT []time.Duration
 	degraded  bool
-	loadAt    time.Time
-	loadBytes int
-	loadedTo  time.Time
+	// the last verdict from a window with enough samples (judge): when, its
+	// lost share, and whether it was lossy or slow (routeDegradedLocked
+	// compares a route's with the others')
+	judgedAt    time.Time
+	lossShare   float64
+	lossy, slow bool
+	loadAt      time.Time
+	loadBytes   int
+	loadedTo    time.Time
 }
 
 func (h *healthTrack) trim(now time.Time) {
@@ -130,6 +142,10 @@ func (h *healthTrack) judge(now time.Time) {
 		judged = true
 		lossy = lost >= healthLossMin && float64(lost) >= healthBadLoss*float64(total)
 	}
+	if judged {
+		h.judgedAt, h.lossy, h.slow = now, lossy, slow
+		h.lossShare = float64(lost) / float64(len(h.samples))
+	}
 	switch {
 	case !judged:
 		// a sparsely probed path (a degraded one backing off) gets two
@@ -200,16 +216,39 @@ func (link *memberLink) directDegraded(device DeviceID) bool {
 }
 
 // routeDegradedLocked: route answers but is far worse than usual (current.mu
-// held; it takes no steering lock: st is held under steer.mu by the caller,
-// or a copy).
-func (link *memberLink) routeDegradedLocked(device DeviceID, route linkRoute, st *routeState) bool {
-	if st != nil && st.stalled(time.Now()) {
+// held; it takes no steering lock: st and others, the destination's route
+// states, are held under steer.mu by the caller, or copies).
+func (link *memberLink) routeDegradedLocked(device DeviceID, route linkRoute, st *routeState, others map[string]*routeState) bool {
+	now := time.Now()
+	if st != nil && st.stalled(now) {
 		return true // its data goes unacknowledged (member_stall.go)
 	}
 	if route.kind == RouteDirect {
 		return link.directDegraded(device)
 	}
-	return st != nil && st.health.degraded
+	if st == nil || !st.health.degraded {
+		return false
+	}
+	// what every measured route shows is not this one's fault: a route
+	// whose probes are lost or slow because the device's own traffic fills
+	// it (a busy CPU, a full queue at the room) while the other routes
+	// measured are worse still is not left for them. The verdict stands when
+	// no other route was measured in the window, or one measured is sound,
+	// or one degraded too lost under half this one's share or answered
+	// lately while this one is silent.
+	compared := false
+	for id, other := range others {
+		if id == route.id || other == nil || other.health.judgedAt.IsZero() || now.Sub(other.health.judgedAt) > healthWindow ||
+			now.Sub(other.ack) > healthAnswering {
+			continue // not measured lately, or not answering at all (not a route to compare with)
+		}
+		compared = true
+		if !other.health.degraded || st.health.lossy && other.health.lossShare < st.health.lossShare/2 ||
+			other.ack.Sub(st.ack) > healthQuieter {
+			return true
+		}
+	}
+	return !compared
 }
 
 // ReasonDegraded: the path answers but is far worse than its usual round trip

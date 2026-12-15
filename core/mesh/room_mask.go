@@ -190,8 +190,8 @@ const (
 
 // Pieces being joined, over every sender of one stream: a sender's are
 // dropped when it leaves or after fragmentAge, at most fragmentKept frames
-// per sender and fragmentHeld bytes in all (past it, the sender holding the
-// most loses its oldest frame).
+// per sender and fragmentHeld bytes in all (past it, the frame waiting
+// longest is dropped).
 const (
 	fragmentKept = 2
 	fragmentHeld = 64 << 10
@@ -232,18 +232,6 @@ func (joiner *fragmentJoiner) dropLocked(sender Tag, id [4]byte) {
 	}
 }
 
-// heldBy: the bytes sender holds, and its oldest frame.
-func (joiner *fragmentJoiner) heldByLocked(sender Tag) (size int, oldest [4]byte) {
-	var at time.Time
-	for id, joining := range joiner.senders[sender] {
-		size += joining.size
-		if at.IsZero() || joining.at.Before(at) {
-			at, oldest = joining.at, id
-		}
-	}
-	return size, oldest
-}
-
 // join takes piece index of count of frame id from sender; the pieces in
 // order once all are there.
 func (joiner *fragmentJoiner) join(sender Tag, id [4]byte, index, count, most int, kind byte, piece []byte, now time.Time) [][]byte {
@@ -269,22 +257,27 @@ func (joiner *fragmentJoiner) join(sender Tag, id [4]byte, index, count, most in
 		return nil
 	}
 	for joiner.held+len(piece) > fragmentHeld {
-		var most Tag
-		largest := 0
-		for from := range joiner.senders {
-			if size, _ := joiner.heldByLocked(from); size > largest {
-				most, largest = from, size
+		// the frame waiting longest goes: a whole frame's pieces come back to
+		// back, so an honest one waits milliseconds; pieces left to fill the
+		// budget (one member may hold many sessions, each under the cap per
+		// sender) are the oldest
+		var from Tag
+		var key [4]byte
+		var at time.Time
+		for tag, frames := range joiner.senders {
+			for id, joining := range frames {
+				if at.IsZero() || joining.at.Before(at) {
+					from, key, at = tag, id, joining.at
+				}
 			}
 		}
-		if largest == 0 {
+		if at.IsZero() {
 			return nil
 		}
-		_, oldest := joiner.heldByLocked(most)
-		if most == sender && oldest == id {
-			joiner.dropLocked(sender, id)
+		joiner.dropLocked(from, key)
+		if from == sender && key == id {
 			return nil
 		}
-		joiner.dropLocked(most, oldest)
 	}
 	if joiner.senders == nil {
 		joiner.senders = make(map[Tag]map[[4]byte]*roomPieces)

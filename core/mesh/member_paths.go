@@ -257,6 +257,11 @@ func (manager *Manager) MemberPaths(network string, device DeviceID) (MemberPath
 	}
 	chosen, tier := dest.chosen, slices.Clone(dest.tier)
 	link.steer.mu.Unlock()
+	others := make(map[string]*routeState, len(states))
+	for id := range states {
+		st := states[id]
+		others[id] = &st
+	}
 	target := names.hop(view.Name, current.cfg.Name)
 	usableAny, nonRelayUsable := false, false
 	for _, id := range all {
@@ -296,7 +301,7 @@ func (manager *Manager) MemberPaths(network string, device DeviceID) (MemberPath
 		}
 		stCopy := st
 		path.Usable, path.Reason = link.routeUsableLocked(device, route, &stCopy, now, false)
-		if path.Usable && link.routeDegradedLocked(device, route, &stCopy) {
+		if path.Usable && link.routeDegradedLocked(device, route, &stCopy, others) {
 			// still usable when every other path is down too (then active)
 			path.Reason = ReasonDegraded
 		}
