@@ -668,8 +668,8 @@ func (plane *relay) hardObserved(device DeviceID, hard string) netip.Addr {
 // (it is easy, this side may be hard) the announced address. Without an
 // announcement (an embedder not announcing): its own mapping as its
 // candidates tell it (a public srflx or map one, else manual, else host);
-// a hard claim only when it is that address. Either way one address of the
-// device's own, at most as often as the device's birthday budget allows
+// a hard claim unless a mapping it tells is at another address. Either way
+// one address, at most as often as the device's birthday budget allows
 // (manager.birthday).
 func (plane *relay) punchObserved(device DeviceID, hard string, cands []punch.Cand) netip.Addr {
 	current := plane.current
@@ -703,8 +703,19 @@ func (plane *relay) punchObserved(device DeviceID, hard string, cands []punch.Ca
 	if hard == "" {
 		return mapped
 	}
-	if claim, err := netip.ParseAddr(hard); err == nil && mapped.IsValid() && claim.Unmap().WithZone("") == mapped {
-		return mapped
+	// a hard side tells no mapping of its own (its ports differ per
+	// destination): its claim stands, unless a mapping it does tell (srflx,
+	// map) is at another address; bounded by the device's birthday budget
+	claim, err := netip.ParseAddr(hard)
+	if err != nil || !plane.hardAddrUsable(hard) {
+		return netip.Addr{}
 	}
-	return netip.Addr{}
+	claim = claim.Unmap().WithZone("")
+	for _, c := range cands {
+		if a, err := netip.ParseAddrPort(c.Addr); err == nil && (c.Kind == punch.KindSrflx || c.Kind == punch.KindMap) &&
+			!punch.PrivateAddr(a.Addr()) && a.Addr().Unmap().WithZone("") != claim {
+			return netip.Addr{}
+		}
+	}
+	return claim
 }

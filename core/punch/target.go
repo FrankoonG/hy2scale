@@ -312,7 +312,9 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 		to = append(to, netip.AddrPortFrom(ip, 0))
 		all = append(all, hard...)
 	}
-	from := candIPs(theirs)
+	// a hard initiator's packets come from its hard address (its candidates
+	// name none of its mappings)
+	from := candIPs(theirs, sprayTo)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
