@@ -20,8 +20,8 @@ import (
 const (
 	roomMaskSample = 16
 	roomPadMin     = 2
-	roomPadMax     = 65
-	roomPadBelow   = 1000 // frames this long or longer are not padded
+	roomPadMax     = 255
+	roomPadBelow   = 1000 // room QUIC frames this long or longer are not padded
 )
 
 type maskedRoomStream struct {
@@ -52,8 +52,9 @@ func (stream *maskedRoomStream) Send(ctx context.Context, to Tag, body []byte) e
 		return stream.MemberStream.Send(ctx, to, body)
 	}
 	pad := 0
-	if body[0] != linkFrame && len(body) < roomPadBelow {
-		// small frames only: a room QUIC packet at full size keeps its length
+	if body[0] != linkFrame && !(body[0] == relayPacket && len(body) >= roomPadBelow) {
+		// a room QUIC packet at full size keeps its one length; presences
+		// and the other control frames take a random length
 		pad = randomBetween(roomPadMin, roomPadMax)
 	}
 	out := make([]byte, len(body), len(body)+pad+1)

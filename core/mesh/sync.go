@@ -373,6 +373,9 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	position := 0
 	punching := make(map[DeviceID]time.Time)
 	gossiped := make(map[DeviceID]gossipNote) // what this plane last passed on, per member
+	var lastRecord Record                     // the own record a presence of this plane carried last
+	var lastRecordAt time.Time
+	forceRecord := true
 	if public {
 		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
 		defer publicBusy.Delete(plane)
@@ -403,6 +406,20 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		// gossipAnnounceEvery went by (inside onlineTTL): an idle room
 		// carries little more than the presences
 		now := time.Now()
+		for _, member := range records {
+			if member.Device == current.device {
+				continue
+			}
+			note := gossiped[member.Device]
+			// not into a room the member is present in itself
+			if announcement := current.announced[member.Device]; len(announcement.nodes) != 0 && time.Since(time.UnixMilli(announcement.time)) < onlineTTL &&
+				announcement.time > note.announced && now.Sub(note.announcedAt) >= gossipAnnounceEvery &&
+				!plane.validPeerLocked(member.Device, plane.presence[member.Device].tag) {
+				gossip = append(gossip, announcement.message)
+				note.announced, note.announcedAt = announcement.time, now
+				gossiped[member.Device] = note
+			}
+		}
 		for range min(4, len(records)) {
 			member := records[position%len(records)]
 			position = (position + 1) % len(records)
@@ -410,11 +427,6 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 				continue
 			}
 			note := gossiped[member.Device]
-			if announcement := current.announced[member.Device]; len(announcement.nodes) != 0 && time.Since(time.UnixMilli(announcement.time)) < onlineTTL &&
-				announcement.time > note.announced && now.Sub(note.announcedAt) >= gossipAnnounceEvery {
-				gossip = append(gossip, announcement.message)
-				note.announced, note.announcedAt = announcement.time, now
-			}
 			if member != note.record || now.Sub(note.recordAt) >= gossipRecordEvery {
 				gossip = append(gossip, memberMessage{Record: member})
 				note.record, note.recordAt = member, now
@@ -445,7 +457,17 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		addrs := publicList(plane.manager.publicAddrsSelf())
 		caps := []string{capRelayTerminate, CapExitDNS}
 		busy := public && plane.publicPunching(punching, time.Now())
-		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
+		// the own record rides along only when this plane may not have it:
+		// the first presence, a change, a peer newly seen, every
+		// presenceRecordEvery; otherwise only the device names it (its
+		// length would otherwise tell the device on every presence)
+		sent := record
+		if !forceRecord && record == lastRecord && now.Sub(lastRecordAt) < presenceRecordEvery {
+			sent = Record{Device: record.Device}
+		} else {
+			lastRecord, lastRecordAt, forceRecord = record, now, false
+		}
+		send(memberMessage{Record: sent, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
 			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: caps, Busy: busy})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
@@ -456,7 +478,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			send(message)
 		}
 		// about a second, at no fixed beat
-		delay := time.Duration(randomBetween(int(700*time.Millisecond), int(1300*time.Millisecond)))
+		delay := time.Duration(randomBetween(int(presenceEveryMin), int(presenceEveryMax)))
 		if public {
 			// a member-help stream exists only to get two members a direct
 			// path: it keeps the punching pace while it lasts
@@ -497,6 +519,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 					plane.requestMemberHelp()
 				}
 			case <-plane.announce:
+				forceRecord = true // a peer newly seen may not have the record yet
 				waiting = false
 			}
 			timer.Stop()
@@ -555,10 +578,21 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	if current.ctx.Err() != nil || !current.memberLocked(message.Record.Device) || !current.id.VerifyRecord(message.Record, now) {
+	if current.ctx.Err() != nil || !current.memberLocked(message.Record.Device) {
 		return
 	}
-	current.mergeLocked(message.Record)
+	if message.Time != 0 && message.Record.bare() {
+		// a presence naming its sender only: its record is known already
+		// (it rides along on the first presence, on changes and every
+		// presenceRecordEvery)
+		if current.records[message.Record.Device].Device == "" {
+			return
+		}
+	} else if !current.id.VerifyRecord(message.Record, now) {
+		return
+	} else {
+		current.mergeLocked(message.Record)
+	}
 	member := current.records[message.Record.Device]
 	if addrsOK && member.Device != "" {
 		current.notePublicLocked(member.Device, addrs, message.Time)
@@ -597,9 +631,20 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 // after gossipRecordEvery unless it changed; an announcement it made in
 // another room after gossipAnnounceEvery (well inside onlineTTL).
 const (
-	gossipRecordEvery   = 5 * time.Second
+	gossipRecordEvery   = 30 * time.Second
 	gossipAnnounceEvery = 2 * time.Second
+	// presences: every presenceEveryMin-presenceEveryMax (onlineTTL keeps
+	// two of them), the full own record at least every presenceRecordEvery
+	presenceEveryMin    = 1500 * time.Millisecond
+	presenceEveryMax    = 2500 * time.Millisecond
+	presenceRecordEvery = 30 * time.Second
 )
+
+// bare: the record names its device only (a presence that does not carry
+// it).
+func (record Record) bare() bool {
+	return record.Name == (Field{}) && record.IPv4 == (Field{}) && record.Exit == (Field{}) && record.Relay == (Field{})
+}
 
 type gossipNote struct {
 	record      Record
