@@ -53,14 +53,14 @@ import (
 const membershipMaxFrontier = 512 // tips an entry names (an entry with more covers them over several entries)
 
 type membershipNode struct {
-	hash     MembershipHash
-	entry    MembershipEntry
-	deps     []int
-	children []int
+	hash      MembershipHash
+	entry     MembershipEntry
+	deps      []int
+	children  []int
 	ancestors membershipAncestors
-	maxClock MembershipClock // the largest clock among the ancestors
-	revokes  DeviceID        // the device a revocation revokes ("" = none)
-	removes  bool            // a removal (Remove or Leave), not a demotion
+	maxClock  MembershipClock // the largest clock among the ancestors
+	revokes   DeviceID        // the device a revocation revokes ("" = none)
+	removes   bool            // a removal (Remove or Leave), not a demotion
 	// revokesInvite: the possession key of the invite a Revoke spends
 	revokesInvite string
 	// contested: other revocations of this author by itself (Transfer,
