@@ -48,7 +48,7 @@ type DHTOptions struct {
 
 type dhtTransaction struct {
 	addr netip.AddrPort
-	id   [8]byte
+	id   [4]byte // as several common clients use (8 bytes was unusual)
 }
 
 type dhtVote struct {
@@ -280,7 +280,7 @@ func (directory *DHTDirectory) readLoop() {
 			continue
 		}
 		packet, err := dhtDecode(bytes.Clone(buffer[:count]))
-		if err != nil || len(packet.bytes("t")) != 8 {
+		if err != nil || len(packet.bytes("t")) != 4 {
 			continue
 		}
 		kind := string(packet.bytes("y"))
@@ -291,7 +291,7 @@ func (directory *DHTDirectory) readLoop() {
 		if kind == "r" && (len(reply.bytes("id")) != 20 || ([20]byte(reply.bytes("id")) == [20]byte{})) {
 			continue
 		}
-		transaction := dhtTransaction{addr: dhtNormalize(source), id: [8]byte(packet.bytes("t"))}
+		transaction := dhtTransaction{addr: dhtNormalize(source), id: [4]byte(packet.bytes("t"))}
 		now := directory.now()
 		directory.mu.Lock()
 		if result, pending := directory.pending[transaction]; pending {
@@ -322,8 +322,6 @@ func (directory *DHTDirectory) readLoop() {
 	}
 }
 
-var dhtClientVersion = []byte("LT\x02\x00")
-
 func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, method string, args dhtDict) dhtDict {
 	transaction := dhtTransaction{addr: addr}
 	rand.Read(transaction.id[:])
@@ -341,8 +339,10 @@ func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, m
 		directory.mu.Unlock()
 	}()
 	args["id"] = directory.id[:]
-	// "v": the client version as the most common client (libtorrent) sends it
-	packet := dhtEncode(nil, dhtDict{"t": transaction.id[:], "y": "q", "q": method, "a": args, "ro": int64(1), "v": dhtClientVersion})
+	// no "v": claiming a client (libtorrent) whose other traits (BEP 42 node
+	// id, not read-only) this directory does not have would stand out more
+	// than a read-only node (BEP 43) without a version
+	packet := dhtEncode(nil, dhtDict{"t": transaction.id[:], "y": "q", "q": method, "a": args, "ro": int64(1)})
 	if len(packet) > dhtMaxPacket || ctx.Err() != nil {
 		return nil
 	}
