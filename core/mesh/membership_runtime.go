@@ -305,9 +305,11 @@ func (current *network) refreshPermissionsLocked() {
 		current.stopExit()
 		current.exitCtx, current.stopExit = nil, nil
 	}
+	// relayed streams last across epochs too: each ends when its origin,
+	// previous or next member is removed (whileMembers)
 	if current.cfg.Enabled && current.cfg.AllowRelay {
 		if current.relayCtx == nil || current.relayCtx.Err() != nil {
-			current.relayCtx, current.stopRelay = context.WithCancel(current.dataEpochCtx)
+			current.relayCtx, current.stopRelay = context.WithCancel(current.ctx)
 		}
 	} else if current.relayCtx != nil {
 		current.stopRelay()

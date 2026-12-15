@@ -3,6 +3,8 @@ package mesh
 import (
 	"context"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,6 +15,36 @@ type roomSession struct {
 	stop          context.CancelFunc
 	done          chan struct{}
 	state, reason string
+	plane         atomic.Pointer[relay] // the session's current plane (node rooms)
+	retiring      sync.Once
+}
+
+// roomDrainMax: how long a node room session of a past epoch lasts while
+// flows still ride it.
+const roomDrainMax = 30 * time.Minute
+
+// retire ends a node room session of a past epoch once no flow rides its
+// plane (at most roomDrainMax): an epoch rotates on every join and removal,
+// and the flows over the room (exit flows among them) must not all be cut.
+// No new flow is routed to it (the new epoch's room replaces it), and a
+// removed member's connections on it are closed all along (closeRemoved).
+func (session *roomSession) retire(current *network) {
+	session.retiring.Do(func() {
+		go func() {
+			defer session.stop()
+			deadline := time.Now().Add(roomDrainMax)
+			for time.Now().Before(deadline) && current.ctx.Err() == nil {
+				if plane := session.plane.Load(); plane == nil || plane.idle() {
+					return
+				}
+				select {
+				case <-session.done:
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}()
+	})
 }
 
 type rendezvousRoute struct {
@@ -158,8 +190,11 @@ func (manager *Manager) runRooms(current *network) {
 			wanted[target.NodeID] = target
 		}
 		for id, session := range sessions {
-			if target, ok := wanted[id]; !ok || target.Path != session.target.Path || target.DERP != session.target.DERP || wireID.RoomID != session.wireID.RoomID {
+			if target, ok := wanted[id]; !ok || target.Path != session.target.Path || target.DERP != session.target.DERP {
 				session.stop()
+				delete(sessions, id)
+			} else if wireID.RoomID != session.wireID.RoomID {
+				session.retire(current) // a new epoch: drained, not cut
 				delete(sessions, id)
 			}
 		}
@@ -167,12 +202,13 @@ func (manager *Manager) runRooms(current *network) {
 			if sessions[target.NodeID] == nil {
 				ctx, stop := context.WithCancel(current.ctx)
 				current.mu.Lock()
-				epochStop := context.AfterFunc(current.dataEpochCtx, stop)
+				session := &roomSession{target: target, wireID: wireID, stop: stop, done: make(chan struct{})}
+				// the epoch's end retires the session (drained, not cut)
+				context.AfterFunc(current.dataEpochCtx, func() { session.retire(current) })
 				if current.dataRoomLocked().RoomID != wireID.RoomID {
 					stop()
 				}
 				current.mu.Unlock()
-				session := &roomSession{target: target, wireID: wireID, stop: func() { epochStop(); stop() }, done: make(chan struct{})}
 				sessions[target.NodeID] = session
 				go manager.runRoom(ctx, current, session, provider)
 			}
@@ -236,9 +272,13 @@ func (manager *Manager) runRoom(ctx context.Context, current *network, session *
 		if err == nil {
 			delay = time.Second
 			if session.rendezvous.Room != (RoomID{}) {
+				if provider != nil {
+					// a node's operator sees no lobby record kinds (room_mask.go)
+					stream = newMaskedLobbyStream(stream, session.rendezvous)
+				}
 				manager.syncLobby(ctx, current, stream, session.rendezvous)
 			} else {
-				manager.syncMembers(ctx, current, session.wireID, stream, session.target)
+				manager.syncMembers(ctx, current, session.wireID, stream, session.target, func(plane *relay) { session.plane.Store(plane) }, provider != nil)
 			}
 		}
 		timer := time.NewTimer(delay)

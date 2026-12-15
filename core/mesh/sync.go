@@ -265,11 +265,15 @@ func (manager *Manager) persist(current *network) {
 	}
 }
 
-func (manager *Manager) syncMembers(ctx context.Context, current *network, wireID Identity, stream MemberStream, target RoomTarget) {
-	manager.syncMemberPlane(ctx, current, wireID, wireID.RoomID, stream, target.NodeID, false)
+func (manager *Manager) syncMembers(ctx context.Context, current *network, wireID Identity, stream MemberStream, target RoomTarget, onPlane func(*relay), node bool) {
+	if node {
+		// a node room's operator sees no frame kinds (room_mask.go)
+		stream = newMaskedRoomStream(stream, wireID)
+	}
+	manager.syncMemberPlane(ctx, current, wireID, wireID.RoomID, stream, target.NodeID, false, onPlane)
 }
 
-func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, wireID Identity, epochRoom RoomID, stream MemberStream, roomID string, public bool) {
+func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, wireID Identity, epochRoom RoomID, stream MemberStream, roomID string, public bool, onPlane ...func(*relay)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer stream.Close()
 	defer cancel()
@@ -278,6 +282,11 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		return
 	}
 	defer plane.close()
+	for _, note := range onPlane {
+		if note != nil {
+			note(plane)
+		}
+	}
 	plane.roomID, plane.public = roomID, public
 	plane.epochRoom = epochRoom
 	_, plane.assisted = stream.(*memberHelpStream)
@@ -430,7 +439,8 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		for _, message := range gossip {
 			send(message)
 		}
-		delay := time.Second
+		// about a second, at no fixed beat
+		delay := time.Duration(randomBetween(int(700*time.Millisecond), int(1300*time.Millisecond)))
 		if public {
 			// a member-help stream exists only to get two members a direct
 			// path: it keeps the punching pace while it lasts
