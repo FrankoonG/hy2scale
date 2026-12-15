@@ -2,8 +2,10 @@ package mesh
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -110,7 +112,19 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 // IP), the listener answers as a hysteria server does. Both ends pin the
 // scope-derived key; nothing names the scope on the wire.
 func directoryTLS(seed [32]byte) (*tls.Config, error) {
-	key := ed25519.NewKeyFromSeed(seed[:])
+	// a P-256 key (a Chrome ClientHello offers no Ed25519 signatures; a
+	// hysteria server's certificate is ECDSA or RSA), its scalar derived from
+	// the seed
+	material := sha256.Sum256(append([]byte(domain+"directory-transport/"), seed[:]...))
+	var key *ecdsa.PrivateKey
+	for {
+		var err error
+		if key, err = ecdsa.ParseRawPrivateKey(elliptic.P256(), material[:]); err == nil {
+			break
+		}
+		material = sha256.Sum256(material[:])
+	}
+	clear(material[:])
 	now := time.Now()
 	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(48 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
@@ -138,8 +152,8 @@ func directoryTLS(seed [32]byte) (*tls.Config, error) {
 			if err != nil {
 				return err
 			}
-			public, ok := peer.PublicKey.(ed25519.PublicKey)
-			if !ok || !slices.Equal(public, ed25519.PublicKey(key[ed25519.SeedSize:])) {
+			public, ok := peer.PublicKey.(*ecdsa.PublicKey)
+			if !ok || !public.Equal(&key.PublicKey) {
 				return errors.New("incorrect directory transport key")
 			}
 			return nil
