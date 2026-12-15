@@ -98,7 +98,10 @@ type NostrLane struct {
 	mu       sync.Mutex
 	retryAt  time.Time
 	delay    time.Duration
-	crypto   NostrCrypto
+	// flooded: when and how long the last flood put reconnecting off
+	floodAt    time.Time
+	floodDelay time.Duration
+	crypto     NostrCrypto
 }
 
 var _ Lane = (*NostrLane)(nil)
@@ -139,6 +142,24 @@ func (lane *NostrLane) cooldown() error {
 		return fmt.Errorf("%w: retry in %s", ErrNostrRateLimited, remaining.Round(time.Millisecond))
 	}
 	return nil
+}
+
+// flooded: a connection to this relay ended for what the relay poured into
+// it; reconnecting waits a minute, doubling up to 30 while it keeps doing
+// so (a relay cannot make this device read its budget every few seconds).
+func (lane *NostrLane) flooded() {
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	now := time.Now()
+	if lane.floodDelay == 0 || now.Sub(lane.floodAt) > time.Hour {
+		lane.floodDelay = time.Minute
+	} else {
+		lane.floodDelay = min(2*lane.floodDelay, 30*time.Minute)
+	}
+	lane.floodAt = now
+	if until := now.Add(lane.floodDelay); until.After(lane.retryAt) {
+		lane.retryAt = until
+	}
 }
 
 func (lane *NostrLane) rateLimited() error {
@@ -989,6 +1010,9 @@ func (conn *nostrConn) read(ctx context.Context) {
 			continue // an oversized message (anyone may publish one) is dropped
 		}
 		if err != nil {
+			if errors.Is(err, errWSDiscardBudget) {
+				conn.lane.flooded()
+			}
 			conn.finish(err)
 			return
 		}
@@ -1104,6 +1128,7 @@ func (conn *nostrConn) useless(size int) bool {
 	over := conn.uselessBytes > nostrUselessBudget
 	conn.mu.Unlock()
 	if over {
+		conn.lane.flooded()
 		conn.finish(errNostrUseless)
 	}
 	return over
