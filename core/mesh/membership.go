@@ -808,6 +808,25 @@ func (ledger *Membership) mergeLocked(entries []MembershipEntry, now time.Time) 
 	if len(combined) == len(ledger.entries) {
 		return nil
 	}
+	combined, err := pruneMembershipForks(combined)
+	if err != nil {
+		return err
+	}
+	if len(combined) > MaxMembershipEntries {
+		return errors.New("membership history is full")
+	}
+	if len(combined) == len(ledger.entries) {
+		same := true
+		for hash := range combined {
+			if _, held := ledger.entries[hash]; !held {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
 	root := EmptyMembership(ledger.state.NetworkID, ledger.state.Founder).state
 	state, frontier, events, err := replayMembershipEntries(root, combined)
 	if err != nil {
@@ -1056,7 +1075,7 @@ func (ledger *Membership) appendLocked(author ed25519.PrivateKey, entry Membersh
 	// concurrent branches) it covers the first ones and sees only them, and a
 	// later entry covers the rest.
 	base, frontier := ledger.state, ledger.frontier
-	if len(frontier) > membershipMaxFrontier {
+	if !membershipFrontierFits(ledger.entries, frontier) {
 		root := EmptyMembership(ledger.state.NetworkID, ledger.state.Founder).state
 		_, _, _, graph, err := replayMembershipGraph(root, ledger.entries)
 		if err != nil {

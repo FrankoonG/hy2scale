@@ -23,10 +23,22 @@ import (
 // of the issuer of the invite it lands) that is concurrent with it — neither
 // its ancestor nor its descendant — so the revocation applies first and the
 // entry is judged against it: an author removed by a revocation it never saw
-// loses that entry; a demoted one is judged with the demoted role. Waits that
-// close a cycle (two parties revoking each other with entries in between) are
-// broken by the same priority, so the outcome stays a function of the entry
-// set alone.
+// loses that entry; a demoted one is judged with the demoted role. This holds
+// for the author's own hand-over, leave or demotion too, so a former creator
+// forking from before its Transfer is judged as the admin it made itself. A
+// Join also waits for a concurrent Revoke of its invite (the revocation wins).
+// Waits that close a cycle are broken by the same priority; the entry taken
+// loses when a revocation it still waits for comes from a higher role (or the
+// same role with a smaller hash), always when it waits on its invite's
+// revocation or its own author's hand-over. The outcome stays a function of
+// the entry set alone.
+//
+// Forks of an author's own history: an entry concurrent with an already
+// replayed entry of its author removes that author (no effect, rotation
+// needed), except a creator's — a restored device may fork — unless it forked
+// its hand-over: two concurrent own revocations, neither answered by others
+// revoking the author after seeing it, both lose and remove the creator; the
+// network then has no creator.
 //
 // The causal view of an entry — what its author saw — is the same replay over
 // its ancestors only. An entry invalid in its causal view rejects the batch
@@ -34,8 +46,9 @@ import (
 // replay of the whole set stays in history with no effect.
 //
 // Quotas are per author per epoch; an entry over its author's quota has no
-// effect. Nothing here reads the local clock: every device replays the same
-// set to the same state.
+// effect. A device keeps at most two leaves per author (pruneMembershipForks)
+// and at most MaxMembershipEntries entries. Nothing here reads the local
+// clock: every device replays the same set to the same state.
 
 const membershipMaxFrontier = 512 // tips an entry names (an entry with more covers them over several entries)
 
@@ -48,11 +61,13 @@ type membershipNode struct {
 	maxClock MembershipClock // the largest clock among the ancestors
 	revokes  DeviceID        // the device a revocation revokes ("" = none)
 	removes  bool            // a removal (Remove or Leave), not a demotion
-	waitFor  []int           // concurrent revocations of the author or issuer
-	waiters  []int
-	// equivocates: concurrent with an earlier entry of its own author — the
-	// author forked itself, which no honest device does
-	equivocates bool
+	// revokesInvite: the possession key of the invite a Revoke spends
+	revokesInvite string
+	// contested: other revocations of this author by itself (Transfer,
+	// Leave, demotion) concurrent with this one: it forked its hand-over
+	contested []int
+	waitFor   []int // concurrent revocations of the author or issuer, and of the invite
+	waiters   []int
 }
 
 type membershipGraph struct {
@@ -136,6 +151,14 @@ func buildMembershipGraph(records map[MembershipHash]MembershipEntry) (*membersh
 			dependents[dependency] = append(dependents[dependency], hash)
 		}
 		pending[hash] = len(entry.Frontier)
+		// an honest device's tips hold at most one entry of an honest author
+		// and at most membershipForkWidth of one that forked itself
+		perAuthor := make(map[DeviceID]int, len(entry.Frontier))
+		for _, dependency := range entry.Frontier {
+			if perAuthor[records[dependency].Author]++; perAuthor[records[dependency].Author] > membershipForkWidth {
+				return nil, errors.New("membership frontier names too many entries of one author")
+			}
+		}
 	}
 	graph := &membershipGraph{index: make(map[MembershipHash]int, len(hashes))}
 	// a deterministic topological numbering (smallest ready hash first)
@@ -185,38 +208,160 @@ func buildMembershipGraph(records map[MembershipHash]MembershipEntry) (*membersh
 	if len(graph.nodes) != len(hashes) {
 		return nil, errors.New("membership dependency cycle")
 	}
-	last := make(map[DeviceID]int)
+	revocations := make(map[DeviceID][]int)
+	inviteRevocations := make(map[string][]int)
 	for position := range graph.nodes {
 		node := &graph.nodes[position]
-		author := node.entry.Author
-		if previous, ok := last[author]; ok && !node.ancestors.has(previous) {
-			node.equivocates = true
-		}
-		last[author] = position
-	}
-	revocations := make(map[DeviceID][]int)
-	for position, node := range graph.nodes {
 		if node.revokes != "" {
 			revocations[node.revokes] = append(revocations[node.revokes], position)
 		}
+		if node.entry.Change.Kind == MembershipRevoke && node.entry.Revoke != nil {
+			node.revokesInvite = node.entry.Revoke.PossessionKey
+			inviteRevocations[node.revokesInvite] = append(inviteRevocations[node.revokesInvite], position)
+		}
 	}
+	wait := func(position, on int) {
+		node := &graph.nodes[position]
+		if on != position && graph.concurrent(position, on) && !slices.Contains(node.waitFor, on) {
+			node.waitFor = append(node.waitFor, on)
+			graph.nodes[on].waiters = append(graph.nodes[on].waiters, position)
+		}
+	}
+	// first the waits on other authors' revocations and on invite revocations
 	for position := range graph.nodes {
 		node := &graph.nodes[position]
 		for _, device := range membershipAuthorities(node.entry) {
 			for _, revocation := range revocations[device] {
-				// only another author's revocation: an author's own concurrent
-				// entries are a fork of itself (equivocated), and waiting on
-				// its own would let both of its branches wait on each other
-				if revocation != position && graph.nodes[revocation].entry.Author != node.entry.Author &&
-					graph.concurrent(position, revocation) && !slices.Contains(node.waitFor, revocation) {
-					node.waitFor = append(node.waitFor, revocation)
-					graph.nodes[revocation].waiters = append(graph.nodes[revocation].waiters, position)
+				if graph.nodes[revocation].entry.Author != node.entry.Author || device != node.entry.Author {
+					wait(position, revocation)
 				}
+			}
+		}
+		if node.entry.Join != nil {
+			for _, revocation := range inviteRevocations[node.entry.Join.Invite.PossessionKey] {
+				wait(position, revocation) // a revoked invite admits no one it did not admit first
+			}
+		}
+	}
+	// then the author's own hand-over, leave or demotion: the author's other
+	// branch is judged after it, with the rights it left itself — unless
+	// others already answered that revocation by revoking the author after
+	// seeing the entry (the revocation then loses anyway, and waiting on it
+	// would close a cycle with the entries before it). Two such revocations
+	// of one author are contested instead of waiting on each other.
+	for position := range graph.nodes {
+		node := &graph.nodes[position]
+		author := node.entry.Author
+		own := node.revokes != "" && node.revokes == author
+		for _, revocation := range revocations[author] {
+			if graph.nodes[revocation].entry.Author != author || revocation == position || !graph.concurrent(position, revocation) {
+				continue
+			}
+			switch {
+			case own:
+				node.contested = append(node.contested, revocation)
+			case !graph.answered(revocation, position):
+				wait(position, revocation)
 			}
 		}
 	}
 	graph.epochMembers = make([]map[DeviceID]MembershipRole, len(graph.nodes))
 	return graph, nil
+}
+
+// waitLoss: an entry taken while still waiting (a wait cycle) loses to the
+// revocations it waits for when their author ranks above its own (or ranks
+// the same with the smaller hash), always to a revocation of its invite or
+// to a hand-over of its own author's; it applies otherwise.
+// contested: the loss is its author forking itself.
+func (graph *membershipGraph) waitLoss(state membershipState, position int, pending func(int) bool) (loses, contested bool) {
+	node := &graph.nodes[position]
+	rank := membershipRoleRank(state.Members[node.entry.Author])
+	for _, on := range node.waitFor {
+		if !pending(on) {
+			continue
+		}
+		other := &graph.nodes[on]
+		switch {
+		case other.revokesInvite != "" && node.entry.Join != nil && other.revokesInvite == node.entry.Join.Invite.PossessionKey:
+			loses = true
+		case other.revokes != "" && slices.Contains(membershipAuthorities(node.entry), other.revokes):
+			if other.entry.Author == node.entry.Author {
+				return true, true
+			}
+			otherRank := membershipRoleRank(state.Members[other.entry.Author])
+			if otherRank > rank || otherRank == rank && compareMembershipHash(other.hash, node.hash) < 0 {
+				loses = true
+			}
+		}
+	}
+	return loses, false
+}
+
+// answered: entry other waits for a revocation of its author by another
+// author that descends from entry by — others saw by and revoked the author
+// after it, so other is judged after that revocation (and loses).
+func (graph *membershipGraph) answered(other, by int) bool {
+	node := &graph.nodes[other]
+	for _, on := range node.waitFor {
+		revocation := &graph.nodes[on]
+		if revocation.revokes == node.entry.Author && revocation.entry.Author != node.entry.Author && revocation.ancestors.has(by) {
+			return true
+		}
+	}
+	return false
+}
+
+// membershipForkWidth: the entries of one author an honest frontier names
+// at most (one for an honest author), and the leaves of one author a device
+// keeps (pruneMembershipForks).
+const membershipForkWidth = 2
+
+// MaxMembershipEntries bounds a network's history: a merge that would keep
+// more is refused. Replay keeps per-entry ancestor sets (n²/8 bytes).
+const MaxMembershipEntries = 16384
+
+// pruneMembershipForks returns the entries of records a device keeps: every
+// entry a kept entry depends on, and at most membershipForkWidth leaves (no
+// kept entry depends on them) per author. An honest author has one leaf at
+// most; an author that forked itself keeps two branches as evidence, and its
+// other sibling entries are dropped unless someone built on them. The result
+// is a function of the set alone, so devices converge whatever the order in
+// which entries reach them.
+func pruneMembershipForks(records map[MembershipHash]MembershipEntry) (map[MembershipHash]MembershipEntry, error) {
+	graph, err := buildMembershipGraph(records)
+	if err != nil {
+		return nil, err
+	}
+	keep := make([]bool, len(graph.nodes))
+	leaves := make(map[DeviceID]int)
+	dropped := 0
+	for position := len(graph.nodes) - 1; position >= 0; position-- {
+		node := &graph.nodes[position]
+		for _, child := range node.children {
+			if keep[child] {
+				keep[position] = true
+				break
+			}
+		}
+		if !keep[position] && leaves[node.entry.Author] < membershipForkWidth {
+			leaves[node.entry.Author]++
+			keep[position] = true
+		}
+		if !keep[position] {
+			dropped++
+		}
+	}
+	if dropped == 0 {
+		return records, nil
+	}
+	kept := make(map[MembershipHash]MembershipEntry, len(records)-dropped)
+	for position, node := range graph.nodes {
+		if keep[position] {
+			kept[node.hash] = node.entry
+		}
+	}
+	return kept, nil
 }
 
 func (graph *membershipGraph) concurrent(left, right int) bool {
@@ -250,7 +395,7 @@ func newMembershipPool(graph *membershipGraph) *membershipPool {
 func (pool *membershipPool) add(position int) {
 	node := &pool.graph.nodes[position]
 	class := 0
-	if node.revokes != "" {
+	if node.revokes != "" || node.entry.Change.Kind == MembershipRevoke {
 		class = 1
 	}
 	queue := pool.authors[class][node.entry.Author]
@@ -292,10 +437,21 @@ func (pool *membershipPool) take(state membershipState, present func(int) bool) 
 	return -1
 }
 
+// replayFlags: what the walk decided about an entry beyond its own content.
+type replayFlags struct {
+	loses bool // lost a wait cycle to a revocation it waits for
+	// equivocates: its author has an entry already replayed that is
+	// concurrent with it (whole-set replay only)
+	equivocates bool
+	// contested: its author forked its own hand-over (two concurrent own
+	// revocations both ready, or a cycle on its own): removed, creator or not
+	contested bool
+}
+
 // walk replays the entries of subset (nil: all) in replay order from root,
 // calling step with each entry before it is projected; step returning an
 // error stops the walk. It returns the final state.
-func (graph *membershipGraph) walk(subset membershipAncestors, root membershipState, step func(int, membershipState) error) (membershipState, error) {
+func (graph *membershipGraph) walk(subset membershipAncestors, root membershipState, step func(int, membershipState, replayFlags) error) (membershipState, error) {
 	inSubset := func(position int) bool { return subset == nil || subset.has(position) }
 	const (
 		waiting = iota
@@ -336,23 +492,52 @@ func (graph *membershipGraph) walk(subset membershipAncestors, root membershipSt
 		}
 	}
 	state := root
+	// authorTips: per author, its replayed entries no later replayed entry of
+	// it descends from (one for an author that never forked itself). A fork
+	// is judged the same in every view: an entry is never concurrent with its
+	// own ancestors, so a causal view sees only forks its author saw.
+	authorTips := make(map[DeviceID][]int)
 	for placed := 0; placed < total; placed++ {
+		var flags replayFlags
 		position := readyPool.take(state, func(p int) bool { return status[p] == ready })
 		if position < 0 {
 			// every ready entry waits for a revocation that waits in turn:
-			// the priority breaks the cycle
+			// the priority picks one, and its waits decide whether it applies
 			position = blockedPool.take(state, func(p int) bool { return status[p] == blocked })
+			if position >= 0 {
+				flags.loses, flags.contested = graph.waitLoss(state, position, func(p int) bool { return inSubset(p) && status[p] != done })
+			}
 		}
 		if position < 0 {
 			return membershipState{}, errors.New("membership replay stalled")
 		}
+		node := &graph.nodes[position]
+		{
+			author := node.entry.Author
+			var tips []int
+			for _, tip := range authorTips[author] {
+				if !node.ancestors.has(tip) {
+					flags.equivocates = true
+					tips = append(tips, tip)
+				}
+			}
+			authorTips[author] = append(tips, position)
+			for _, other := range node.contested {
+				if status[other] != done && !graph.answered(other, position) {
+					// another hand-over of the author still to come, which no
+					// one answered by revoking the author after this one:
+					// neither is chosen
+					flags.contested = true
+				}
+			}
+		}
 		status[position] = done
 		if step != nil {
-			if err := step(position, state); err != nil {
+			if err := step(position, state, flags); err != nil {
 				return membershipState{}, err
 			}
 		}
-		state, _ = graph.project(state, position, subset == nil)
+		state, _ = graph.project(state, position, subset == nil, flags)
 		for _, child := range graph.nodes[position].children {
 			if status[child] == waiting && inSubset(child) {
 				missing[child]--
@@ -378,14 +563,22 @@ func (graph *membershipGraph) walk(subset membershipAncestors, root membershipSt
 // project applies entry position to parent in the replay of the whole set
 // (or of a causal view): an entry that loses keeps the parent state, with
 // the error saying why.
-func (graph *membershipGraph) project(parent membershipState, position int, global bool) (membershipState, error) {
+func (graph *membershipGraph) project(parent membershipState, position int, global bool, flags replayFlags) (membershipState, error) {
 	node := &graph.nodes[position]
 	entry := node.entry
-	if global && node.equivocates && parent.HasMember(entry.Author) && parent.Members[entry.Author] != RoleCreator {
+	// a creator that forks keeps its rights (a restored device may), unless
+	// it forked its hand-over; any other author is removed
+	if parent.HasMember(entry.Author) && (flags.contested || flags.equivocates && parent.Members[entry.Author] != RoleCreator) {
 		return graph.equivocated(parent, position), errors.New("its author forked its own history")
 	}
 	quotas := membershipQuotas(entry, parent.Epoch.Number)
-	err := graph.revokedConcurrently(parent, position)
+	var err error
+	if flags.loses {
+		err = errors.New("lost to a concurrent revocation it waits for")
+	}
+	if err == nil {
+		err = graph.revokedConcurrently(parent, position)
+	}
 	if err == nil && overMembershipQuota(parent.quota, quotas) {
 		err = errors.New("author's entry quota is exhausted")
 	}
@@ -475,6 +668,10 @@ func (graph *membershipGraph) equivocated(parent membershipState, position int) 
 	}
 	state.Members = maps.Clone(parent.Members)
 	delete(state.Members, author)
+	if state.Owner == author {
+		// a creator that forked its hand-over: the network has none
+		state.Owner = ""
+	}
 	state.removed = maps.Clone(parent.removed)
 	if state.removed == nil {
 		state.removed = make(map[DeviceID][]int)
@@ -588,7 +785,11 @@ func replayMembershipGraph(root membershipState, records map[MembershipHash]Memb
 		remaining[position] = len(graph.nodes[position].children)
 	}
 	var order []int
-	verify := func(position int, _ membershipState) error {
+	flagsOf := make(map[int]replayFlags)
+	verify := func(position int, _ membershipState, flags replayFlags) error {
+		if flags != (replayFlags{}) {
+			flagsOf[position] = flags
+		}
 		node := &graph.nodes[position]
 		entry := node.entry
 		public, ok := parseDevice(entry.Author)
@@ -619,7 +820,7 @@ func replayMembershipGraph(root membershipState, records map[MembershipHash]Memb
 			// its author saw its own quota exhausted: no honest device writes it
 			return errors.New("membership author quota exceeded in its own history")
 		}
-		after, _ := graph.project(causal, position, false)
+		after, _ := graph.project(causal, position, false, replayFlags{})
 		if len(node.children) > 0 {
 			memo[position] = after
 		}
@@ -642,7 +843,7 @@ func replayMembershipGraph(root membershipState, records map[MembershipHash]Memb
 		node := &graph.nodes[position]
 		entry := node.entry
 		var err error
-		merged, err = graph.project(merged, position, true)
+		merged, err = graph.project(merged, position, true, flagsOf[position])
 		if err == nil && node.removes {
 			merged.departures = maps.Clone(merged.departures)
 			if merged.departures == nil {
@@ -695,9 +896,31 @@ func (graph *membershipGraph) partialFrontier(tips []MembershipHash, author Devi
 		}
 		return compareMembershipHash(left, right)
 	})
-	chosen := ordered[:min(len(ordered), membershipMaxFrontier)]
+	var chosen []MembershipHash
+	perAuthor := make(map[DeviceID]int)
+	for _, hash := range ordered {
+		tipAuthor := graph.nodes[graph.index[hash]].entry.Author
+		if len(chosen) < membershipMaxFrontier && perAuthor[tipAuthor] < membershipForkWidth {
+			perAuthor[tipAuthor]++
+			chosen = append(chosen, hash)
+		}
+	}
 	slices.SortFunc(chosen, compareMembershipHash)
 	return chosen
+}
+
+// membershipFrontierFits: tips an entry may name all of.
+func membershipFrontierFits(records map[MembershipHash]MembershipEntry, tips []MembershipHash) bool {
+	if len(tips) > membershipMaxFrontier {
+		return false
+	}
+	perAuthor := make(map[DeviceID]int, len(tips))
+	for _, hash := range tips {
+		if perAuthor[records[hash].Author]++; perAuthor[records[hash].Author] > membershipForkWidth {
+			return false
+		}
+	}
+	return true
 }
 
 // subsetState: the replay of frontier and its ancestors (what an entry with
