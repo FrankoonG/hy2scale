@@ -43,7 +43,8 @@ const (
 	nostrMaxSubscriptions = 8
 	nostrSlotTopics       = 24 // topics per subscription once they must share
 	nostrMaxInflight      = 32
-	nostrOKMisses         = 2 // publishes in a row without an OK end the connection
+	nostrOKMisses         = 2       // publishes in a row without an OK end the connection
+	nostrUselessBudget    = 2 << 20 // bytes a minute of messages not for this connection
 )
 
 var (
@@ -54,6 +55,7 @@ var (
 	ErrNostrFrameLimit   = errors.New("nostr frame exceeds limit")
 	ErrNostrClosed       = errors.New("nostr session closed")
 	errNostrNoOK         = errors.New("nostr relay does not acknowledge events")
+	errNostrUseless      = errors.New("nostr relay sends too much that is not for this connection")
 )
 
 // NostrWire carries whole WebSocket text messages with one concurrent reader
@@ -296,6 +298,8 @@ type nostrConn struct {
 	correspondents map[string]map[string]time.Time // topic -> client keys seen -> when
 	pending        map[string]chan error           // REQs waiting for EOSE, by subscription
 	retry          *time.Timer
+	uselessFrom    time.Time
+	uselessBytes   int
 	retryDelay     time.Duration
 }
 
@@ -869,23 +873,32 @@ func (conn *nostrConn) read(ctx context.Context) {
 		}
 		var message []json.RawMessage
 		if json.Unmarshal(frame, &message) != nil || len(message) < 2 {
+			if conn.useless(len(frame)) {
+				return
+			}
 			continue
 		}
+		// what is not for this connection (a NOTICE, an unknown verb, an
+		// event outside its subscriptions) counts against a small budget
+		useful := false
 		switch nostrString(message[0]) {
 		case "EOSE":
 			if len(message) == 2 {
+				useful = conn.ours(nostrString(message[1]))
 				conn.settle(nostrString(message[1]), nil)
 			}
 		case "EVENT":
 			if len(message) == 3 && conn.ours(nostrString(message[1])) {
+				useful = true
 				conn.receiveEvent(message[2])
 			}
 		case "OK":
 			if len(message) == 4 {
-				conn.receiveAck(message)
+				useful = conn.receiveAck(message)
 			}
 		case "CLOSED":
 			if sub := nostrString(message[1]); len(message) == 3 && conn.ours(sub) {
+				useful = true
 				// the relay ends this subscription only
 				err := ErrNostrRelayClosed
 				switch reason := nostrString(message[2]); {
@@ -917,6 +930,9 @@ func (conn *nostrConn) read(ctx context.Context) {
 		}
 		// AUTH challenges are not answered (go-nostr answers only when its
 		// user asks it to)
+		if !useful && conn.useless(len(frame)) {
+			return
+		}
 	}
 }
 
@@ -930,10 +946,10 @@ func nostrIsRateLimit(raw json.RawMessage) bool {
 	return strings.HasPrefix(nostrString(raw), "rate-limited:")
 }
 
-func (conn *nostrConn) receiveAck(message []json.RawMessage) {
+func (conn *nostrConn) receiveAck(message []json.RawMessage) bool {
 	var accepted *bool
 	if json.Unmarshal(message[2], &accepted) != nil || accepted == nil {
-		return
+		return false
 	}
 	id := nostrString(message[1])
 	conn.mu.Lock()
@@ -941,7 +957,7 @@ func (conn *nostrConn) receiveAck(message []json.RawMessage) {
 	delete(conn.acks, id)
 	conn.mu.Unlock()
 	if ack == nil {
-		return
+		return false
 	}
 	var err error
 	if !*accepted {
@@ -951,6 +967,25 @@ func (conn *nostrConn) receiveAck(message []json.RawMessage) {
 		}
 	}
 	ack <- err
+	return true
+}
+
+// useless counts a message that was not for this connection; past
+// nostrUselessBudget a minute the relay is only spending this device's
+// bandwidth and CPU, and the connection ends.
+func (conn *nostrConn) useless(size int) bool {
+	now := time.Now()
+	conn.mu.Lock()
+	if now.Sub(conn.uselessFrom) > time.Minute {
+		conn.uselessFrom, conn.uselessBytes = now, 0
+	}
+	conn.uselessBytes += size
+	over := conn.uselessBytes > nostrUselessBudget
+	conn.mu.Unlock()
+	if over {
+		conn.finish(errNostrUseless)
+	}
+	return over
 }
 
 // receiveEvent hands on the frame of an event for a watched topic: a request

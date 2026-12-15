@@ -25,11 +25,12 @@ import (
 // net/http writes for it (go-nostr's User-Agent, Go-canonical header names,
 // sorted, permessage-deflate offered, TLS without ALPN as net/http does for
 // an upgrade), messages as coder/websocket frames them, a ping every 29 s
-// whose pong must come within 10 s.
+// (three unanswered in a row end it), no close frame on closing.
 const (
 	nostrUserAgent    = "github.com/nbd-wtf/go-nostr"
 	nostrPingInterval = 29 * time.Second
 	nostrPingTimeout  = 10 * time.Second
+	nostrPingMisses   = 3
 )
 
 type nostrWebSocket struct {
@@ -136,7 +137,7 @@ func dialNostrWebSocketWith(ctx context.Context, endpoint string, roots *x509.Ce
 		body.Close()
 		return nil, err
 	}
-	ws.coderFraming = ws.deflate
+	ws.coderFraming = true
 	socket := &nostrWebSocket{ws: ws, stop: make(chan struct{})}
 	go socket.pinger()
 	return socket, nil
@@ -146,6 +147,7 @@ func dialNostrWebSocketWith(ctx context.Context, endpoint string, roots *x509.Ce
 func (socket *nostrWebSocket) pinger() {
 	ticker := time.NewTicker(nostrPingInterval)
 	defer ticker.Stop()
+	misses := 0
 	for counter := 1; ; counter++ {
 		select {
 		case <-socket.stop:
@@ -155,7 +157,12 @@ func (socket *nostrWebSocket) pinger() {
 		ctx, cancel := context.WithTimeout(context.Background(), nostrPingTimeout)
 		err := socket.ws.ping(ctx, strconv.Itoa(counter))
 		cancel()
-		if err != nil {
+		// as go-nostr: the connection is given up after three pings in a
+		// row go unanswered (a stalled message is caught by its own read
+		// deadline)
+		if err == nil {
+			misses = 0
+		} else if misses++; misses >= nostrPingMisses {
 			socket.fail(errWSPingTimeout)
 			return
 		}
