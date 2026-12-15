@@ -1087,7 +1087,7 @@ func (link *memberLink) planLocked(device DeviceID, now time.Time) steerPlan {
 	for _, route := range plan.routes {
 		ok, _ := link.routeUsableLocked(device, route, dest.routes[route.id], now, true)
 		answering[route.id] = ok
-		plan.usable[route.id] = ok && !link.routeDegradedLocked(device, route, dest.routes[route.id])
+		plan.usable[route.id] = ok && !link.routeDegradedLocked(device, route, dest.routes[route.id], dest.routes)
 		// (the direct route is judged by its own path's fast probes)
 		if ok && route.kind != RouteDirect && slices.Contains(plan.order, route.id) {
 			answered[route.id] = link.lastAnswerSteerLocked(device, route, dest.routes[route.id])

@@ -14,11 +14,11 @@ import (
 // the route chosen at the time):
 //
 //   - fast: at least half of 20 or more packets sent in 2 s were declared
-//     lost, or, in two 3 s windows in a row, 3 or more packets were sent and
-//     none came back (not even an acknowledgement: a line dropping everything
-//     one way, or everything of the sizes a slow interactive flow sends; one
-//     window alone could be a short blackout of the route the peer replies
-//     on);
+//     lost, or, over two 3 s windows in a row, 3 or more packets were sent
+//     (some in the later) and none came back (not even an acknowledgement:
+//     a line dropping everything one way, or everything of the sizes a
+//     slow interactive flow sends; one window alone could be a short
+//     blackout of the route the peer replies on);
 //   - sustained: over 10 s, more than 15 % of 100 or more packets were
 //     declared lost, or half of 8 or more (a slow flow). Loss every route
 //     shares (a lossy last hop) is not the route's fault: the route is
@@ -53,7 +53,8 @@ type stallWindowCount struct {
 
 type stallTrack struct {
 	fast, silent, slow stallWindowCount
-	silentBefore       bool      // the previous silent window was silent too
+	silentBefore       bool      // nothing came back in the previous silent window
+	silentSent         uint64    // packets it sent
 	until              time.Time // degraded until
 	count              int       // stalls in a row
 	last               time.Time
@@ -186,11 +187,13 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			// silence counts after two windows in a row only (a short one-way
 			// blackout on the peer's route moves nothing here; a longer one
 			// the peer leaves itself, its own data going unacknowledged)
-			silent := track.silent.sent >= stallSilentSent && track.silent.received == 0
-			if silent && track.silentBefore {
+			// (counted over both windows: a line dropping everything one way
+			// leaves quic sending ever sparser probes, under 3 a window)
+			quiet := track.silent.received == 0
+			if quiet && track.silentBefore && track.silent.sent > 0 && track.silent.sent+track.silentSent >= stallSilentSent {
 				track.stall(now)
 			}
-			track.silentBefore = silent
+			track.silentBefore, track.silentSent = quiet, track.silent.sent
 			track.silent.reset()
 		}
 		if !track.slow.from.IsZero() && now.Sub(track.slow.from) >= stallWindow {
@@ -206,7 +209,17 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			// loss every route shows (a lossy last hop) is not this one's
 			compared, better := false, false
 			for other, ost := range dest.routes {
-				if other == id || ost.stall.measured.IsZero() || now.Sub(ost.stall.measured) > stallCompare {
+				if other == id {
+					continue
+				}
+				// one answering but degraded now (its probes lost or slow, its
+				// data stalled) is measured and no better, whatever it measured
+				// before: the loss this route carries is no reason to move to it
+				if (ost.stalled(now) || ost.health.degraded) && now.Sub(ost.ack) <= healthAnswering {
+					compared = true
+					continue
+				}
+				if ost.stall.measured.IsZero() || now.Sub(ost.stall.measured) > stallCompare {
 					continue
 				}
 				compared = true
