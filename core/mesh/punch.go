@@ -10,12 +10,10 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math/big"
 	"net"
 	"net/netip"
 	"slices"
@@ -577,68 +575,16 @@ func (plane *relay) punchPair(device DeviceID) ([]byte, bool) {
 	return punchPairKey(plane.wireID.RoomID, plane.current.key, plane.current.device, device)
 }
 
-// punchPairKey: the static X25519 of two device keys (Ed25519 keys taken
-// to Montgomery form), through HKDF salted with room and bound to the two
-// devices in order. The same derivation as member_routes.go's
-// memberPairKey on the data-plane branch (merge them).
+// punchPairKey: the pair key of self and peer in room (memberPairKey).
 func punchPairKey(room RoomID, key ed25519.PrivateKey, self, peer DeviceID) ([]byte, bool) {
-	public, ok := parseDevice(peer)
-	if !ok || len(key) != ed25519.PrivateKeySize || self == peer {
+	if self == peer {
 		return nil, false
 	}
-	u, ok := edwardsToMontgomery(public)
+	pair, ok := memberPairKey(room, key, peer)
 	if !ok {
 		return nil, false
 	}
-	theirs, err := ecdh.X25519().NewPublicKey(u)
-	if err != nil {
-		return nil, false
-	}
-	h := sha512.Sum512(key.Seed())
-	ours, err := ecdh.X25519().NewPrivateKey(h[:32])
-	if err != nil {
-		return nil, false
-	}
-	shared, err := ours.ECDH(theirs)
-	if err != nil {
-		return nil, false
-	}
-	low, high := self, peer
-	if high < low {
-		low, high = high, low
-	}
-	pair, err := hkdf.Key(sha256.New, shared, room[:], domain+"member-pair/"+string(low)+"/"+string(high), 32)
-	return pair, err == nil
-}
-
-var curve25519P = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(19))
-
-// edwardsToMontgomery: the X25519 public key of an Ed25519 one, u = (1 +
-// y) / (1 - y) mod p.
-func edwardsToMontgomery(public ed25519.PublicKey) ([]byte, bool) {
-	if len(public) != ed25519.PublicKeySize {
-		return nil, false
-	}
-	be := slices.Clone([]byte(public))
-	be[31] &= 0x7f
-	slices.Reverse(be)
-	y := new(big.Int).SetBytes(be)
-	if y.Cmp(curve25519P) >= 0 {
-		return nil, false
-	}
-	one := big.NewInt(1)
-	den := new(big.Int).Sub(one, y)
-	den.Mod(den, curve25519P)
-	if den.Sign() == 0 {
-		return nil, false
-	}
-	den.ModInverse(den, curve25519P)
-	u := new(big.Int).Add(one, y)
-	u.Mul(u, den)
-	u.Mod(u, curve25519P)
-	out := u.FillBytes(make([]byte, 32))
-	slices.Reverse(out)
-	return out, true
+	return pair[:], true
 }
 
 func punchToken(value string) (token [16]byte, ok bool) {
