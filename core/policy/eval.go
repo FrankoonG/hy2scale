@@ -359,6 +359,9 @@ func (ev *evaluator) leaf(l *leaf) bool {
 		ev.note(l.field, strconv.FormatUint(uint64(asn), 10))
 		return l.asns[asn]
 	}
+	if l.host != nil {
+		return ev.hostMatch(l)
+	}
 	return false
 }
 

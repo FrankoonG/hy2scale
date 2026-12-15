@@ -3,6 +3,7 @@ package policy
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -212,7 +213,7 @@ func validField(f string) bool {
 			return true
 		}
 	}
-	return false
+	return hostField(f) != nil
 }
 
 // leaf is a compiled match node.
@@ -223,6 +224,9 @@ type leaf struct {
 	strs    map[string]bool
 	domains []domainPat
 	asns    map[uint]bool
+	// host field: its definition when compiled, and the rule's values
+	host       *HostField
+	hostValues []string
 }
 
 // checkValue validates one value of field; the error message names the
@@ -234,6 +238,13 @@ func checkValue(field, v string) error {
 
 // compileValue adds v to l.
 func compileValue(l *leaf, v string) (*leaf, error) {
+	if !slices.Contains(Fields, l.field) {
+		def := hostField(l.field)
+		if def == nil {
+			return l, fmt.Errorf("unknown field %q", l.field)
+		}
+		return l, compileHostValue(l, def, v)
+	}
 	switch l.field {
 	case FieldSrcIP, FieldDstIP:
 		lo, hi, err := ParseIPValue(v)

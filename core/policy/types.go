@@ -101,6 +101,10 @@ type Conn struct {
 	// Resolve: dst_ip for a DstHost destination. The runtime fills it
 	// when nil.
 	Resolve func(ctx context.Context, host string) (netip.Addr, error)
+	// HostValues: the connection's values of a registered host field
+	// (RegisterField; nil or empty = none, conditions on it are false).
+	// Called only when a rule needs the field, at most once per field.
+	HostValues func(ctx context.Context, field string) []string
 
 	lazy lazyFields
 }
@@ -117,6 +121,7 @@ type lazyFields struct {
 	asn        uint
 	sniffDone  bool
 	used       map[string]string // field → value seen, for /api/policy/test
+	host       map[string][]string // host field → its values (asked once)
 }
 
 // Start is where evaluation begins.
