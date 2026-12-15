@@ -69,6 +69,7 @@ type memberLink struct {
 	read, write time.Time
 	changed     chan struct{}
 	paths       map[DeviceID][]*directPath
+	backoff     map[DeviceID]directBackoff // a degraded path's recovery back-off, kept past the path (direct_packet.go)
 	pathWorkers sync.WaitGroup
 	transport   *quic.Transport
 	listener    *quic.Listener
@@ -108,7 +109,7 @@ func newMemberLink(current *network) (*memberLink, error) {
 		dialing: make(map[DeviceID]chan struct{}), active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16),
 		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}}
 	link.transport = &quic.Transport{Conn: link, StatelessResetKey: statelessResetKey(current.key, "member-link/"+current.id.RoomID.String())}
-	link.listener, err = link.transport.Listen(&tls.Config{Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, ClientAuth: tls.RequireAnyClientCert}, quicRelayConfig())
+	link.listener, err = link.transport.Listen(&tls.Config{Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, ClientAuth: tls.RequireAnyClientCert}, quicListenConfig())
 	if err != nil {
 		cancel()
 		link.transport.Close()

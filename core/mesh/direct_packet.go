@@ -137,6 +137,11 @@ func (link *memberLink) startDirect(plane *relay, device DeviceID, local, tag Ta
 	if accepted {
 		link.paths[device] = append(link.paths[device], path)
 		link.pathWorkers.Add(1)
+		// a path punched again after one that kept failing (lost to loss,
+		// re-punched) goes on with its back-off: no fast probing per punch
+		if kept, ok := link.backoff[device]; ok && time.Since(kept.ended) < directRecoverForget {
+			path.recoverFrom = kept.from
+		}
 	}
 	link.mu.Unlock()
 	if !accepted {
@@ -248,7 +253,14 @@ func (path *directPath) run(release func()) {
 	defer func() {
 		path.socket.Close()
 		<-readDone
+		path.mu.Lock()
+		from := path.recoverFrom
+		if !from.IsZero() && !path.healthyFrom.IsZero() && time.Since(path.healthyFrom) >= directRecoverForget {
+			from = time.Time{}
+		}
+		path.mu.Unlock()
 		link.mu.Lock()
+		link.keepBackoffLocked(path.device, from, time.Now())
 		for index, item := range link.paths[path.device] {
 			if item == path {
 				paths := link.paths[path.device]
@@ -743,6 +755,60 @@ func (link *memberLink) directSeen(device DeviceID) bool {
 	}
 	return false
 }
+
+// directBackoff: the recovery back-off of a device's last path, kept when the
+// path ends (lost under loss, retired) for the next one punched to it.
+type directBackoff struct {
+	from, ended time.Time
+}
+
+func (link *memberLink) keepBackoffLocked(device DeviceID, from, now time.Time) {
+	for known, kept := range link.backoff {
+		if now.Sub(kept.ended) >= directRecoverForget {
+			delete(link.backoff, known)
+		}
+	}
+	if from.IsZero() {
+		return
+	}
+	if kept, ok := link.backoff[device]; ok && kept.from.Before(from) {
+		from = kept.from // the longer back-off of its paths
+	}
+	if link.backoff == nil {
+		link.backoff = make(map[DeviceID]directBackoff)
+	}
+	if len(link.backoff) < 4*MaxMembers {
+		link.backoff[device] = directBackoff{from: from, ended: now}
+	}
+}
+
+// punchSpacing: while device's paths are in a recovery back-off (degraded,
+// or lost and punched again), punches to it are spaced out the same way: a
+// path that keeps failing under loss is not punched again every punchRetry
+// (0: the usual spacing).
+func (link *memberLink) punchSpacing(device DeviceID, now time.Time) time.Duration {
+	link.mu.Lock()
+	var from time.Time
+	if kept, ok := link.backoff[device]; ok && now.Sub(kept.ended) < directRecoverForget {
+		from = kept.from
+	}
+	paths := slices.Clone(link.paths[device])
+	link.mu.Unlock()
+	for _, path := range paths {
+		path.mu.Lock()
+		if !path.recoverFrom.IsZero() && (from.IsZero() || path.recoverFrom.Before(from)) {
+			from = path.recoverFrom
+		}
+		path.mu.Unlock()
+	}
+	if from.IsZero() {
+		return 0
+	}
+	steps := min(now.Sub(from)/directRecoverStep, 4)
+	return min(punchRetry<<steps, punchBackoffMax)
+}
+
+const punchBackoffMax = 2 * time.Minute
 
 // recoveryLocked: the probe interval of a degraded path the steering wants
 // back (path.mu held): directProbeRecover for its first directRecoverStep,
