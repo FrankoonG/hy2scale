@@ -119,7 +119,7 @@ type Hub struct {
 	rooms   map[ID]*hubRoom
 	owners  map[string]*owner
 	groups  map[string]*owner // IPv6 /48s
-	members int // memberships in all rooms
+	members int               // memberships in all rooms
 	// queued: bytes the hub holds for every member together (each payload
 	// once)
 	queued atomic.Int64
