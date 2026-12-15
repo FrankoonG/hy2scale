@@ -9,21 +9,45 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"slices"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
+// Public rooms carry sealed frames on topics derived from the scope secret.
+//
+// Topics rotate hourly, but each scope's hour starts at its own offset (from
+// the scope secret), and a room watches the next topic a few minutes before
+// its period starts and the previous one a few minutes after, so no device
+// switches all its topics at a common instant and a room survives a period
+// change (same tag, same sessions). Frames are padded to a few size buckets.
+// Every received frame is authenticated (AES-GCM) before anything else: only
+// authentic frames count against the room's rate limit; the others are
+// reported to the hub, which marks a flooded relay jammed.
 const (
-	publicFrameSize = 3072
 	publicHeader    = 16 + 16 + 8 + 2
-	publicBodyLimit = publicFrameSize - 28 - publicHeader
+	publicFrameMax  = 3072
+	publicBodyLimit = publicFrameMax - 28 - publicHeader
 	publicFreshness = time.Minute
 	publicPeriod    = time.Hour
+	publicOverlap   = 3 * time.Minute
 )
 
-func publicPeriodAt(now time.Time) int64 { return now.Unix() / int64(publicPeriod/time.Second) }
+// publicFrameSizes are the sizes a sealed frame is padded to.
+var publicFrameSizes = [...]int{256, 512, 1024, 2048, publicFrameMax}
+
+func publicFrameSize(body int) int {
+	for _, size := range publicFrameSizes {
+		if body+publicHeader+28 <= size {
+			return size
+		}
+	}
+	return 0
+}
+
+func publicFrameSizeValid(size int) bool { return slices.Contains(publicFrameSizes[:], size) }
 
 func publicLaneMaterial(scope RendezvousScope, period int64, label string) [32]byte {
 	mac := hmac.New(sha256.New, scope.Secret[:])
@@ -34,54 +58,198 @@ func publicLaneMaterial(scope RendezvousScope, period int64, label string) [32]b
 	return [32]byte(mac.Sum(nil))
 }
 
-type publicLobby struct {
-	session LaneSession
-	tag     Tag
-	aead    cipher.AEAD
-	topic   LaneTopic
-	period  int64
-	member  bool
-	limit   *rate.Limiter
-	mu      sync.Mutex
-	seen    map[[12]byte]time.Time
+// publicPeriodOffset: where this scope's hour starts (seconds past the hour).
+func publicPeriodOffset(scope RendezvousScope) int64 {
+	material := publicLaneMaterial(scope, 0, "period-offset")
+	return int64(binary.BigEndian.Uint64(material[:8]) % uint64(publicPeriod/time.Second))
 }
 
-// OpenPublicLobby adapts one live lane to the authenticated membership lobby.
-// It accepts only session control frames, not the room data plane.
-func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now time.Time) (MemberStream, error) {
-	return openPublicRoom(ctx, lane, scope, now, false)
+func publicPeriodAt(scope RendezvousScope, now time.Time) int64 {
+	return (now.Unix() - publicPeriodOffset(scope)) / int64(publicPeriod/time.Second)
 }
 
-func openPublicRoom(ctx context.Context, lane Lane, scope RendezvousScope, now time.Time, member bool) (MemberStream, error) {
-	period := publicPeriodAt(now)
+func publicPeriodStart(scope RendezvousScope, period int64) time.Time {
+	return time.Unix(period*int64(publicPeriod/time.Second)+publicPeriodOffset(scope), 0)
+}
+
+// publicPeriods: the periods whose topics a room watches at now.
+func publicPeriods(scope RendezvousScope, now time.Time) []int64 {
+	period := publicPeriodAt(scope, now)
+	periods := []int64{period}
+	if now.Sub(publicPeriodStart(scope, period)) < publicOverlap {
+		periods = append(periods, period-1)
+	}
+	if publicPeriodStart(scope, period+1).Sub(now) < publicOverlap {
+		periods = append(periods, period+1)
+	}
+	return periods
+}
+
+type publicPeriodKey struct {
+	topic string
+	aead  cipher.AEAD
+}
+
+func newPublicKey(scope RendezvousScope, period int64) (publicPeriodKey, error) {
 	name := publicLaneMaterial(scope, period, "topic")
-	kind := publicLaneMaterial(scope, period, "kind")
-	topic := LaneTopic{Name: hex.EncodeToString(name[:]), Kind: 20000 + int(binary.BigEndian.Uint16(kind[:2]))%10000}
 	key := publicLaneMaterial(scope, period, "frame")
+	defer clear(key[:])
 	block, err := aes.NewCipher(key[:])
-	clear(key[:])
 	if err != nil {
-		return nil, err
+		return publicPeriodKey{}, err
 	}
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
-		return nil, err
+		return publicPeriodKey{}, err
 	}
-	session, err := lane.Open(ctx, topic)
+	return publicPeriodKey{topic: hex.EncodeToString(name[:]), aead: aead}, nil
+}
+
+type publicLobby struct {
+	hub    *laneHub
+	scope  RendezvousScope
+	tag    Tag
+	member bool
+	limit  *rate.Limiter
+	inbox  chan LaneMessage
+	closed chan struct{}
+	once   sync.Once
+
+	// direct: a room on one session of its own, for one period's topic
+	// (OpenPublicLobby on a lane without LaneConnector)
+	direct       LaneSession
+	directPeriod int64
+
+	mu   sync.Mutex
+	seen map[[12]byte]time.Time
+	keys map[int64]publicPeriodKey
+}
+
+// OpenPublicLobby adapts one lane to the authenticated membership lobby for
+// the period of now. It accepts only session control frames, not the room
+// data plane. A LaneConnector lane gets a connection of its own, which
+// follows the clock; any other lane gets one session on that period's topic.
+func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now time.Time) (MemberStream, error) {
+	if _, ok := lane.(LaneConnector); ok {
+		hub := newLaneHub(context.Background(), nil, PublicEndpoint{}, lane)
+		room, err := openPublicRoom(ctx, hub, scope, now, false)
+		if err != nil {
+			hub.cancel()
+			return nil, err
+		}
+		return room, nil
+	}
+	room := newPublicRoom(nil, scope, false)
+	room.directPeriod = publicPeriodAt(scope, now)
+	key, err := room.key(room.directPeriod)
 	if err != nil {
 		return nil, err
 	}
-	room := &publicLobby{session: session, aead: aead, topic: topic, period: period, member: member, seen: make(map[[12]byte]time.Time), limit: rate.NewLimiter(32, 64)}
+	session, err := lane.Open(ctx, LaneTopic{Name: key.topic})
+	if err != nil {
+		return nil, err
+	}
+	room.direct = session
+	return room, nil
+}
+
+func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
+	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(32, 64),
+		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
+		seen: make(map[[12]byte]time.Time), keys: make(map[int64]publicPeriodKey)}
 	rand.Read(room.tag[:])
+	return room
+}
+
+func openPublicRoom(ctx context.Context, hub *laneHub, scope RendezvousScope, now time.Time, member bool) (*publicLobby, error) {
+	room := newPublicRoom(hub, scope, member)
+	// the room follows the clock: its topics are those of the time now
+	_ = now
+	key, err := room.key(publicPeriodAt(scope, time.Now()))
+	if err != nil {
+		return nil, err
+	}
+	if err := hub.register(room); err != nil {
+		return nil, err
+	}
+	if err := hub.waitWatching(ctx, key.topic); err != nil {
+		room.Close()
+		return nil, err
+	}
 	return room, nil
 }
 
 func (room *publicLobby) Tag() Tag        { return room.tag }
-func (room *publicLobby) Close() error    { return room.session.Close() }
 func (room *publicLobby) frameLimit() int { return publicBodyLimit }
 
+func (room *publicLobby) Close() error {
+	var err error
+	room.once.Do(func() {
+		close(room.closed)
+		if room.direct != nil {
+			err = room.direct.Close()
+		} else {
+			room.hub.unregister(room)
+		}
+	})
+	return err
+}
+
+// kill: the hub is gone.
+func (room *publicLobby) kill() {
+	room.once.Do(func() { close(room.closed) })
+}
+
+func (room *publicLobby) key(period int64) (publicPeriodKey, error) {
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	if key, ok := room.keys[period]; ok {
+		return key, nil
+	}
+	key, err := newPublicKey(room.scope, period)
+	if err != nil {
+		return publicPeriodKey{}, err
+	}
+	for known := range room.keys {
+		if known < period-2 || known > period+2 {
+			delete(room.keys, known)
+		}
+	}
+	room.keys[period] = key
+	return key, nil
+}
+
+// topics the room watches at now (called by the hub).
+func (room *publicLobby) topics(now time.Time) []string {
+	var topics []string
+	for _, period := range publicPeriods(room.scope, now) {
+		if key, err := room.key(period); err == nil {
+			topics = append(topics, key.topic)
+		}
+	}
+	return topics
+}
+
+func (room *publicLobby) deliver(message LaneMessage) {
+	select {
+	case room.inbox <- message:
+	default:
+	}
+}
+
+// generation changes when the room's relay connection was re-established.
+func (room *publicLobby) generation() uint64 {
+	if room.hub == nil {
+		return 0
+	}
+	return room.hub.generation.Load()
+}
+
+func (room *publicLobby) lobbyPacing() lobbyPacing { return publicLobbyPacing }
+
 func isLobbyFrame(body []byte) bool {
-	return SessionFrameType(body) != 0 || (len(body) == sessionHeader+sessionMACSize && body[0] == SessionVersion && body[1] == lobbyBeacon)
+	return SessionFrameType(body) != 0 || (len(body) == sessionHeader+sessionMACSize && body[0] == SessionVersion &&
+		(body[1] == lobbyBeacon || body[1] == lobbyRetainedBeacon))
 }
 
 func (room *publicLobby) accepts(body []byte) bool {
@@ -98,51 +266,113 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 	if !room.accepts(body) {
 		return ErrRoomClosed
 	}
-	now := time.Now()
-	if publicPeriodAt(now) != room.period {
+	select {
+	case <-room.closed:
 		return ErrRoomClosed
+	default:
 	}
-	plain := make([]byte, publicFrameSize-room.aead.Overhead())
+	now := time.Now()
+	period := publicPeriodAt(room.scope, now)
+	if room.direct != nil {
+		period = room.directPeriod
+	}
+	key, err := room.key(period)
+	if err != nil {
+		return err
+	}
+	plain := make([]byte, publicFrameSize(len(body))-key.aead.Overhead())
 	defer clear(plain)
 	copy(plain[:16], room.tag[:])
 	copy(plain[16:32], to[:])
 	binary.BigEndian.PutUint64(plain[32:40], uint64(now.Unix()))
 	binary.BigEndian.PutUint16(plain[40:42], uint16(len(body)))
 	copy(plain[publicHeader:], body)
-	return room.session.Send(ctx, room.aead.Seal(nil, nil, plain, []byte(room.topic.Name)))
+	rand.Read(plain[publicHeader+len(body):])
+	sealed := key.aead.Seal(nil, nil, plain, []byte(key.topic))
+	if room.direct != nil {
+		return room.direct.Send(ctx, sealed)
+	}
+	return room.hub.publish(ctx, key.topic, sealed)
+}
+
+func (room *publicLobby) noteFrame(authentic bool) {
+	if room.hub != nil {
+		room.hub.noteFrame(authentic)
+	}
+}
+
+// open authenticates wire against the keys of the periods watched now,
+// trying the one of its topic first.
+func (room *publicLobby) open(topic string, wire []byte, now time.Time) ([]byte, int64, bool) {
+	periods := publicPeriods(room.scope, now)
+	if room.direct != nil {
+		periods = []int64{room.directPeriod}
+	}
+	for pass := range 2 {
+		for _, period := range periods {
+			key, err := room.key(period)
+			if err != nil || (key.topic == topic) != (pass == 0) {
+				continue
+			}
+			if plain, err := key.aead.Open(nil, nil, wire, []byte(key.topic)); err == nil {
+				return plain, period, true
+			}
+		}
+	}
+	return nil, 0, false
 }
 
 func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 	for {
-		wire, err := room.session.Recv(ctx)
-		if err != nil {
-			return Frame{}, err
+		var message LaneMessage
+		if room.direct != nil {
+			data, err := room.direct.Recv(ctx)
+			if err != nil {
+				return Frame{}, err
+			}
+			message.Data = data
+		} else {
+			select {
+			case <-room.closed:
+				return Frame{}, ErrRoomClosed
+			case <-ctx.Done():
+				return Frame{}, ctx.Err()
+			case message = <-room.inbox:
+			}
 		}
-		now := time.Now()
-		if publicPeriodAt(now) != room.period {
-			return Frame{}, ErrRoomClosed
-		}
-		if len(wire) != publicFrameSize || !room.limit.Allow() {
+		wire := message.Data
+		if !publicFrameSizeValid(len(wire)) {
+			room.noteFrame(false)
 			continue
 		}
+		now := time.Now()
 		nonce := [12]byte(wire[:12])
 		room.mu.Lock()
 		deadline, known := room.seen[nonce]
+		room.mu.Unlock()
 		if known && !now.After(deadline) {
-			room.mu.Unlock()
 			continue
 		}
-		room.mu.Unlock()
-		plain, err := room.aead.Open(nil, nil, wire, []byte(room.topic.Name))
-		if err != nil {
+		plain, period, ok := room.open(message.Topic, wire, now)
+		room.noteFrame(ok)
+		if !ok {
+			continue
+		}
+		// authentic: only now does it count against the room's limit
+		if !room.limit.Allow() {
+			clear(plain)
 			continue
 		}
 		sender, dest := Tag(plain[:16]), Tag(plain[16:32])
 		stamp := time.Unix(int64(binary.BigEndian.Uint64(plain[32:40])), 0)
 		length := int(binary.BigEndian.Uint16(plain[40:42]))
+		if stamped := publicPeriodAt(room.scope, stamp); stamped < period-1 || stamped > period+1 {
+			clear(plain)
+			continue
+		}
 		if sender == (Tag{}) || sender == room.tag || (dest != (Tag{}) && dest != room.tag) ||
-			publicPeriodAt(stamp) != room.period || stamp.After(now.Add(publicFreshness)) || now.After(stamp.Add(publicFreshness)) ||
-			length > publicBodyLimit || !room.accepts(plain[publicHeader:publicHeader+length]) {
+			stamp.After(now.Add(publicFreshness)) || now.After(stamp.Add(publicFreshness)) ||
+			length > len(plain)-publicHeader || !room.accepts(plain[publicHeader:publicHeader+length]) {
 			clear(plain)
 			continue
 		}

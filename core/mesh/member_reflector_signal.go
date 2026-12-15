@@ -277,7 +277,10 @@ func (plane *relay) reflectionRoutes() []memberReflectRoute {
 	return routes
 }
 
-func (plane *relay) gatherMemberReflection(ctx context.Context, socket net.PacketConn, ipv4 bool) netip.AddrPort {
+// gatherMemberReflections asks up to memberReflectParallel members to reflect
+// the socket's mapping and returns every valid answer within the budget, each
+// as an observation of its member (public_stun.go needs two to agree).
+func (plane *relay) gatherMemberReflections(ctx context.Context, socket net.PacketConn, ipv4 bool) []mappingObservation {
 	ctx, stop := context.WithTimeout(ctx, memberReflectBudget)
 	defer stop()
 	family := uint8(6)
@@ -312,10 +315,11 @@ func (plane *relay) gatherMemberReflection(ctx context.Context, socket net.Packe
 			probed[client] = false
 		}
 	}
+	var observed []mappingObservation
 	for remaining > 0 {
 		select {
 		case <-ctx.Done():
-			return netip.AddrPort{}
+			return observed
 		case event := <-inbox:
 			sent, active := probed[event.client]
 			if !active {
@@ -332,11 +336,11 @@ func (plane *relay) gatherMemberReflection(ctx context.Context, socket net.Packe
 				continue
 			}
 			if sent && valid && ctx.Err() == nil {
-				return addr
+				observed = append(observed, mappingObservation{addr, "member/" + string(event.client.peer)})
 			}
 			delete(probed, event.client)
 			remaining--
 		}
 	}
-	return netip.AddrPort{}
+	return observed
 }

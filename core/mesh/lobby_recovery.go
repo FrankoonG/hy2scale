@@ -2,9 +2,13 @@ package mesh
 
 import "time"
 
+// A retired epoch lobby is kept (listened to, see RunLobby for what a retained
+// lobby does) for the last few epochs and at most two weeks: long enough for a
+// member offline across a rotation to catch up there; a member away longer
+// catches up through its pair mailboxes.
 const (
 	recoveryLobbyEpochs = 4
-	recoveryLobbyAge    = 30 * 24 * time.Hour
+	recoveryLobbyAge    = 14 * 24 * time.Hour
 	maxRecoveryLobbies  = 64
 )
 
@@ -21,7 +25,7 @@ func (lobby RecoveryLobby) scope() RendezvousScope {
 
 func (lobby RecoveryLobby) retained(epoch uint64, now time.Time) bool {
 	return lobby.Room != (RoomID{}) && lobby.Secret != ([32]byte{}) && lobby.Epoch > 0 && lobby.Epoch <= epoch &&
-		(epoch-lobby.Epoch <= recoveryLobbyEpochs || lobby.RetiredAt > now.Add(-recoveryLobbyAge).UnixMilli())
+		epoch-lobby.Epoch <= recoveryLobbyEpochs && lobby.RetiredAt > now.Add(-recoveryLobbyAge).UnixMilli()
 }
 
 func pruneRecoveryLobbies(lobbies []RecoveryLobby, epoch uint64, now time.Time) []RecoveryLobby {

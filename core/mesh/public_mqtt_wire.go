@@ -42,8 +42,11 @@ type mqttAck struct {
 func (lane *MQTTLane) connect(ctx context.Context) (*mqttConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, mqttIOTimeout)
 	defer cancel()
-	var dialer net.Dialer
-	raw, err := dialer.DialContext(ctx, "tcp", lane.address)
+	host, port, err := net.SplitHostPort(lane.address)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := dialPublicTCP(ctx, host, port)
 	if err != nil {
 		return nil, err
 	}
@@ -78,12 +81,13 @@ func (lane *MQTTLane) connect(ctx context.Context) (*mqttConnection, error) {
 		conn.reader = bufio.NewReader(&mqttWebSocketReader{wire: wire})
 		conn.writeWire = func(packet []byte) error { return wire.write(2, packet) }
 	}
-	var entropy [11]byte
+	// a client id of the form MQTT.js gives by default
+	var entropy [4]byte
 	rand.Read(entropy[:])
 	body := mqttString(nil, "MQTT")
 	body = append(body, 4, 2)
 	body = binary.BigEndian.AppendUint16(body, uint16(mqttKeepAlive/time.Second))
-	body = mqttString(body, hex.EncodeToString(entropy[:]))
+	body = mqttString(body, "mqttjs_"+hex.EncodeToString(entropy[:]))
 	if err := conn.writeWire(mqttPacket(0x10, body)); err != nil {
 		return nil, err
 	}

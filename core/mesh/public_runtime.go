@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -13,9 +14,12 @@ import (
 type publicTransport struct {
 	catalog   *PublicCatalog
 	newLane   func(PublicEndpoint) (Lane, error)
+	ctx       context.Context
 	mu        sync.Mutex
 	lanes     map[string]Lane
+	hubs      map[string]*laneHub
 	failing   map[string]time.Time // relays failing since (cleared on success)
+	jammed    map[string]time.Time // relays whose topics were flooded
 	stop      context.CancelFunc
 	directory atomic.Pointer[DHTDirectory]
 }
@@ -48,7 +52,7 @@ func (manager *Manager) SetPublicRendezvous(catalog *PublicCatalog, factory func
 		}
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	public := &publicTransport{catalog: catalog, newLane: factory, lanes: make(map[string]Lane), stop: stop}
+	public := &publicTransport{catalog: catalog, newLane: factory, ctx: ctx, lanes: make(map[string]Lane), stop: stop}
 	manager.publicLanes.Store(public)
 	manager.runtimeWorkers.Go(func() { manager.runPublicDirectory(ctx, public, directoryOptions) })
 }
@@ -60,38 +64,32 @@ func (manager *Manager) publicActive() bool {
 	return public != nil && len(public.catalog.ActiveEndpoints()) != 0
 }
 
-func (public *publicTransport) lane(endpoint PublicEndpoint) (Lane, error) {
-	public.mu.Lock()
-	defer public.mu.Unlock()
-	if lane := public.lanes[endpoint.ID]; lane != nil {
-		return lane, nil
-	}
-	lane, err := public.newLane(endpoint)
-	if err == nil && lane != nil {
-		public.lanes[endpoint.ID] = lane
-	}
-	return lane, err
-}
-
 type publicRoute struct {
 	endpoint string
 	room     RoomID
 }
 
 type publicRoom struct {
-	owner  *publicTransport
-	period int64
-	scope  RendezvousScope
-	stop   context.CancelFunc
+	owner *publicTransport
+	scope RendezvousScope
+	stop  context.CancelFunc
+}
+
+// publicRankScope: the key a network ranks relays by. Every scope of the
+// network (lobbies of all epochs, mailboxes, the data room, invites) uses the
+// relays it ranks first, so a device uses the same one or two relays for the
+// whole network, a joiner (who knows the network id from the invite) and a
+// member back from a long absence (still on an old epoch) find them too.
+func publicRankScope(network RoomID) RendezvousScope {
+	return RendezvousScope{Secret: sha256.Sum256(append([]byte(domain+"public-rank/"), network[:]...))}
 }
 
 func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicRoute]publicRoom, scopes []RendezvousScope, wireID Identity, now time.Time) {
 	public := manager.publicLanes.Load()
 	wanted := make(map[publicRoute]RendezvousScope)
 	endpoints := make(map[string]PublicEndpoint)
-	period := publicPeriodAt(now)
 	var inUse []string
-	if public != nil {
+	if public != nil && len(scopes) != 0 || public != nil && wireID.RoomID != (RoomID{}) {
 		var active []PublicEndpoint
 		for _, endpoint := range public.catalog.ActiveEndpoints() {
 			if endpoint.Kind == PublicNostr || endpoint.Kind == PublicMQTT {
@@ -100,28 +98,26 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 		}
 		current.mu.Lock()
 		hints := current.laneHintsLocked(now)
+		var networkID RoomID
+		if current.membership != nil {
+			networkID = current.membership.State().NetworkID
+		}
 		current.mu.Unlock()
-		// the relays this device announces (presence, invites): those it
-		// ranks first for the member data room, whether that room is in use
-		// yet or not (a new network's first invite); every other scope (an
-		// invite's lobby) is also served on them
-		var own []laneHint
+		own := public.chooseLanes(active, nil, publicRankScope(networkID), now)
+		// the relays this device announces (presence, invites)
 		if wireID.RoomID != (RoomID{}) && current.publicWantedLocked() {
-			for _, endpoint := range public.chooseLanes(active, nil, RendezvousScope{Room: wireID.RoomID, Secret: wireID.frame}, now) {
-				own = append(own, laneHint{kind: endpoint.Kind, address: endpoint.Address, seen: now})
+			for _, endpoint := range own {
 				if len(inUse) < maxLaneAnnounce {
 					inUse = append(inUse, laneToken(endpoint))
 				}
 			}
 		}
-		for _, scope := range scopes {
-			scopeHints := hints
-			if scope.Room != wireID.RoomID {
-				scopeHints = append(slices.Clone(own), hints...)
-			}
-			for _, endpoint := range public.chooseLanes(active, scopeHints, scope, now) {
+		if len(scopes) != 0 {
+			for _, endpoint := range public.withHints(own, hints, now) {
 				endpoints[endpoint.ID] = endpoint
-				wanted[publicRoute{endpoint.ID, scope.Room}] = scope
+				for _, scope := range scopes {
+					wanted[publicRoute{endpoint.ID, scope.Room}] = scope
+				}
 			}
 		}
 	}
@@ -129,7 +125,7 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 	current.lanesInUse = inUse
 	current.mu.Unlock()
 	for route, room := range rooms {
-		if room.owner != public || room.period != period || wanted[route] != room.scope {
+		if room.owner != public || wanted[route] != room.scope {
 			room.stop()
 			delete(rooms, route)
 		}
@@ -139,11 +135,15 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 			continue
 		}
 		ctx, stop := context.WithCancel(current.ctx)
-		rooms[route] = publicRoom{public, period, scope, stop}
-		go manager.runPublicLobby(ctx, current, public, endpoints[route.endpoint], scope, wireID, period)
+		rooms[route] = publicRoom{public, scope, stop}
+		go manager.runPublicLobby(ctx, current, public, endpoints[route.endpoint], scope, wireID)
 	}
 }
 
+// publicScopesLocked: the scopes this device keeps on public relays. A pair
+// mailbox is kept only while the pair has no other path (a node room, a
+// direct path or a member relay), the epoch lobby and the data room only
+// while some member is not met in a node room.
 func (current *network) publicScopesLocked(scopes []RendezvousScope) []RendezvousScope {
 	if !current.publicEnabledLocked() || !current.lobbyEnabledLocked() {
 		return nil
@@ -156,12 +156,16 @@ func (current *network) publicScopesLocked(scopes []RendezvousScope) []Rendezvou
 			break
 		}
 	}
+	link := current.linkLocked()
 	result := slices.DeleteFunc(slices.Clone(scopes), func(scope RendezvousScope) bool {
 		if scope.Invite != (MembershipHash{}) {
 			return false
 		}
 		if scope.Peer != "" {
-			return current.nodePeerLocked(scope.Peer)
+			if current.nodePeerLocked(scope.Peer) {
+				return true
+			}
+			return scope.Mailbox && state.HasMember(current.device) && link != nil && link.reachableLocked(scope.Peer)
 		}
 		if !state.HasMember(current.device) || len(state.Members) <= 1 {
 			return false
@@ -174,39 +178,29 @@ func (current *network) publicScopesLocked(scopes []RendezvousScope) []Rendezvou
 	return result
 }
 
-func (manager *Manager) runPublicLobby(ctx context.Context, current *network, public *publicTransport, endpoint PublicEndpoint, scope RendezvousScope, wireID Identity, period int64) {
+func (manager *Manager) runPublicLobby(ctx context.Context, current *network, public *publicTransport, endpoint PublicEndpoint, scope RendezvousScope, wireID Identity) {
 	delay := 2 * time.Second
-	for ctx.Err() == nil && publicPeriodAt(time.Now()) == period {
+	for ctx.Err() == nil {
 		start := time.Now()
-		lane, err := public.lane(endpoint)
-		if err == nil && lane != nil {
+		hub, err := public.hub(endpoint)
+		if err == nil {
 			member := scope.Room == wireID.RoomID
-			stream, openErr := openPublicRoom(ctx, lane, scope, start, member)
-			err = openErr
-			public.noteLaneResult(endpoint.ID, err == nil, time.Now())
+			var room *publicLobby
+			room, err = openPublicRoom(ctx, hub, scope, start, member)
 			if err == nil {
-				stamp, latency := time.Now(), time.Since(start).Milliseconds()
-				public.catalog.SetHealth(endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
 				if member {
 					epochRoom := wireID.RoomID
 					publicID := wireID
-					publicID.RoomID = RoomID(publicLaneMaterial(scope, period, "signal-address"))
-					publicID.frame = publicLaneMaterial(scope, period, "signal-frame")
-					manager.syncMemberPlane(ctx, current, publicID, epochRoom, stream, "public/"+endpoint.ID, true)
+					publicID.RoomID = RoomID(publicLaneMaterial(scope, 0, "signal-address"))
+					publicID.frame = publicLaneMaterial(scope, 0, "signal-frame")
+					manager.syncMemberPlane(ctx, current, publicID, epochRoom, room, "public/"+endpoint.ID, true)
 				} else {
-					manager.syncLobby(ctx, current, stream, scope)
+					manager.syncLobby(ctx, current, room, scope)
 				}
 				if time.Since(start) >= time.Minute {
 					delay = 2 * time.Second
 				}
 			}
-		}
-		if err != nil && ctx.Err() == nil {
-			message := "connection unavailable"
-			if errors.Is(err, ErrNostrRateLimited) {
-				message = "rate limited"
-			}
-			public.catalog.SetHealth(endpoint.ID, &PublicHealth{Error: message})
 		}
 		timer := time.NewTimer(delay + rand.N(delay/2))
 		select {

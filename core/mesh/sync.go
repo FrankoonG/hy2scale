@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -27,9 +28,59 @@ type memberMessage struct {
 	// PublicProof; with the proof and none, they are unknown.
 	Public      []string `json:"public,omitempty"`
 	PublicProof []byte   `json:"public_proof,omitempty"`
-	// Caps: what the member can do beyond the base protocol (unsigned:
-	// a false claim only fails the claimant's own routes).
+	// Caps: what the member can do beyond the base protocol (signed with
+	// the presence).
 	Caps []string `json:"caps,omitempty"`
+	// Busy: on a public plane, the member is punching a path and wants the
+	// others' presence fresh for a while (punch and reflection signalling
+	// need it); it only sets the pace of presence.
+	Busy bool `json:"busy,omitempty"`
+}
+
+// publicBusy: per public plane, the members that asked for fresh presence
+// and until when (written by receiveMember, read by the presence loop).
+var publicBusy sync.Map // *relay -> *planeBusy
+
+type planeBusy struct {
+	mu    sync.Mutex
+	until map[DeviceID]time.Time
+}
+
+const publicBusyHold = 10 * time.Second
+
+// noteBusy records device's request; true when it is a new one.
+func (plane *relay) noteBusy(device DeviceID, now time.Time) bool {
+	value, ok := publicBusy.Load(plane)
+	if !ok {
+		return false
+	}
+	busy := value.(*planeBusy)
+	busy.mu.Lock()
+	defer busy.mu.Unlock()
+	until, known := busy.until[device]
+	if !known && len(busy.until) >= 4*MaxMembers {
+		return false
+	}
+	busy.until[device] = now.Add(publicBusyHold)
+	return !known || now.After(until)
+}
+
+func (plane *relay) othersBusy(now time.Time) bool {
+	value, ok := publicBusy.Load(plane)
+	if !ok {
+		return false
+	}
+	busy := value.(*planeBusy)
+	busy.mu.Lock()
+	defer busy.mu.Unlock()
+	for device, until := range busy.until {
+		if now.After(until) {
+			delete(busy.until, device)
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 type roomAnnouncement struct {
@@ -42,13 +93,120 @@ func frameAAD(room RoomID, sender Tag) []byte {
 	return append(append([]byte(domain+"membership/"), room[:]...), sender[:]...)
 }
 
-func liveProof(id Identity, tag Tag, millis int64, rooms []string) []byte {
-	proof := append([]byte(domain+"presence/"), id.RoomID[:]...)
+// liveProof is what a presence signs: the room, tag and time, the node rooms
+// it is in, the public relays it uses and its capabilities.
+func liveProof(id Identity, tag Tag, millis int64, rooms, lanes, caps []string) []byte {
+	proof := append([]byte(domain+"presence/2/"), id.RoomID[:]...)
 	proof = binary.BigEndian.AppendUint64(append(proof, tag[:]...), uint64(millis))
-	for _, node := range rooms {
-		proof = append(append(proof, byte(len(node))), node...)
+	for _, list := range [][]string{rooms, lanes, caps} {
+		proof = binary.BigEndian.AppendUint16(proof, uint16(len(list)))
+		for _, item := range list {
+			proof = append(binary.BigEndian.AppendUint16(proof, uint16(len(item))), item...)
+		}
 	}
 	return proof
+}
+
+const (
+	maxPresenceLanes = maxLaneAnnounce
+	maxPresenceCaps  = 16
+	maxPresenceItem  = 600
+)
+
+// Public presence: while a member present on the public plane has fewer than
+// directPaths direct paths (a primary or a standby is being punched; punch
+// signalling wants fresh presence on both sides), presence goes out every
+// 2-3 s; otherwise, and after publicPunchActive without success, once a
+// minute or so.
+const (
+	publicPunchActive  = 5 * time.Minute
+	publicPresenceIdle = 45 * time.Second
+	memberHelpCheck    = 5 * time.Second
+)
+
+// keepDirectsChecked: with presence on public relays only once a minute, a
+// member reached directly is shown online by its direct path answering
+// probes (directSeen). An idle path drops to the standby probe cadence,
+// slower than onlineTTL, so the primary path of each member is kept on the
+// idle cadence (direct UDP, not relay traffic) while this plane runs. Path
+// rotation, asked for with the punch rounds, is asked for here as well: the
+// rounds run with presence, now rarely.
+func (plane *relay) keepDirectsChecked(ctx context.Context) {
+	ticker := time.NewTicker(directPickRecent / 2)
+	defer ticker.Stop()
+	for {
+		current := plane.current
+		current.mu.Lock()
+		link := current.linkLocked()
+		var members []DeviceID
+		for device := range current.records {
+			if device != current.device && current.memberLocked(device) {
+				members = append(members, device)
+			}
+		}
+		current.mu.Unlock()
+		if link != nil {
+			for _, device := range members {
+				if path, _, _ := link.direct(device); path != nil {
+					path.mu.Lock()
+					path.picked = time.Now()
+					path.mu.Unlock()
+				}
+				if count, _, _ := link.aliveDirects(device); count >= directPaths {
+					link.rotateDirect(device)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// publicPresenceDelay: fast while this device punches (busy) or another
+// member asked for fresh presence, else slow.
+func (plane *relay) publicPresenceDelay(busy bool, now time.Time) time.Duration {
+	if busy || plane.othersBusy(now) {
+		return 2*time.Second + rand.N(time.Second)
+	}
+	return publicPresenceIdle + rand.N(30*time.Second)
+}
+
+// publicPunching: some member present here wants a direct path punched.
+func (plane *relay) publicPunching(punching map[DeviceID]time.Time, now time.Time) bool {
+	current := plane.current
+	current.mu.Lock()
+	link := current.linkLocked()
+	var waiting []DeviceID
+	for device, live := range plane.presence {
+		if device != current.device && now.Sub(live.seen) <= 2*time.Minute && !current.nodePeerLocked(device) {
+			waiting = append(waiting, device)
+		}
+	}
+	current.mu.Unlock()
+	active := false
+	for _, device := range waiting {
+		if count, _, _ := link.aliveDirects(device); count >= directPaths {
+			delete(punching, device)
+			continue
+		}
+		since, ok := punching[device]
+		if !ok {
+			since = now
+			punching[device] = now
+		}
+		if now.Sub(since) < publicPunchActive {
+			active = true
+		}
+	}
+	for device, since := range punching {
+		if now.Sub(since) > 12*publicPunchActive {
+			delete(punching, device)
+		}
+	}
+	return active
 }
 
 func memberCipher(id Identity) cipher.AEAD {
@@ -179,6 +337,12 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	}()
 	tag := stream.Tag()
 	position := 0
+	punching := make(map[DeviceID]time.Time)
+	if public {
+		publicBusy.Store(plane, &planeBusy{until: make(map[DeviceID]time.Time)})
+		defer publicBusy.Delete(plane)
+		go plane.keepDirectsChecked(ctx)
+	}
 	for ctx.Err() == nil {
 		current.mu.Lock()
 		record := current.records[current.device]
@@ -229,8 +393,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		lanes := slices.Clone(current.lanesInUse)
 		current.mu.Unlock()
 		addrs := publicList(plane.manager.publicAddrsSelf())
-		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms)),
-			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: []string{capRelayTerminate, CapExitDNS}})
+		caps := []string{capRelayTerminate, CapExitDNS}
+		busy := public && plane.publicPunching(punching, time.Now())
+		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms, lanes, caps)),
+			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: caps, Busy: busy})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {
@@ -241,15 +407,32 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		}
 		delay := time.Second
 		if public {
-			delay = 2*time.Second + rand.N(time.Second)
+			// a member-help stream exists only to get two members a direct
+			// path: it keeps the punching pace while it lasts
+			delay = plane.publicPresenceDelay(busy || plane.assisted, time.Now())
 		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		case <-plane.announce:
+		// between presences on a public plane, member help is still asked
+		// for (and an assisted stream checked) at its own pace
+		deadline := time.Now().Add(delay)
+		for waiting := true; waiting && ctx.Err() == nil; {
+			timer := time.NewTimer(min(time.Until(deadline), memberHelpCheck))
+			select {
+			case <-ctx.Done():
+			case <-timer.C:
+				if !time.Now().Before(deadline) || public && delay > memberHelpCheck &&
+					(plane.publicPunching(punching, time.Now()) || plane.othersBusy(time.Now())) {
+					// due, or a path is now wanted (one was retired or lost)
+					waiting = false
+				} else if assisted, ok := stream.(*memberHelpStream); ok {
+					assisted.check(plane)
+				} else {
+					plane.requestMemberHelp()
+				}
+			case <-plane.announce:
+				waiting = false
+			}
+			timer.Stop()
 		}
-		timer.Stop()
 	}
 }
 
@@ -268,12 +451,24 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	}
 	var addrs [2]netip.Addr
 	addrsOK := false
-	if message.Time != 0 {
-		if len(message.Rooms) > maxDERPPaths || !slices.IsSorted(message.Rooms) {
+	if message.Time == 0 {
+		// a bare (self-signed) record, as gossiped: nothing of a presence may
+		// ride along unsigned
+		if len(message.Proof) != 0 || len(message.Rooms) != 0 || message.ProofTag != nil || len(message.Lanes) != 0 ||
+			len(message.Public) != 0 || len(message.PublicProof) != 0 || len(message.Caps) != 0 || message.Busy {
+			return
+		}
+	} else {
+		if len(message.Rooms) > maxDERPPaths || !slices.IsSorted(message.Rooms) || len(message.Lanes) > maxPresenceLanes || len(message.Caps) > maxPresenceCaps {
 			return
 		}
 		for _, node := range message.Rooms {
 			if len(node) == 0 || len(node) > 63 {
+				return
+			}
+		}
+		for _, item := range append(slices.Clone(message.Lanes), message.Caps...) {
+			if len(item) > maxPresenceItem {
 				return
 			}
 		}
@@ -285,7 +480,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 		if message.ProofTag != nil {
 			tag = *message.ProofTag
 		}
-		if !ok || tag == (Tag{}) || !ed25519.Verify(public, liveProof(plane.wireID, tag, message.Time, message.Rooms), message.Proof) {
+		if !ok || tag == (Tag{}) || !ed25519.Verify(public, liveProof(plane.wireID, tag, message.Time, message.Rooms, message.Lanes, message.Caps), message.Proof) {
 			return
 		}
 		addrs, addrsOK = verifiedPublic(public, plane.wireID, tag, message)
@@ -304,7 +499,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 		current.noteCapsLocked(member.Device, message.Caps, message.Time)
 	}
 	if len(message.Lanes) != 0 && message.ProofTag == nil && member.Device != current.device {
-		current.noteLaneHintsLocked(message.Lanes, now)
+		current.noteLaneHintsLocked(message.Lanes, member.Device, now)
 	}
 	if !plane.public && message.Time > current.announced[member.Device].time {
 		forward := message
@@ -316,7 +511,8 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	previous := plane.presence[member.Device]
 	if member.Device != "" && message.ProofTag == nil && message.Time > previous.time {
 		plane.presence[member.Device] = presence{tag: frame.Sender, time: message.Time, seen: now}
-		if previous.tag != frame.Sender || now.Sub(previous.seen) >= onlineTTL {
+		busy := plane.public && message.Busy && plane.noteBusy(member.Device, now)
+		if busy || previous.tag != frame.Sender || now.Sub(previous.seen) >= onlineTTL {
 			select { // it may dial at once: let it hear this device too
 			case plane.announce <- struct{}{}:
 			default:
