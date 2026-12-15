@@ -18,30 +18,37 @@ type LossCounter struct {
 	// Tag labels the packets sent from now on (the owner's choice: a route).
 	Tag atomic.Uint32
 
-	mu     sync.Mutex
-	ring   [lossRing]taggedPacket
-	counts map[uint32]*TagCount
+	mu sync.Mutex
+	// changes: the packet number from which each tag was used, oldest first
+	// (packet numbers rise; the tag changes seldom): a few bytes per change
+	// rather than a slot per packet in flight
+	changes []tagChange
+	counts  map[uint32]*TagCount
 }
 
 // TagCount: packets sent and lost under one tag.
 type TagCount struct{ Sent, Lost uint64 }
 
-type taggedPacket struct {
-	number qcongestion.PacketNumber
-	tag    uint32
-	set    bool
+type tagChange struct {
+	from qcongestion.PacketNumber
+	tag  uint32
 }
 
-// lossRing: packets remembered by number (a loss is declared within a few
-// round trips: far fewer packets later).
-const lossRing = 8192
+// lossChanges: tag changes remembered (a loss is declared within a few
+// round trips; the owner changes the tag at most about once a second).
+const lossChanges = 32
 
 func (counter *LossCounter) sent(number qcongestion.PacketNumber) {
 	counter.Sent.Add(1)
 	tag := counter.Tag.Load()
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
-	counter.ring[uint64(number)%lossRing] = taggedPacket{number: number, tag: tag, set: true}
+	if last := len(counter.changes) - 1; last < 0 || counter.changes[last].tag != tag {
+		if len(counter.changes) >= lossChanges {
+			counter.changes = append(counter.changes[:0], counter.changes[1:]...)
+		}
+		counter.changes = append(counter.changes, tagChange{from: number, tag: tag})
+	}
 	counter.countLocked(tag).Sent++
 }
 
@@ -50,8 +57,11 @@ func (counter *LossCounter) lost(number qcongestion.PacketNumber) {
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
 	tag := counter.Tag.Load()
-	if slot := counter.ring[uint64(number)%lossRing]; slot.set && slot.number == number {
-		tag = slot.tag
+	for index := len(counter.changes) - 1; index >= 0; index-- {
+		if counter.changes[index].from <= number {
+			tag = counter.changes[index].tag
+			break
+		}
 	}
 	counter.countLocked(tag).Lost++
 }
