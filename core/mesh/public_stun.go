@@ -5,20 +5,26 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/punch"
 )
 
+// A mapping (server-reflexive address) is advertised only when two
+// independent observers agree on its IP: STUN servers of different operators,
+// or members reflecting it. One STUN operator, a poisoned DNS answer for its
+// name or one member cannot make this device advertise an address of their
+// choosing on their own. Ports may differ between observers (a NAT giving a
+// port per destination); all mappings with the agreed IP are kept.
 func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer {
 	public := plane.manager.publicLanes.Load()
 	if public == nil {
 		return gatherer
 	}
-	// The socket's mapping as up to publicMappingServers STUN servers see it
-	// (each a new destination: a NAT giving a port per destination shows,
-	// and the birthday method can be offered), else as a member reflects it.
 	gatherer.Mappings = func(ctx context.Context, socket net.PacketConn) []string {
 		ctx, stop := context.WithCancel(ctx)
 		defer stop()
@@ -37,9 +43,10 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 			return nil
 		}
 		ipv4 := local.IP.To4() != nil
-		var mapped []string
+		var observed []mappingObservation
+		successes := 0
 		for _, endpoint := range public.catalog.ActiveEndpoints() {
-			if endpoint.Kind != PublicSTUN || ctx.Err() != nil || len(mapped) == publicMappingServers {
+			if endpoint.Kind != PublicSTUN || ctx.Err() != nil || successes == publicMappingServers {
 				continue
 			}
 			started := time.Now()
@@ -50,19 +57,70 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 			if err == nil {
 				stamp, latency := time.Now(), time.Since(started).Milliseconds()
 				public.catalog.SetHealth(endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
-				mapped = append(mapped, address.String())
+				observed = append(observed, mappingObservation{address, "stun/" + publicOperator(publicEndpointHost(endpoint))})
+				successes++
 				continue
 			}
 			public.catalog.SetHealth(endpoint.ID, &PublicHealth{Error: "binding unavailable"})
 		}
-		if len(mapped) == 0 && public == plane.manager.publicLanes.Load() && !public.catalog.Snapshot().NeverPublic {
-			if address := plane.gatherMemberReflection(ctx, socket, ipv4); address.IsValid() && ctx.Err() == nil {
-				mapped = append(mapped, address.String())
+		mapped := agreedMappings(observed)
+		if len(mapped) == 0 && ctx.Err() == nil && public == plane.manager.publicLanes.Load() && !public.catalog.Snapshot().NeverPublic {
+			observed = append(observed, plane.gatherMemberReflections(ctx, socket, ipv4)...)
+			if ctx.Err() == nil {
+				mapped = agreedMappings(observed)
 			}
 		}
 		return mapped
 	}
 	return gatherer
+}
+
+type mappingObservation struct {
+	addr   netip.AddrPort
+	source string // the observer: a STUN operator or a member
+}
+
+// agreedMappings: the observed mappings whose IP at least two independent
+// observers reported (the IP most of them reported, when several are).
+func agreedMappings(observed []mappingObservation) []string {
+	sources := make(map[netip.Addr]map[string]bool)
+	for _, item := range observed {
+		ip := item.addr.Addr().Unmap()
+		if sources[ip] == nil {
+			sources[ip] = make(map[string]bool)
+		}
+		sources[ip][item.source] = true
+	}
+	var best netip.Addr
+	for ip, seen := range sources {
+		if len(seen) >= 2 && (!best.IsValid() || len(seen) > len(sources[best]) || len(seen) == len(sources[best]) && ip.Less(best)) {
+			best = ip
+		}
+	}
+	if !best.IsValid() && len(sources) == 1 {
+		// one member and nothing else (no STUN server answered): taken at
+		// its word, its answer crosses an authenticated channel (no DNS, no
+		// forgery on the way), unlike a lone STUN answer
+		for ip, seen := range sources {
+			for source := range seen {
+				if len(seen) == 1 && strings.HasPrefix(source, "member/") {
+					best = ip
+				}
+			}
+		}
+	}
+	if !best.IsValid() {
+		return nil
+	}
+	// every observation is kept, repeats included: the punch reads the NAT's
+	// behaviour (a port kept per destination or not) from them
+	var mapped []string
+	for _, item := range observed {
+		if item.addr.Addr().Unmap() == best {
+			mapped = append(mapped, item.addr.String())
+		}
+	}
+	return mapped
 }
 
 // publicMappingServers: STUN servers asked per punch socket (two tell a
@@ -79,6 +137,61 @@ func discoverPublicMapping(ctx context.Context, socket net.PacketConn, address s
 	return ProbeSTUN(ctx, socket, server)
 }
 
+// PublicResolver resolves the host names of public services (STUN servers,
+// relays, brokers). A device whose system resolver cannot be trusted (it may
+// be polluted) supplies its own: DNS over HTTPS, or resolution through a node.
+type PublicResolver func(ctx context.Context, network, host string) ([]netip.Addr, error)
+
+var publicResolver atomic.Pointer[PublicResolver]
+
+// SetPublicResolver replaces the system resolver for public services; nil
+// restores it.
+func SetPublicResolver(resolver PublicResolver) {
+	if resolver == nil {
+		publicResolver.Store(nil)
+		return
+	}
+	publicResolver.Store(&resolver)
+}
+
+// lookupPublicHost resolves host ("ip", "ip4" or "ip6") with the public resolver.
+func lookupPublicHost(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{addr.Unmap()}, nil
+	}
+	if resolver := publicResolver.Load(); resolver != nil {
+		return (*resolver)(ctx, network, host)
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, network, host)
+}
+
+// dialPublicTCP dials host:port, resolving host with the public resolver.
+func dialPublicTCP(ctx context.Context, host, port string) (net.Conn, error) {
+	var dialer net.Dialer
+	if publicResolver.Load() == nil {
+		return dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+	}
+	ips, err := lookupPublicHost(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	var errs []error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("public host unavailable")
+	}
+	return nil, errors.Join(errs...)
+}
+
 func resolvePublicSTUN(ctx context.Context, address string, ipv4 bool) (netip.AddrPort, error) {
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
@@ -92,7 +205,13 @@ func resolvePublicSTUN(ctx context.Context, address string, ipv4 bool) (netip.Ad
 	if ipv4 {
 		family = "ip4"
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, family, host)
+	ips, err := lookupPublicHost(ctx, family, host)
+	if err == nil {
+		for index := range ips {
+			ips[index] = ips[index].Unmap()
+		}
+		ips = slices.DeleteFunc(ips, func(ip netip.Addr) bool { return ip.Is4() != ipv4 })
+	}
 	if err != nil || len(ips) == 0 {
 		return netip.AddrPort{}, errors.New("reflector address unavailable")
 	}
