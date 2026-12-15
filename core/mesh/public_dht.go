@@ -36,8 +36,8 @@ type DHTNode struct {
 }
 
 type DHTOptions struct {
-	Bootstrap         []netip.AddrPort
-	AllowPrivate      bool
+	Bootstrap    []netip.AddrPort
+	AllowPrivate bool
 	// Routing callbacks must be safe across directory instances. Replacing a
 	// runtime can overlap an old instance's final save with a new load. A
 	// shared store should merge contacts by address and latest Seen timestamp.

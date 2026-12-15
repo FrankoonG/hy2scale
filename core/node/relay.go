@@ -274,8 +274,8 @@ func readMeta(r net.Conn, timeout time.Duration) peerMeta {
 // --- Node ---
 
 type peer struct {
-	info      PeerInfo
-	client    hyclient.Client // primary outbound client (first IP)
+	info   PeerInfo
+	client hyclient.Client // primary outbound client (first IP)
 	// Reverse-control stream for inbound peers used to be stored here as
 	// ctrlW, but it's now name-keyed on Node.ctrlS2C so the binding
 	// survives peer-struct replacement on re-register. Read via
@@ -293,15 +293,15 @@ type peer struct {
 	lastProbeRx atomic.Uint64
 	ctx         context.Context // canceled when peer disconnects
 	cancel      context.CancelFunc
-	dialNak     bool // peer resolves reverse-dial waiters on _relay_nak_ streams
-	inSlots     bool // outbound: the peer takes slot control streams (inslots.go)
+	dialNak     bool        // peer resolves reverse-dial waiters on _relay_nak_ streams
+	inSlots     bool        // outbound: the peer takes slot control streams (inslots.go)
 	primaryDown atomic.Bool // last probe of the primary connection failed
 
 	// Multi-IP: additional outbound QUIC connections
 	extraConns   []hyclient.Client // extra clients (index 0 = second IP, etc.)
 	connAddrs    []string          // address per extra connection (parallel to extraConns)
 	connStatuses []string          // per-IP status: "online", "offline", "mismatch", "native"
-	connSeq      atomic.Uint64    // round-robin counter for stream distribution
+	connSeq      atomic.Uint64     // round-robin counter for stream distribution
 
 	// ─── Diagnostic counters (exposed via /api/diag/peer-*) ───
 	// Application-level proxies for the QUIC-class signals we wish we'd
@@ -524,22 +524,22 @@ type PeerTraffic struct {
 // and connect to peers (hy2 client side) simultaneously.
 // Stats holds traffic counters.
 type Stats struct {
-	TxBytes    uint64 // total uploaded
-	RxBytes    uint64 // total downloaded
-	TxRate     uint64 // bytes/sec upload (snapshot)
-	RxRate     uint64 // bytes/sec download (snapshot)
-	Conns      int    // active stream count
-	ExitClients int   // peers using this node as exit
+	TxBytes     uint64 // total uploaded
+	RxBytes     uint64 // total downloaded
+	TxRate      uint64 // bytes/sec upload (snapshot)
+	RxRate      uint64 // bytes/sec download (snapshot)
+	Conns       int    // active stream count
+	ExitClients int    // peers using this node as exit
 }
 
 type Node struct {
 	addrBook atomic.Pointer[addrBookHolder] // slots.go
-	name   string
-	nodeID string // cluster-unique stable identifier; sent in peerMeta.NodeID
+	name     string
+	nodeID   string // cluster-unique stable identifier; sent in peerMeta.NodeID
 	// instanceID: this installation's random id; sent in peerMeta.Iid
 	instanceID string
-	exit   bool
-	mu     sync.RWMutex
+	exit       bool
+	mu         sync.RWMutex
 	// peers holds the PRIMARY connection to each named peer. When a peer
 	// has only one direction (the common case), it lives here regardless
 	// of direction. When a peer is mutually dialed (both outbound and
@@ -576,13 +576,13 @@ type Node struct {
 	ctrlS2C   map[string]net.Conn
 
 	// Traffic counters
-	txBytes   atomic.Uint64
-	rxBytes   atomic.Uint64
-	prevTx    uint64
-	prevRx    uint64
-	txRate    atomic.Uint64
-	rxRate    atomic.Uint64
-	conns     atomic.Int64
+	txBytes atomic.Uint64
+	rxBytes atomic.Uint64
+	prevTx  uint64
+	prevRx  uint64
+	txRate  atomic.Uint64
+	rxRate  atomic.Uint64
+	conns   atomic.Int64
 
 	// Per-peer rate snapshots (updated by rate ticker)
 	peerRateMu sync.RWMutex
@@ -600,10 +600,10 @@ type Node struct {
 	pathRates   map[string]PeerTraffic
 
 	// Per-peer latency (updated by background prober)
-	latencyMu      sync.RWMutex
-	latencies      map[string]int
-	addrLatencies  map[string]map[string]int // peer → addr → ms
-	peersOfCache map[string][]PeerInfo // cached PeersOf results from prober
+	latencyMu     sync.RWMutex
+	latencies     map[string]int
+	addrLatencies map[string]map[string]int // peer → addr → ms
+	peersOfCache  map[string][]PeerInfo     // cached PeersOf results from prober
 	// last SetPeersOfCache write per key; entries the prober owns (direct
 	// peers) have none and never expire
 	peersOfCacheSeen map[string]time.Time
@@ -1141,21 +1141,21 @@ func (n *Node) StartRateTicker(ctx context.Context) {
 // NewNode creates a node.
 func NewNode(name string, exitNode bool) *Node {
 	return &Node{
-		name:      name,
-		exit:      exitNode,
-		peers:     make(map[string]*peer),
-		peersAlt:  make(map[string]*peer),
-		nested:    make(map[string]bool),
-		blocked:   make(map[string]bool),
-		ctrlS2C:   make(map[string]net.Conn),
-		peerRates: make(map[string]PeerTraffic),
-		pathBytes: make(map[string]*pathCounters),
-		pathRates: make(map[string]PeerTraffic),
-		latencies:     make(map[string]int),
-		addrLatencies: make(map[string]map[string]int),
+		name:             name,
+		exit:             exitNode,
+		peers:            make(map[string]*peer),
+		peersAlt:         make(map[string]*peer),
+		nested:           make(map[string]bool),
+		blocked:          make(map[string]bool),
+		ctrlS2C:          make(map[string]net.Conn),
+		peerRates:        make(map[string]PeerTraffic),
+		pathBytes:        make(map[string]*pathCounters),
+		pathRates:        make(map[string]PeerTraffic),
+		latencies:        make(map[string]int),
+		addrLatencies:    make(map[string]map[string]int),
 		peersOfCache:     make(map[string][]PeerInfo),
 		peersOfCacheSeen: make(map[string]time.Time),
-		bridgeTags: newBridgeTags(),
+		bridgeTags:       newBridgeTags(),
 	}
 }
 
@@ -1725,15 +1725,15 @@ func (n *Node) handleRegister(ctx context.Context, stream net.Conn) {
 	peerCtx, peerCancel := context.WithCancel(ctx)
 	p := &peer{
 		info: PeerInfo{
-			Name:         name,
-			ExitNode:     flags[0]&0x01 != 0,
-			Direction:    "inbound",
-			Version:      remoteMeta.Version,
-			NodeID:       remoteMeta.NodeID,
-			Incompatible: !compat,
-			TunCapable:   remoteMeta.TunCapable,
-			PV:           remoteMeta.PV,
-			Unsupported:  unsupported,
+			Name:          name,
+			ExitNode:      flags[0]&0x01 != 0,
+			Direction:     "inbound",
+			Version:       remoteMeta.Version,
+			NodeID:        remoteMeta.NodeID,
+			Incompatible:  !compat,
+			TunCapable:    remoteMeta.TunCapable,
+			PV:            remoteMeta.PV,
+			Unsupported:   unsupported,
 			EgressCapable: remoteMeta.Eg,
 			RestrictTags:  remoteMeta.Rt,
 			AttrsCapable:  remoteMeta.At,
@@ -1785,8 +1785,8 @@ func (n *Node) handleRegister(ctx context.Context, stream net.Conn) {
 		return
 	}
 
-	slot := "primary"      // where p will be installed
-	var oldPeer *peer      // entry being replaced (cancelled below)
+	slot := "primary" // where p will be installed
+	var oldPeer *peer // entry being replaced (cancelled below)
 	if hasPri {
 		samePriID := existingPri.info.NodeID == incomingID && incomingID != ""
 		if existingPri.info.Direction == incomingDir {
@@ -1911,7 +1911,6 @@ func (n *Node) handleListPeers(stream net.Conn) {
 	data, _ := json.Marshal(peers)
 	stream.Write(data)
 }
-
 
 func (n *Node) handleVia(ctx context.Context, peerName, targetAddr string, stream net.Conn) {
 	actualAddr, tag, tagged := ParseBridgeAddr(targetAddr)
