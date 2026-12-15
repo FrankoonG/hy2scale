@@ -241,6 +241,7 @@ func (a *App) startMesh(ctx context.Context) {
 	m.mgr.SetMembershipSaver(m.saveMembership)
 	m.mgr.SetExitResolvers(a.exitDNSUpstreams) // as an exit, members' DNS is answered with ours (exit_dns.go)
 	m.pub = newMeshPublic(a.dataDir)
+	mesh.SetPublicResolver(mesh.DoHResolver()) // relay and STUN names not from the (maybe polluted) system resolver
 	m.mgr.SetPublicRendezvous(m.pub.catalog, newMeshPublicLane, m.pub.dhtOptions())
 	a.startPublicList(ctx, func(l *publist.List) { m.pub.catalog.SetList(MeshList(l)) },
 		func() bool { return !m.pub.catalog.Snapshot().NeverPublic })
