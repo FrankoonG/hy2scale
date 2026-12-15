@@ -1,9 +1,11 @@
 package mesh
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -12,10 +14,10 @@ import (
 	"errors"
 	"io"
 	"math/big"
-	mathrand "math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/punch"
@@ -29,6 +31,7 @@ type directoryDirect struct {
 	transport *quic.Transport
 	listener  *quic.Listener
 	tls       *tls.Config
+	auth      [32]byte // the scope proof's key (openLobbyStream)
 	addresses []netip.AddrPort
 }
 
@@ -88,6 +91,7 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 	}
 	seed := scope.derive("direct/transport", scope.Key[:])
 	direct.tls, err = directoryTLS(seed)
+	direct.auth = sha256.Sum256(append([]byte(domain+"directory-auth/"), seed[:]...))
 	clear(seed[:])
 	if err != nil {
 		return nil, err
@@ -132,18 +136,16 @@ func directoryTLS(seed [32]byte) (*tls.Config, error) {
 		return nil, err
 	}
 	certificate := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
-	// the listener's configuration; dial takes the client's from it (the
-	// Chrome parrot takes no server-side field and no VerifyConnection: the
-	// key is pinned in VerifyPeerCertificate, the certificate given by
-	// GetClientCertificate, as hysteria's client does)
+	// the listener's configuration; dial takes the client's from it. No
+	// client certificate (a hysteria server asks for none): the dialer pins
+	// the listener's key (VerifyPeerCertificate: the Chrome parrot takes no
+	// VerifyConnection), and proves the scope inside the connection
+	// (openLobbyStream), as hysteria's client authenticates after the
+	// handshake
 	return &tls.Config{
-		InsecureSkipVerify: true, // Both ends pin the scope-derived ephemeral key, not a DNS identity.
-		ClientAuth:         tls.RequireAnyClientCert,
+		InsecureSkipVerify: true, // the dialer pins the scope-derived key, not a DNS identity
 		Certificates:       []tls.Certificate{certificate},
-		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			return &certificate, nil
-		},
-		NextProtos: []string{"h3"},
+		NextProtos:         []string{"h3"},
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			if len(raw) == 0 {
 				return errors.New("no directory transport certificate")
@@ -188,25 +190,75 @@ func directoryServerQUIC() *quic.Config {
 // dial: the directory's direct connection to address (its IP as the server
 // name: Go sends no SNI for it, as a hysteria client to an IP).
 func (direct *directoryDirect) dial(ctx context.Context, address *net.UDPAddr) (*quic.Conn, error) {
-	config := &tls.Config{
-		ServerName:            address.IP.String(),
-		InsecureSkipVerify:    true,
-		GetClientCertificate:  direct.tls.GetClientCertificate,
-		VerifyPeerCertificate: direct.tls.VerifyPeerCertificate,
-		NextProtos:            []string{"h3"},
-	}
-	return direct.transport.Dial(ctx, address, config, directoryClientQUIC())
+	return direct.transport.Dial(ctx, address, directoryClientTLS(direct.tls, address), directoryClientQUIC())
 }
 
-// directoryNudge: what a listener sends towards a dialer to open its own NAT
-// for it: shaped as a QUIC stateless reset (a short header and random bytes),
-// which a server sends to an unknown connection.
-func directoryNudge() []byte {
-	nudge := make([]byte, 21+mathrand.N(22))
-	rand.Read(nudge)
-	nudge[0] = 0x40 | nudge[0]&0x3f
-	return nudge
+func directoryClientTLS(base *tls.Config, address *net.UDPAddr) *tls.Config {
+	return &tls.Config{
+		ServerName:            address.IP.String(),
+		InsecureSkipVerify:    true,
+		VerifyPeerCertificate: base.VerifyPeerCertificate,
+		NextProtos:            []string{"h3"},
+	}
 }
+
+// nudge: what a listener sends towards a dialer to open its own NAT for it:
+// a stock hysteria client Initial of its own (a QUIC client starting a
+// connection to that address), made by a throwaway dial on a socket that
+// only keeps the first datagram.
+func (direct *directoryDirect) nudge(address *net.UDPAddr) {
+	capture := &initialCapture{first: make(chan []byte, 1), done: make(chan struct{})}
+	transport := &quic.Transport{Conn: capture, ConnectionIDGenerator: quic.ZeroLengthConnectionIDGenerator{}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	go func() {
+		_, _ = transport.Dial(ctx, address, directoryClientTLS(direct.tls, address), directoryClientQUIC())
+	}()
+	var initial []byte
+	select {
+	case initial = <-capture.first:
+	case <-ctx.Done():
+	}
+	cancel()
+	_ = capture.Close() // ends the transport's read loop first
+	_ = transport.Close()
+	if initial != nil {
+		_, _ = direct.transport.WriteTo(initial, address)
+	}
+}
+
+// initialCapture: a socket that keeps the first datagram written to it and
+// sends nothing.
+type initialCapture struct {
+	first chan []byte
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (capture *initialCapture) WriteTo(data []byte, _ net.Addr) (int, error) {
+	select {
+	case capture.first <- bytes.Clone(data):
+	default:
+	}
+	return len(data), nil
+}
+
+func (capture *initialCapture) ReadFrom([]byte) (int, net.Addr, error) {
+	<-capture.done
+	return 0, nil, net.ErrClosed
+}
+
+func (capture *initialCapture) Close() error {
+	capture.once.Do(func() { close(capture.done) })
+	return nil
+}
+
+func (capture *initialCapture) LocalAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4zero}
+}
+
+func (capture *initialCapture) SetDeadline(time.Time) error      { return nil }
+func (capture *initialCapture) SetReadDeadline(time.Time) error  { return nil }
+func (capture *initialCapture) SetWriteDeadline(time.Time) error { return nil }
 
 // DirectoryDirectProbe dials peer from socket as the directory's direct
 // connection does, with a throwaway key (tests compare its Initial with
@@ -241,7 +293,13 @@ type directoryLobbyStream struct {
 	peer       Tag
 }
 
-func openDirectoryLobbyStream(ctx context.Context, connection *quic.Conn, accept bool) (*directoryLobbyStream, error) {
+// openLobbyStream opens (or accepts) the connection's lobby stream. The
+// dialer proves it holds the scope (the listener is pinned by its key): it
+// opens with its tag, the listener answers with a fresh nonce and its tag,
+// the dialer returns an HMAC of the three under a key derived from the
+// scope. A listener closes a connection that does not prove it (with
+// HTTP/3's general protocol error, as an HTTP/3 server would).
+func (direct *directoryDirect) openLobbyStream(ctx context.Context, connection *quic.Conn, accept bool) (*directoryLobbyStream, error) {
 	var stream *quic.Stream
 	var err error
 	if accept {
@@ -256,11 +314,39 @@ func openDirectoryLobbyStream(ctx context.Context, connection *quic.Conn, accept
 	rand.Read(result.local[:])
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
-	if _, err := stream.Write(result.local[:]); err != nil {
-		return nil, err
+	proof := func(nonce []byte, dialer, listener Tag) []byte {
+		mac := hmac.New(sha256.New, direct.auth[:])
+		mac.Write(nonce)
+		mac.Write(dialer[:])
+		mac.Write(listener[:])
+		return mac.Sum(nil)
 	}
-	if _, err := io.ReadFull(stream, result.peer[:]); err != nil {
-		return nil, err
+	if accept {
+		if _, err := io.ReadFull(stream, result.peer[:]); err != nil {
+			return nil, err
+		}
+		var nonce [32]byte
+		rand.Read(nonce[:])
+		if _, err := stream.Write(append(nonce[:], result.local[:]...)); err != nil {
+			return nil, err
+		}
+		var got [32]byte
+		if _, err := io.ReadFull(stream, got[:]); err != nil || !hmac.Equal(got[:], proof(nonce[:], result.peer, result.local)) {
+			_ = connection.CloseWithError(0x101, "")
+			return nil, errors.New("directory peer did not prove the scope")
+		}
+	} else {
+		if _, err := stream.Write(result.local[:]); err != nil {
+			return nil, err
+		}
+		var answer [32 + len(Tag{})]byte
+		if _, err := io.ReadFull(stream, answer[:]); err != nil {
+			return nil, err
+		}
+		copy(result.peer[:], answer[32:])
+		if _, err := stream.Write(proof(answer[:32], result.local, result.peer)); err != nil {
+			return nil, err
+		}
 	}
 	_ = stream.SetDeadline(time.Time{})
 	if result.peer == (Tag{}) || result.peer == result.local {
