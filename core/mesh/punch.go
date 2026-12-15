@@ -642,9 +642,10 @@ func (plane *relay) hardAddrUsable(ip string) bool {
 }
 
 // hardObserved: the address the target's birthday spray may go to for
-// device's hard claim. A device that announced its public addresses (signed)
-// is held to them: a claim of another address gets no spray. Without an
-// announcement the claim stands, bounded by the birthday gate.
+// device's hard claim: only an address device announced as its own public
+// address (signed, and agreed by two observers when it was mapped). Without
+// such an announcement there is no spray, so a member can never aim one at a
+// third party.
 func (plane *relay) hardObserved(device DeviceID, hard string) netip.Addr {
 	claim, err := netip.ParseAddr(hard)
 	if err != nil || !plane.hardAddrUsable(hard) {
@@ -655,7 +656,7 @@ func (plane *relay) hardObserved(device DeviceID, hard string) netip.Addr {
 	current.mu.Lock()
 	known, ok := current.public[device]
 	current.mu.Unlock()
-	if ok && (known.v4.IsValid() || known.v6.IsValid()) && claim != known.v4 && claim != known.v6 {
+	if !ok || claim != known.v4 && claim != known.v6 {
 		return netip.Addr{}
 	}
 	return claim
