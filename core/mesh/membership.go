@@ -213,6 +213,8 @@ type membershipState struct {
 	joinRank map[DeviceID]int
 	joinSeq  int
 	joinedBy map[DeviceID]MembershipHash
+	// sponsor: the issuer of the invite each device joined with
+	sponsor map[DeviceID]DeviceID
 	// devices removed for forking their own history
 	equivocators map[DeviceID]bool
 }
@@ -812,8 +814,40 @@ func (ledger *Membership) mergeLocked(entries []MembershipEntry, now time.Time) 
 	if err != nil {
 		return err
 	}
-	if len(combined) > MaxMembershipEntries {
+	if len(combined) > 2*MaxMembershipEntries {
 		return errors.New("membership history is full")
+	}
+	root := EmptyMembership(ledger.state.NetworkID, ledger.state.Founder).state
+	state, frontier, events, graph, err := replayMembershipGraph(root, combined)
+	if err != nil {
+		return err
+	}
+	if kept, pruned := pruneIdleMembership(graph); pruned {
+		combined = kept
+		if state, frontier, events, _, err = replayMembershipGraph(root, combined); err != nil {
+			return err
+		}
+	}
+	if len(combined) > MaxMembershipEntries {
+		// past the cap only what keeps the network governable is taken in:
+		// removals, leaves, rotations and hand-overs, and admins' entries
+		governing := true
+		for hash, entry := range combined {
+			if _, held := ledger.entries[hash]; held {
+				continue
+			}
+			switch entry.Change.Kind {
+			case MembershipRemove, MembershipLeave, MembershipRotate, MembershipTransfer:
+				continue
+			}
+			if membershipRoleRank(ledger.state.Members[entry.Author]) < membershipRoleRank(RoleAdmin) {
+				governing = false
+				break
+			}
+		}
+		if !governing {
+			return errors.New("membership history is full")
+		}
 	}
 	if len(combined) == len(ledger.entries) {
 		same := true
@@ -826,11 +860,6 @@ func (ledger *Membership) mergeLocked(entries []MembershipEntry, now time.Time) 
 		if same {
 			return nil
 		}
-	}
-	root := EmptyMembership(ledger.state.NetworkID, ledger.state.Founder).state
-	state, frontier, events, err := replayMembershipEntries(root, combined)
-	if err != nil {
-		return err
 	}
 	if state.Epoch != ledger.state.Epoch || !state.HasMember(ledger.localDevice) {
 		clear(ledger.localKey[:])

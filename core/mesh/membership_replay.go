@@ -74,6 +74,9 @@ type membershipGraph struct {
 	nodes        []membershipNode
 	index        map[MembershipHash]int
 	epochMembers []map[DeviceID]MembershipRole
+	// idle: entries without effect in the replay of the whole set (and not
+	// the evidence that removed a forking author)
+	idle []bool
 }
 
 func membershipRevocation(entry MembershipEntry) (DeviceID, bool) {
@@ -266,6 +269,7 @@ func buildMembershipGraph(records map[MembershipHash]MembershipEntry) (*membersh
 		}
 	}
 	graph.epochMembers = make([]map[DeviceID]MembershipRole, len(graph.nodes))
+	graph.idle = make([]bool, len(graph.nodes))
 	return graph, nil
 }
 
@@ -316,6 +320,32 @@ func (graph *membershipGraph) answered(other, by int) bool {
 // at most (one for an honest author), and the leaves of one author a device
 // keeps (pruneMembershipForks).
 const membershipForkWidth = 2
+
+// pruneIdleMembership drops the entries of a replayed graph that had no
+// effect and that no kept entry depends on: an entry over a budget in the
+// replay of the whole set (concurrent branches each within budget in their
+// own view) is stored nowhere. A function of the set alone, like the replay.
+func pruneIdleMembership(graph *membershipGraph) (map[MembershipHash]MembershipEntry, bool) {
+	keep := make([]bool, len(graph.nodes))
+	dropped := false
+	for position := len(graph.nodes) - 1; position >= 0; position-- {
+		keep[position] = !graph.idle[position]
+		for _, child := range graph.nodes[position].children {
+			keep[position] = keep[position] || keep[child]
+		}
+		dropped = dropped || !keep[position]
+	}
+	if !dropped {
+		return nil, false
+	}
+	kept := make(map[MembershipHash]MembershipEntry, len(graph.nodes))
+	for position, node := range graph.nodes {
+		if keep[position] {
+			kept[node.hash] = node.entry
+		}
+	}
+	return kept, true
+}
 
 // MaxMembershipEntries bounds a network's history: a merge that would keep
 // more is refused. Replay keeps per-entry ancestor sets (n²/8 bytes).
@@ -571,7 +601,7 @@ func (graph *membershipGraph) project(parent membershipState, position int, glob
 	if parent.HasMember(entry.Author) && (flags.contested || flags.equivocates && parent.Members[entry.Author] != RoleCreator) {
 		return graph.equivocated(parent, position), errors.New("its author forked its own history")
 	}
-	quotas := membershipQuotas(entry, parent.Epoch.Number)
+	quotas := membershipQuotas(entry, parent)
 	var err error
 	if flags.loses {
 		err = errors.New("lost to a concurrent revocation it waits for")
@@ -580,7 +610,7 @@ func (graph *membershipGraph) project(parent membershipState, position int, glob
 		err = graph.revokedConcurrently(parent, position)
 	}
 	if err == nil && overMembershipQuota(parent.quota, quotas) {
-		err = errors.New("author's entry quota is exhausted")
+		err = errMembershipQuota
 	}
 	var state membershipState
 	if err == nil {
@@ -589,8 +619,10 @@ func (graph *membershipGraph) project(parent membershipState, position int, glob
 	if err != nil {
 		state = parent
 	}
-	if len(quotas) > 0 {
-		// every entry counts, with effect or not
+	if len(quotas) > 0 && err != errMembershipQuota {
+		// every entry counts, with effect or not, except one over its quota
+		// (the quota is spent; this keeps such entries removable,
+		// pruneIdleMembership)
 		state.quota = maps.Clone(parent.quota)
 		if state.quota == nil {
 			state.quota = make(map[membershipQuotaKey]int)
@@ -623,6 +655,13 @@ func (graph *membershipGraph) project(parent membershipState, position int, glob
 				state.joinedBy = make(map[DeviceID]MembershipHash)
 			}
 			state.joinedBy[device] = node.hash
+			if entry.Join != nil {
+				state.sponsor = maps.Clone(parent.sponsor)
+				if state.sponsor == nil {
+					state.sponsor = make(map[DeviceID]DeviceID)
+				}
+				state.sponsor[device] = entry.Join.Invite.Issuer
+			}
 		}
 	}
 	state.Head = node.hash
@@ -706,10 +745,34 @@ func (graph *membershipGraph) revokedConcurrently(state membershipState, positio
 	return nil
 }
 
+// errMembershipQuota: an entry over a quota in the replay.
+var errMembershipQuota = errors.New("author's entry quota is exhausted")
+
 type membershipQuotaKey struct {
 	author   DeviceID
 	epoch    uint64
 	reserved bool
+	tree     bool // MaxMembershipMemberTreeEntries: author is the budget root
+}
+
+// MaxMembershipMemberTreeEntries bounds, over the network's life, the
+// ordinary entries (joins, invite revocations) written by members that are
+// not admins, counted together for a member and every device admitted with
+// its invites, and theirs in turn: admitting devices does not add budget.
+const MaxMembershipMemberTreeEntries = 512
+
+// membershipBudgetRoot: the device whose budget author's member entries use —
+// up the chain of invite issuers while the issuer is no admin or creator now.
+func membershipBudgetRoot(state membershipState, author DeviceID) DeviceID {
+	root := author
+	for range 64 {
+		sponsor, ok := state.sponsor[root]
+		if !ok || sponsor == root || membershipRoleRank(state.Members[sponsor]) >= membershipRoleRank(RoleAdmin) {
+			break
+		}
+		root = sponsor
+	}
+	return root
 }
 
 // MaxMembershipReservedPerAuthor bounds an author's removals, leaves and
@@ -730,17 +793,36 @@ type membershipQuotaLimit struct {
 	limit int
 }
 
-func membershipQuotas(entry MembershipEntry, epoch uint64) []membershipQuotaLimit {
+func membershipQuotas(entry MembershipEntry, state membershipState) []membershipQuotaLimit {
+	epoch := state.Epoch.Number
 	switch entry.Change.Kind {
 	case MembershipGenesis:
 		return nil
 	case MembershipRotate:
-		return []membershipQuotaLimit{{membershipQuotaKey{entry.Author, epoch, true}, MaxMembershipReservedPerAuthor},
-			{membershipQuotaKey{entry.Author, membershipLifetime, true}, MaxMembershipRotationsPerAuthor}}
+		// a member rotates only when a removal or leave requires it
+		return []membershipQuotaLimit{{membershipQuotaKey{author: entry.Author, epoch: epoch, reserved: true}, MaxMembershipReservedPerAuthor},
+			{membershipQuotaKey{author: entry.Author, epoch: membershipLifetime, reserved: true}, MaxMembershipRotationsPerAuthor}}
 	case MembershipRemove, MembershipLeave:
-		return []membershipQuotaLimit{{membershipQuotaKey{entry.Author, epoch, true}, MaxMembershipReservedPerAuthor}}
+		return []membershipQuotaLimit{{membershipQuotaKey{author: entry.Author, epoch: epoch, reserved: true}, MaxMembershipReservedPerAuthor}}
 	}
-	return []membershipQuotaLimit{{membershipQuotaKey{entry.Author, epoch, false}, MaxMembershipEntriesPerAuthor}}
+	quotas := []membershipQuotaLimit{{membershipQuotaKey{author: entry.Author, epoch: epoch}, MaxMembershipEntriesPerAuthor}}
+	// a member's entries, and every admission with a member's invite
+	// (whoever lands it), use that member's tree budget
+	charged := []DeviceID{entry.Author}
+	if entry.Join != nil && entry.Join.Invite.Issuer != entry.Author {
+		charged = append(charged, entry.Join.Invite.Issuer)
+	}
+	var roots []DeviceID
+	for _, device := range charged {
+		if membershipRoleRank(state.Members[device]) >= membershipRoleRank(RoleAdmin) {
+			continue
+		}
+		if root := membershipBudgetRoot(state, device); !slices.Contains(roots, root) {
+			roots = append(roots, root)
+			quotas = append(quotas, membershipQuotaLimit{membershipQuotaKey{author: root, epoch: membershipLifetime, tree: true}, MaxMembershipMemberTreeEntries})
+		}
+	}
+	return quotas
 }
 
 func overMembershipQuota(counts map[membershipQuotaKey]int, quotas []membershipQuotaLimit) bool {
@@ -816,7 +898,7 @@ func replayMembershipGraph(root membershipState, records map[MembershipHash]Memb
 		if rotates {
 			graph.epochMembers[position] = next.Members
 		}
-		if overMembershipQuota(causal.quota, membershipQuotas(entry, causal.Epoch.Number)) {
+		if overMembershipQuota(causal.quota, membershipQuotas(entry, causal)) {
 			// its author saw its own quota exhausted: no honest device writes it
 			return errors.New("membership author quota exceeded in its own history")
 		}
@@ -836,6 +918,24 @@ func replayMembershipGraph(root membershipState, records map[MembershipHash]Memb
 	if _, err := graph.walk(nil, root, verify); err != nil {
 		return membershipState{}, nil, nil, nil, err
 	}
+	joinKeys := make(map[string]bool)
+	forked := make(map[DeviceID]bool)
+	ownTips := make(map[DeviceID][]int)
+	for position := range graph.nodes {
+		node := &graph.nodes[position]
+		if node.entry.Join != nil {
+			joinKeys[node.entry.Join.Invite.PossessionKey] = true
+		}
+		author := node.entry.Author
+		var tips []int
+		for _, tip := range ownTips[author] {
+			if !node.ancestors.has(tip) {
+				forked[author] = true
+				tips = append(tips, tip)
+			}
+		}
+		ownTips[author] = append(tips, position)
+	}
 	// the replay of the whole set, with each entry's effect
 	merged := root
 	events := make([]MembershipEvent, 0, min(len(order), MaxMembershipEvents))
@@ -844,6 +944,13 @@ func replayMembershipGraph(root membershipState, records map[MembershipHash]Memb
 		entry := node.entry
 		var err error
 		merged, err = graph.project(merged, position, true, flagsOf[position])
+		// removable without changing the replay of the rest: over a quota
+		// (so it counted toward none), no revocation or epoch others wait
+		// on or build on, no invite a join uses, its author never forked
+		if err == errMembershipQuota && node.revokes == "" && entry.Epoch == nil && !forked[entry.Author] &&
+			(node.revokesInvite == "" || !joinKeys[node.revokesInvite]) {
+			graph.idle[position] = true
+		}
 		if err == nil && node.removes {
 			merged.departures = maps.Clone(merged.departures)
 			if merged.departures == nil {
