@@ -33,22 +33,32 @@ type memberMessage struct {
 	Caps []string `json:"caps,omitempty"`
 	// Busy: on a public plane, the member is punching a path and wants the
 	// others' presence fresh for a while (punch and reflection signalling
-	// need it); it only sets the pace of presence.
+	// need it); signed with the presence, it only sets the pace of presence,
+	// and one member gets that pace for publicPunchActive at a time.
 	Busy bool `json:"busy,omitempty"`
 }
 
 // publicBusy: per public plane, the members that asked for fresh presence
-// and until when (written by receiveMember, read by the presence loop).
+// (written by receiveMember, read by the presence loop).
 var publicBusy sync.Map // *relay -> *planeBusy
 
 type planeBusy struct {
-	mu    sync.Mutex
-	until map[DeviceID]time.Time
+	mu      sync.Mutex
+	members map[DeviceID]*memberBusy
 }
 
-const publicBusyHold = 10 * time.Second
+type memberBusy struct {
+	since, until, last time.Time
+}
 
-// noteBusy records device's request; true when it is a new one.
+const (
+	publicBusyHold = 10 * time.Second
+	// a member busy for publicPunchActive is not heard again until it has
+	// been quiet this long (a member cannot keep everyone fast)
+	publicBusyRest = 30 * time.Minute
+)
+
+// noteBusy records device's request; true when it starts fast presence.
 func (plane *relay) noteBusy(device DeviceID, now time.Time) bool {
 	value, ok := publicBusy.Load(plane)
 	if !ok {
@@ -57,12 +67,24 @@ func (plane *relay) noteBusy(device DeviceID, now time.Time) bool {
 	busy := value.(*planeBusy)
 	busy.mu.Lock()
 	defer busy.mu.Unlock()
-	until, known := busy.until[device]
-	if !known && len(busy.until) >= 4*MaxMembers {
+	member := busy.members[device]
+	if member == nil {
+		if len(busy.members) >= 4*MaxMembers {
+			return false
+		}
+		member = &memberBusy{since: now}
+		busy.members[device] = member
+	}
+	if now.Sub(member.last) >= publicBusyRest {
+		member.since = now // a new round of punching
+	}
+	member.last = now
+	if now.Sub(member.since) >= publicPunchActive {
 		return false
 	}
-	busy.until[device] = now.Add(publicBusyHold)
-	return !known || now.After(until)
+	fresh := !now.Before(member.until)
+	member.until = now.Add(publicBusyHold)
+	return fresh
 }
 
 func (plane *relay) othersBusy(now time.Time) bool {
@@ -73,14 +95,15 @@ func (plane *relay) othersBusy(now time.Time) bool {
 	busy := value.(*planeBusy)
 	busy.mu.Lock()
 	defer busy.mu.Unlock()
-	for device, until := range busy.until {
-		if now.After(until) {
-			delete(busy.until, device)
+	active := false
+	for device, member := range busy.members {
+		if now.Sub(member.last) >= publicBusyRest {
+			delete(busy.members, device)
 			continue
 		}
-		return true
+		active = active || now.Before(member.until)
 	}
-	return false
+	return active
 }
 
 type roomAnnouncement struct {
@@ -93,11 +116,13 @@ func frameAAD(room RoomID, sender Tag) []byte {
 	return append(append([]byte(domain+"membership/"), room[:]...), sender[:]...)
 }
 
-// liveProof is what a presence signs: the room, tag and time, the node rooms
-// it is in, the public relays it uses and its capabilities.
-func liveProof(id Identity, tag Tag, millis int64, rooms, lanes, caps []string) []byte {
-	proof := append([]byte(domain+"presence/2/"), id.RoomID[:]...)
+// liveProof is what a presence signs: the room, tag and time, whether it asks
+// for fast presence, the node rooms it is in, the public relays it uses and
+// its capabilities.
+func liveProof(id Identity, tag Tag, millis int64, busy bool, rooms, lanes, caps []string) []byte {
+	proof := append([]byte(domain+"presence/3/"), id.RoomID[:]...)
 	proof = binary.BigEndian.AppendUint64(append(proof, tag[:]...), uint64(millis))
+	proof = append(proof, byte(boolOrder(busy)))
 	for _, list := range [][]string{rooms, lanes, caps} {
 		proof = binary.BigEndian.AppendUint16(proof, uint16(len(list)))
 		for _, item := range list {
@@ -339,7 +364,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	position := 0
 	punching := make(map[DeviceID]time.Time)
 	if public {
-		publicBusy.Store(plane, &planeBusy{until: make(map[DeviceID]time.Time)})
+		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
 		defer publicBusy.Delete(plane)
 		go plane.keepDirectsChecked(ctx)
 	}
@@ -395,7 +420,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		addrs := publicList(plane.manager.publicAddrsSelf())
 		caps := []string{capRelayTerminate, CapExitDNS}
 		busy := public && plane.publicPunching(punching, time.Now())
-		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms, lanes, caps)),
+		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
 			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: caps, Busy: busy})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
@@ -480,7 +505,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 		if message.ProofTag != nil {
 			tag = *message.ProofTag
 		}
-		if !ok || tag == (Tag{}) || !ed25519.Verify(public, liveProof(plane.wireID, tag, message.Time, message.Rooms, message.Lanes, message.Caps), message.Proof) {
+		if !ok || tag == (Tag{}) || !ed25519.Verify(public, liveProof(plane.wireID, tag, message.Time, message.Busy, message.Rooms, message.Lanes, message.Caps), message.Proof) {
 			return
 		}
 		addrs, addrsOK = verifiedPublic(public, plane.wireID, tag, message)

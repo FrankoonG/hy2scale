@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -12,6 +13,31 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			current.mu.Lock()
 			defer current.mu.Unlock()
 			return current.authorizeLobbyLocked(peer, scope)
+		},
+		Notice: func(raw []byte) {
+			var entry MembershipEntry
+			if json.Unmarshal(raw, &entry) != nil {
+				return
+			}
+			// the entry is signed: the ledger checks its author and rights
+			manager.rangeTxnMu.Lock()
+			defer manager.rangeTxnMu.Unlock()
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			if current.membershipState.PendingJoin != nil || current.membershipState.Left ||
+				!current.membership.acceptRemoval(current.device, entry) {
+				return
+			}
+			manager.refreshMembershipLocked(current)
+		},
+		Quiet: func(peer DeviceID) bool {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			if current.nodePeerLocked(peer) {
+				return true
+			}
+			link := current.linkLocked()
+			return link != nil && link.reachableLocked(peer)
 		},
 		Opened: func(session *Session) {
 			current.mu.Lock()
@@ -43,6 +69,26 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 		},
 		Expire: func(now time.Time) { manager.expireLobby(current, now) },
 	}
+	if scope.Historical {
+		hooks.Notices = func() [][]byte {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			if current.membershipState.Left || !current.membership.State().HasMember(current.device) {
+				return nil
+			}
+			state := current.membership.State()
+			var notices [][]byte
+			for _, entry := range current.membership.Entries() {
+				if entry.Change.Kind != MembershipRemove || state.HasMember(entry.Change.Target) {
+					continue
+				}
+				if raw, err := json.Marshal(entry); err == nil {
+					notices = append(notices, raw)
+				}
+			}
+			return notices[max(0, len(notices)-8):]
+		}
+	}
 	if !scope.Historical && !scope.Mailbox && scope.Invite == (MembershipHash{}) {
 		hooks.RotationState = func() (MembershipState, bool) {
 			current.mu.Lock()
@@ -67,7 +113,10 @@ func (current *network) authorizeLobbyLocked(peer DeviceID, scope RendezvousScop
 	state := current.membership.State()
 	removedPeer := current.removalNoticeLocked(peer, scope) != nil
 	if scope.Historical {
-		if current.membershipState.Left || (!state.HasMember(peer) && !removedPeer) || !state.HasMember(current.device) || scope.Room == current.membershipLobbyScope.Room {
+		// a retained lobby serves members only: a removed device (holding
+		// that epoch's key) learns nothing there, not even who is online;
+		// the ledger, not a memory of notices sent, decides
+		if current.membershipState.Left || !state.HasMember(peer) || !state.HasMember(current.device) || scope.Room == current.membershipLobbyScope.Room {
 			return false
 		}
 		now := time.Now()
