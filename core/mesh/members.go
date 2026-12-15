@@ -70,13 +70,13 @@ func signField(id RoomID, key ed25519.PrivateKey, label, value string, stamp Sta
 }
 
 func (id Identity) VerifyRecord(record Record, now time.Time) bool {
-	return id.verifyRecord(record, now, true)
+	return id.verifyRecord(record, now, maxSkew)
 }
 
-// verifyRecord: clock false accepts stamps ahead of now (this device's own
-// record as stored: a router without a clock may boot before the time it
-// signed it at).
-func (id Identity) verifyRecord(record Record, now time.Time, clock bool) bool {
+// verifyRecord: stamps at most skew ahead of now (ownRecordSkew for this
+// device's own record as stored: a router without a clock may boot before
+// the time it signed it at).
+func (id Identity) verifyRecord(record Record, now time.Time, skew time.Duration) bool {
 	public, ok := parseDevice(record.Device)
 	if !ok || !ValidateName(record.Name.Value) || (record.Exit.Value != "true" && record.Exit.Value != "false") || !id.IPv4.IsValid() {
 		return false
@@ -93,7 +93,7 @@ func (id Identity) verifyRecord(record Record, now time.Time, clock bool) bool {
 		fields["relay"] = record.Relay
 	}
 	for label, field := range fields {
-		if field.Stamp.Millis <= 0 || clock && field.Stamp.Millis > now.Add(maxSkew).UnixMilli() || len(field.Sig) != 128 {
+		if field.Stamp.Millis <= 0 || field.Stamp.Millis > now.Add(skew).UnixMilli() || len(field.Sig) != 128 {
 			return false
 		}
 		sig, err := hex.DecodeString(field.Sig)
@@ -217,4 +217,12 @@ func (id Identity) AllocateIPv4(records []Record) map[DeviceID]netip.Addr {
 		}
 	}
 	return result
+}
+
+// recordSkew: how far ahead of the clock a stored record may be dated.
+func recordSkew(own bool) time.Duration {
+	if own {
+		return ownRecordSkew
+	}
+	return maxSkew
 }
