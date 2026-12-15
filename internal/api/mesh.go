@@ -232,6 +232,7 @@ func (s *Server) meshPatch(w http.ResponseWriter, r *http.Request) {
 		MyIPv4     *string         `json:"my_ipv4"`
 		Enabled    *bool           `json:"enabled"`
 		AllowExit  *bool           `json:"allow_exit"`
+		ExitLAN    *bool           `json:"allow_exit_lan"`
 		AllowRelay *bool           `json:"allow_relay"`
 		DERP       json.RawMessage `json:"derp"`
 		Exit       json.RawMessage `json:"exit"`
@@ -250,7 +251,7 @@ func (s *Server) meshPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch := mesh.NetworkPatch{Name: req.Name, IPv4Range: req.IPv4Range, MyIPv4: req.MyIPv4,
-		Enabled: req.Enabled, AllowExit: req.AllowExit, AllowRelay: req.AllowRelay}
+		Enabled: req.Enabled, AllowExit: req.AllowExit, AllowExitLAN: req.ExitLAN, AllowRelay: req.AllowRelay}
 	if req.DERP != nil {
 		var derp []string
 		if json.Unmarshal(req.DERP, &derp) != nil || derp == nil {
