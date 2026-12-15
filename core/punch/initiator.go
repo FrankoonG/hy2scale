@@ -36,19 +36,22 @@ type Request struct {
 // the socket to hysteria), logging in with Token or, when Creds, the
 // initiator's own credentials.
 type Result struct {
-	Sock    net.PacketConn
-	Addr    *net.UDPAddr
-	Token   string
-	Creds   bool
-	Family  string
-	Kind    string // the target candidate's kind ("" = learnt from its packets)
-	Path    string // the signalling path that answered
-	Ours    []Cand
-	Theirs  []Cand
-	Legacy  bool // the target speaks the one-mapping protocol
-	stop    chan struct{}
-	release func()
-	once    sync.Once
+	Sock   net.PacketConn
+	Addr   *net.UDPAddr
+	Token  string
+	Creds  bool
+	Family string
+	Kind   string // the target candidate's kind ("" = learnt from its packets)
+	Path   string // the signalling path that answered
+	Ours   []Cand
+	Theirs []Cand
+	Legacy bool // the target speaks the one-mapping protocol
+	// CertSHA256: the SHA-256 of the certificate the target's punched
+	// listener presents, as its answer told (hex; "" = an older target)
+	CertSHA256 string
+	stop       chan struct{}
+	release    func()
+	once       sync.Once
 }
 
 // Factory hands Sock to hysteria; the check packets end 3 s after (the
@@ -172,7 +175,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			break
 		}
 		var res *Result
-		if rep.V >= 2 {
+		if rep.V >= versionMagic {
 			res, err = in.check(ctx, gs, msg, rep, window)
 			if err != nil {
 				// the status code names the likely cause: a symmetric NAT
@@ -196,6 +199,9 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			break // the target answered: another path would not help
 		}
 		res.Token, res.Creds, res.Path = rep.Token, rep.Creds, strings.Join(path, "/")
+		if rep.V >= Version {
+			res.CertSHA256 = rep.CertSHA256
+		}
 		in.logf("[punch] %s via %s: %s %s (%s), ours %v", req.Target, res.Path, res.Family, res.Addr, orKind(res.Kind), msg.Cands)
 		return res, nil
 	}
@@ -210,15 +216,28 @@ func orKind(k string) string {
 	return k
 }
 
-// check runs the candidate checks with a v2 target, and the birthday
-// method when one side is hard.
+// check runs the candidate checks with a target of protocol 2 or 3, and
+// the birthday method when one side is hard. Only the target's signalled
+// candidates are sprayed and taken a check packet from.
 func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Reply, window time.Duration) (*Result, error) {
+	key, err := NewCheckKey(msg.Nonce, rep.V < Version)
+	if err != nil {
+		for _, g := range gs {
+			g.Close()
+		}
+		return nil, err
+	}
+	var families []string
+	for _, g := range gs {
+		families = append(families, g.Family)
+	}
+	theirs := FilterCands(rep.Cands, families, in.AllowLoopback)
 	stop := make(chan struct{})
-	pkt := CheckPacket(msg.Nonce)
+	pkt := key.packets(DirToTarget)
 	var socks []net.PacketConn
 	var fams []*Gathered
 	for _, g := range gs {
-		to := candAddrs(rep.Cands, g.Family)
+		to := candAddrs(theirs, g.Family)
 		if len(to) == 0 {
 			continue
 		}
@@ -226,11 +245,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		fams = append(fams, g)
 		go Spray(g.Sock, to, pkt, window, stop)
 	}
-	famOf := func(ip string) *Gathered {
-		a, err := netip.ParseAddr(ip)
-		if err != nil {
-			return nil
-		}
+	famOf := func(a netip.Addr) *Gathered {
 		for _, g := range fams {
 			if g.Family == FamilyOf(a) {
 				return g
@@ -238,31 +253,49 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		}
 		return nil
 	}
+	hardIP := func(h *Hard) netip.Addr {
+		if h == nil {
+			return netip.Addr{}
+		}
+		a, err := netip.ParseAddr(h.IP)
+		if err != nil || !UsableAddr(netip.AddrPortFrom(a, 1), in.AllowLoopback) {
+			return netip.Addr{}
+		}
+		return a.Unmap().WithZone("")
+	}
+	expect := Expect{Key: key, Dir: DirToInitiator, To: candPorts(msg.Cands)}
 	dur := in.Birthday.duration()
 	var hard []net.PacketConn
 	var hardFam *Gathered
+	var targetHard netip.Addr
 	switch {
 	case in.Birthday.Disable:
 	case rep.Hard != nil:
 		// the target listens on many sockets: random ports of its address
-		if g := famOf(rep.Hard.IP); g != nil {
-			go SprayRandom(g.Sock, net.ParseIP(rep.Hard.IP), pkt, in.Birthday.rate(), dur, stop)
-			window = max(window, dur+2*time.Second)
-			in.logf("[punch] the target is behind a hard NAT: spraying %s", rep.Hard.IP)
+		if a := hardIP(rep.Hard); a.IsValid() {
+			if g := famOf(a); g != nil {
+				targetHard = a
+				go SprayRandom(g.Sock, a.AsSlice(), key.packetsTo(DirToTarget, netip.AddrPortFrom(a, 0)), in.Birthday.rate(), dur, stop)
+				window = max(window, dur+2*time.Second)
+				in.logf("[punch] the target is behind a hard NAT: spraying %s", a)
+			}
 		}
 	case rep.Spray && msg.Hard != nil:
 		// we are hard and the target sprays our address: many sockets,
 		// each opening its filter towards the target
-		if g := famOf(msg.Hard.IP); g != nil {
-			listen := in.Listen
-			if listen == nil {
-				listen = DefaultListen
+		if a := hardIP(msg.Hard); a.IsValid() {
+			if g := famOf(a); g != nil {
+				listen := in.Listen
+				if listen == nil {
+					listen = DefaultListen
+				}
+				hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
+				hardFam = g
+				expect.To = append(expect.To, netip.AddrPortFrom(a, 0))
+				go keepHard(hard, candAddrs(theirs, g.Family), pkt, dur, stop)
+				window = max(window, dur+2*time.Second)
+				in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
 			}
-			hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
-			hardFam = g
-			go keepHard(hard, candAddrs(rep.Cands, g.Family), pkt, dur, stop)
-			window = max(window, dur+2*time.Second)
-			in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
 		}
 	}
 	if len(socks) == 0 {
@@ -272,8 +305,9 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		close(stop)
 		return nil, fmt.Errorf("%w: no common family", ErrNoRoute)
 	}
+	expect.From = candIPs(theirs, targetHard)
 	all := append(append([]net.PacketConn(nil), socks...), hard...)
-	i, from, err := Await(ctx, all, msg.Nonce, window+time.Second)
+	i, from, err := Await(ctx, all, expect, window+time.Second)
 	if err != nil {
 		close(stop)
 		closeAllConns(hard, nil)
@@ -290,7 +324,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 			g.Close()
 		}
 		return &Result{Sock: sock, Addr: from, Family: hardFam.Family, Kind: KindBirthday,
-			Ours: hardFam.Cands, Theirs: rep.Cands, stop: stop}, nil
+			Ours: hardFam.Cands, Theirs: theirs, stop: stop}, nil
 	}
 	closeAllConns(hard, nil)
 	win := fams[i]
@@ -299,14 +333,14 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 			g.Close()
 		}
 	}
-	kind := kindOf(rep.Cands, from)
-	if kind == "" && rep.Hard != nil && from.IP.Equal(net.ParseIP(rep.Hard.IP)) {
+	kind := kindOf(theirs, from)
+	if kind == "" && targetHard.IsValid() && from.AddrPort().Addr().Unmap() == targetHard {
 		kind = KindBirthday
 	}
 	// the other families' check packets stop with stop: they go to
 	// sockets now closed
 	return &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kind,
-		Ours: win.Cands, Theirs: rep.Cands, stop: stop, release: win.Release}, nil
+		Ours: win.Cands, Theirs: theirs, stop: stop, release: win.Release}, nil
 }
 
 // legacy punches an older target: its one mapping in msg.Family.
@@ -325,13 +359,14 @@ func (in *Initiator) legacy(gs []*Gathered, msg Msg, rep Reply, window time.Dura
 	if win == nil {
 		return nil, fmt.Errorf("%w: no mapping for an older target", ErrNoReflector)
 	}
-	theirs, err := net.ResolveUDPAddr(Network(win.Family), rep.Addr)
-	if err != nil || !inFamily(theirs.IP, win.Family) {
+	ap, err := netip.ParseAddrPort(rep.Addr)
+	if err != nil || FamilyOf(ap.Addr()) != win.Family || !UsableAddr(ap, in.AllowLoopback) {
 		win.Close()
 		return nil, fmt.Errorf("bad mapping %q", rep.Addr)
 	}
+	theirs := net.UDPAddrFromAddrPort(checkDst(ap))
 	stop := make(chan struct{})
-	go Spray(win.Sock, []*net.UDPAddr{theirs}, legacyCheck, window, stop)
+	go Spray(win.Sock, []*net.UDPAddr{theirs}, Fixed(legacyCheck), window, stop)
 	time.Sleep(300 * time.Millisecond) // let the crossing packets open both filters
 	return &Result{Sock: win.Sock, Addr: theirs, Family: win.Family, Kind: KindSrflx, Legacy: true,
 		Ours: win.Cands, Theirs: []Cand{{Addr: rep.Addr, Kind: KindSrflx}}, stop: stop, release: win.Release}, nil

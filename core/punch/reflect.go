@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -157,34 +158,40 @@ func (r *Reflect) Observe(auth string, addr net.Addr) bool {
 // its own (another port than the hy2 one the probe went to): whether they
 // arrive tells the prober its NAT's filtering. Only to an address a probe
 // came from within 30 s.
-func (r *Reflect) probeBack(addr, nonce string) Reply {
+func (r *Reflect) probeBack(addr, nonce string, v int) Reply {
 	r.mu.Lock()
 	at, ok := r.seen[addr]
 	r.mu.Unlock()
 	if !ok || time.Since(at) > 30*time.Second || nonce == "" {
 		return Reply{Reason: "not_seen"}
 	}
-	ua, err := net.ResolveUDPAddr("udp", addr)
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return Reply{Reason: "bad_request"}
+	}
+	ap = checkDst(ap)
+	// a prober of protocol 2 takes the magic and the nonce in clear
+	key, err := NewCheckKey(nonce, v < Version)
 	if err != nil {
 		return Reply{Reason: "bad_request"}
 	}
 	network := "udp4"
-	if ua.IP.To4() == nil {
+	if !ap.Addr().Is4() {
 		network = "udp6"
 	}
 	sock, err := sockmark.ListenUDP(network, nil)
 	if err != nil {
 		return Reply{Reason: "socket"}
 	}
+	ua := net.UDPAddrFromAddrPort(ap)
 	go func() {
 		defer sock.Close()
-		pkt := CheckPacket(nonce)
 		for i := 0; i < 3; i++ {
-			sock.WriteTo(pkt, ua)
+			sock.WriteTo(key.Packet(DirProbeBack, ap), ua)
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
-	return Reply{OK: true}
+	return Reply{OK: true, V: Version}
 }
 
 // Wait returns the address the token's login came from.
@@ -220,7 +227,7 @@ func (r *Reflect) Serve(req Msg) (Reply, bool) {
 		}
 		return Reply{Reason: "no_probe"}, true
 	case "probe_back":
-		return r.probeBack(req.Addr, req.Nonce), true
+		return r.probeBack(req.Addr, req.Nonce, req.V), true
 	}
 	return Reply{}, false
 }

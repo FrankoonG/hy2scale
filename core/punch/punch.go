@@ -28,8 +28,11 @@
 //     filters are open). The initiator dials QUIC from that socket to that
 //     address.
 //
-// Check packets start with 0x00, which no QUIC v1 packet does, so a hy2
-// server owning the socket drops them on arrival.
+// Check packets (check.go) are MACs keyed from the attempt's nonce, bound
+// to their direction and destination, random-looking and of random length;
+// their first byte is never a QUIC v1 one, so a hy2 server owning the
+// socket drops them on arrival. A side takes them only from the addresses
+// the other side signalled.
 //
 // Older peers (before candidates) speak one family and one mapping: an
 // initiator falls back to that when the target's answer has no candidates,
@@ -175,10 +178,19 @@ type Reply struct {
 	NAT   *NAT  `json:"nat,omitempty"`
 	Hard  *Hard `json:"hard,omitempty"`
 	Spray bool  `json:"spray,omitempty"`
+	// CertSHA256: v3: the SHA-256 of the certificate the punched listener
+	// presents (hex): the initiator pins it instead of trusting its own TLS
+	// settings for the target.
+	CertSHA256 string `json:"cert_sha256,omitempty"`
 }
 
-// Version is the protocol version this package speaks.
-const Version = 2
+// Version is the protocol version this package speaks: 3 = MAC'd check
+// packets (check.go). Protocol 2 (the magic and the nonce in clear) is
+// still spoken with older peers.
+const Version = 3
+
+// versionMagic is protocol 2.
+const versionMagic = 2
 
 // Candidate kinds.
 const (
