@@ -295,7 +295,7 @@ func (manager *Manager) MemberPaths(network string, device DeviceID) (MemberPath
 			}
 		}
 		stCopy := st
-		path.Usable, path.Reason = link.routeUsableLocked(device, route, &stCopy, now)
+		path.Usable, path.Reason = link.routeUsableLocked(device, route, &stCopy, now, false)
 		if path.Usable && link.routeDegradedLocked(device, route, &stCopy) {
 			// still usable when every other path is down too (then active)
 			path.Reason = ReasonDegraded

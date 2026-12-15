@@ -169,21 +169,45 @@ func (link *memberLink) peerOnline(device DeviceID) bool {
 	return link.peerOnlineLocked(device)
 }
 
-// reachableLocked: the link has a line to device that carries data now.
+// reachableLocked: the link has a line to device that carries data now
+// (current.mu held, steer.mu not held).
 func (link *memberLink) reachableLocked(device DeviceID) bool {
-	if !link.peerAllowedLocked(device) {
-		return false
+	if decided, reachable := link.reachableLineLocked(device); decided {
+		return reachable
 	}
-	if path, _, _ := link.direct(device); path != nil {
-		return true
-	}
-	if plane, _ := link.relayLineLocked(device); plane != nil {
-		return true
-	}
-	// a member relay or custom path acknowledged recently
-	now := time.Now()
 	link.steer.mu.Lock()
 	defer link.steer.mu.Unlock()
+	return link.reachableRouteSteerLocked(device)
+}
+
+// reachableSteerLocked is reachableLocked for a caller already holding
+// steer.mu (which is not reentrant).
+func (link *memberLink) reachableSteerLocked(device DeviceID) bool {
+	if decided, reachable := link.reachableLineLocked(device); decided {
+		return reachable
+	}
+	return link.reachableRouteSteerLocked(device)
+}
+
+// reachableLineLocked decides reachability without the steering state: not
+// allowed, or a direct path or relay line exists.
+func (link *memberLink) reachableLineLocked(device DeviceID) (decided, reachable bool) {
+	if !link.peerAllowedLocked(device) {
+		return true, false
+	}
+	if path, _, _ := link.direct(device); path != nil {
+		return true, true
+	}
+	if plane, _ := link.relayLineLocked(device); plane != nil {
+		return true, true
+	}
+	return false, false
+}
+
+// reachableRouteSteerLocked: a member relay or custom path acknowledged
+// recently (steer.mu held).
+func (link *memberLink) reachableRouteSteerLocked(device DeviceID) bool {
+	now := time.Now()
 	if dest := link.steer.dests[device]; dest != nil {
 		for id, st := range dest.routes {
 			if (strings.HasPrefix(id, RouteMember+":") || strings.HasPrefix(id, RouteCustom+":")) && !st.ack.IsZero() && now.Sub(st.ack) < st.freshFor() {

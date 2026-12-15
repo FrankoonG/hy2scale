@@ -971,8 +971,9 @@ func preferredOf(cfg MemberPathConfig) []string {
 	return cfg.Preferred
 }
 
-// routeUsable: whether a route carries packets now, and why not.
-func (link *memberLink) routeUsableLocked(device DeviceID, route linkRoute, st *routeState, now time.Time) (bool, string) {
+// routeUsable: whether a route carries packets now, and why not. steerHeld:
+// the caller holds steer.mu.
+func (link *memberLink) routeUsableLocked(device DeviceID, route linkRoute, st *routeState, now time.Time, steerHeld bool) (bool, string) {
 	current := link.current
 	if !link.peerAllowedLocked(device) {
 		return false, ReasonOffline
@@ -1001,7 +1002,13 @@ func (link *memberLink) routeUsableLocked(device DeviceID, route linkRoute, st *
 			if !current.memberLocked(relay) || current.records[relay].Relay.Value != "true" {
 				return false, ReasonRelayOff
 			}
-			if !link.reachableLocked(relay) {
+			reachable := false
+			if steerHeld {
+				reachable = link.reachableSteerLocked(relay)
+			} else {
+				reachable = link.reachableLocked(relay)
+			}
+			if !reachable {
 				return false, ReasonRelayOffline
 			}
 		}
@@ -1072,7 +1079,7 @@ func (link *memberLink) planLocked(device DeviceID, now time.Time) steerPlan {
 	answering := map[string]bool{}
 	sound := false
 	for _, route := range plan.routes {
-		ok, _ := link.routeUsableLocked(device, route, dest.routes[route.id], now)
+		ok, _ := link.routeUsableLocked(device, route, dest.routes[route.id], now, true)
 		answering[route.id] = ok
 		plan.usable[route.id] = ok && !link.routeDegradedLocked(device, route, dest.routes[route.id])
 		sound = sound || plan.usable[route.id] && slices.Contains(plan.order, route.id)
