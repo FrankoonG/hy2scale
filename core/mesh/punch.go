@@ -3,13 +3,19 @@ package mesh
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"net"
 	"net/netip"
 	"slices"
@@ -62,8 +68,18 @@ type punchPeer struct {
 type punchPending struct {
 	tag   Tag
 	id    [16]byte
-	reply chan punch.Reply
+	reply chan punchAnswer
 }
+
+// punchAnswer: a target's reply and its ephemeral X25519 key.
+type punchAnswer struct {
+	reply punch.Reply
+	eph   []byte
+}
+
+// punchEphSize: the ephemeral X25519 key leading a request's and a reply's
+// payload.
+const punchEphSize = 32
 
 func (state *punchState) beginLocked(device DeviceID, now time.Time, requestTime int64) *punchPeer {
 	if state.active >= punchMaxActive {
@@ -245,6 +261,14 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 	var attempt [16]byte
 	var nats [2]*punch.NAT // this side's and the target's, as the punch learnt them
 	var targetHard string  // the target's hard address, as it signalled it
+	// the attempt's ephemeral key: the path key mixes in its DH with the
+	// target's (forward secrecy; the room operator and other members are
+	// left out)
+	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return
+	}
+	var shared []byte
 	call := func(ctx context.Context, path []string, req punch.Msg, timeout time.Duration) (punch.Reply, error) {
 		id, ok := punchToken(req.Nonce)
 		if !ok || req.Op != "punch" || len(path) != 1 || path[0] != device {
@@ -255,17 +279,27 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 		if len(req.Cands) == 0 {
 			return punch.Reply{}, punch.ErrNoPath
 		}
-		pending := &punchPending{tag: tag, id: id, reply: make(chan punch.Reply, 1)}
+		pending := &punchPending{tag: tag, id: id, reply: make(chan punchAnswer, 1)}
 		plane.punch.mu.Lock()
 		peer.pending = pending
 		plane.punch.mu.Unlock()
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		if err := plane.sendPunch(ctx, device, tag, punchRequest, id, req); err != nil {
+		if err := plane.sendPunchWith(ctx, device, tag, punchRequest, id, eph.PublicKey().Bytes(), req); err != nil {
 			return punch.Reply{}, err
 		}
 		select {
-		case reply := <-pending.reply:
+		case answer := <-pending.reply:
+			reply := answer.reply
+			if reply.OK {
+				theirs, err := ecdh.X25519().NewPublicKey(answer.eph)
+				if err != nil {
+					return punch.Reply{}, punch.ErrNoPath
+				}
+				if shared, err = eph.ECDH(theirs); err != nil {
+					return punch.Reply{}, punch.ErrNoPath
+				}
+			}
 			nats = [2]*punch.NAT{req.NAT, reply.NAT}
 			if reply.Hard != nil {
 				targetHard = reply.Hard.IP
@@ -295,9 +329,9 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 		result.Close()
 		return
 	}
-	key := plane.punchPathKey(local, tag, attempt, token)
+	key, ok := plane.punchPathKey(device, local, tag, attempt, token, shared)
 	link := plane.memberLink()
-	if link == nil {
+	if link == nil || !ok {
 		result.Close()
 		return
 	}
@@ -315,7 +349,11 @@ func (plane *relay) receivePunch(frame Frame) {
 	}
 	local := plane.packets.stream.Tag()
 	aad := plane.punchAAD(frame.Sender, local)
-	body, err := memberCipher(plane.wireID).Open(nil, nil, frame.Body[1:], aad)
+	aead, ok := plane.punchSignalCipher(device, frame.Sender, local)
+	if !ok {
+		return
+	}
+	body, err := aead.Open(nil, nil, frame.Body[1:], aad)
 	if err != nil || len(body) <= punchHeaderSize+ed25519.SignatureSize {
 		return
 	}
@@ -337,6 +375,11 @@ func (plane *relay) receivePunch(frame Frame) {
 		return
 	}
 	ordering := bytes.Compare(frame.Sender[:], local[:])
+	if len(payload) <= punchEphSize {
+		return
+	}
+	theirEph := payload[:punchEphSize] // a request's and a reply's ephemeral key
+	payload = payload[punchEphSize:]
 	switch message[0] {
 	case punchRequest:
 		var req punch.Msg
@@ -365,7 +408,7 @@ func (plane *relay) receivePunch(frame Frame) {
 		peer := plane.punch.beginLocked(device, now, stamp)
 		plane.punch.mu.Unlock()
 		if peer != nil {
-			go plane.answerPunch(device, frame.Sender, id, req, peer)
+			go plane.answerPunch(device, frame.Sender, id, req, slices.Clone(theirEph), peer)
 		}
 	case punchReply:
 		var reply punch.Reply
@@ -386,19 +429,31 @@ func (plane *relay) receivePunch(frame Frame) {
 		}
 		plane.punch.mu.Lock()
 		if peer := plane.punch.peers[device]; peer != nil && peer.pending != nil && peer.pending.tag == frame.Sender && peer.pending.id == id {
-			peer.pending.reply <- reply
+			peer.pending.reply <- punchAnswer{reply: reply, eph: slices.Clone(theirEph)}
 			peer.pending = nil
 		}
 		plane.punch.mu.Unlock()
 	}
 }
 
-func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch.Msg, peer *punchPeer) {
+func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch.Msg, theirEph []byte, peer *punchPeer) {
 	defer plane.punch.finish(peer)
 	if !plane.validPeer(device, tag) || plane.packets.ctx.Err() != nil {
 		return
 	}
 	local := plane.packets.stream.Tag()
+	theirs, err := ecdh.X25519().NewPublicKey(theirEph)
+	if err != nil {
+		return
+	}
+	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return
+	}
+	shared, err := eph.ECDH(theirs)
+	if err != nil {
+		return
+	}
 	// the birthday method when the initiator offers it, allowed here and
 	// within this device's limits (the attempt runs on after the answer)
 	birthday := req.Birthday && !plane.manager.directSettings().NoBirthday && plane.manager.birthday.take(device, time.Now())
@@ -416,9 +471,9 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 			if !ok || plane.packets.ctx.Err() != nil || !plane.validPeer(device, tag) {
 				return nil, punch.ErrNoPath
 			}
-			key := plane.punchPathKey(tag, local, id, secret)
+			key, ok := plane.punchPathKey(device, tag, local, id, secret, shared)
 			link := plane.memberLink()
-			if link == nil {
+			if link == nil || !ok {
 				return nil, punch.ErrNoPath
 			}
 			listeners := make([]<-chan struct{}, 0, len(sockets))
@@ -437,10 +492,19 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 	}
 	reply := target.Answer(req)
 	reply.Cands = plane.punchCandidates(reply.Cands, req.Families)
-	_ = plane.sendPunch(plane.packets.ctx, device, tag, punchReply, id, reply)
+	_ = plane.sendPunchWith(plane.packets.ctx, device, tag, punchReply, id, eph.PublicKey().Bytes(), reply)
 }
 
+// sendPunch sends a signalling message of kind to device at tag.
 func (plane *relay) sendPunch(ctx context.Context, device DeviceID, tag Tag, kind byte, id [16]byte, value any) error {
+	return plane.sendPunchWith(ctx, device, tag, kind, id, nil, value)
+}
+
+// sendPunchWith is sendPunch with prefix leading the payload (a request's
+// and a reply's ephemeral key). Messages are signed by the device key and
+// sealed for the pair (punchSignalCipher): no other member and no room
+// operator reads them.
+func (plane *relay) sendPunchWith(ctx context.Context, device DeviceID, tag Tag, kind byte, id [16]byte, prefix []byte, value any) error {
 	if !plane.validPeer(device, tag) {
 		return punch.ErrNoPath
 	}
@@ -448,7 +512,11 @@ func (plane *relay) sendPunch(ctx context.Context, device DeviceID, tag Tag, kin
 	if err != nil {
 		return err
 	}
-	aead := memberCipher(plane.wireID)
+	payload = append(slices.Clone(prefix), payload...)
+	aead, ok := plane.punchSignalCipher(device, plane.packets.stream.Tag(), tag)
+	if !ok {
+		return punch.ErrNoPath
+	}
 	if 1+punchHeaderSize+len(payload)+ed25519.SignatureSize+aead.Overhead() > punchMaxFrame {
 		return ErrRoomFrameTooLarge
 	}
@@ -466,14 +534,111 @@ func (plane *relay) punchAAD(sender, recipient Tag) []byte {
 	return append(append(data, sender[:]...), recipient[:]...)
 }
 
-func (plane *relay) punchPathKey(initiator, target Tag, id, token [16]byte) [32]byte {
+// punchPathKey is the AEAD key of a punched path with device: the DH of
+// the attempt's ephemeral keys and the pair key, salted with the token
+// (only the two devices hold all three; the ephemeral DH gives forward
+// secrecy).
+func (plane *relay) punchPathKey(device DeviceID, initiator, target Tag, id, token [16]byte, shared []byte) ([32]byte, bool) {
+	pair, ok := plane.punchPair(device)
+	if !ok || len(shared) == 0 {
+		return [32]byte{}, false
+	}
 	info := append([]byte(domain+"punch/path/1/"), plane.wireID.RoomID[:]...)
 	info = append(append(append(info, initiator[:]...), target[:]...), id[:]...)
-	key, err := hkdf.Key(sha256.New, plane.wireID.frame[:], token[:], string(info), 32)
+	key, err := hkdf.Key(sha256.New, append(slices.Clone(shared), pair...), token[:], string(info), 32)
 	if err != nil {
-		panic(err)
+		return [32]byte{}, false
 	}
-	return [32]byte(key)
+	return [32]byte(key), true
+}
+
+// punchSignalCipher seals the signalling from sender to recipient with
+// device (the other end): a key of the pair, not the network's frame key.
+func (plane *relay) punchSignalCipher(device DeviceID, sender, recipient Tag) (cipher.AEAD, bool) {
+	pair, ok := plane.punchPair(device)
+	if !ok {
+		return nil, false
+	}
+	info := append(append([]byte(domain+"punch/signal/2/"), sender[:]...), recipient[:]...)
+	key, err := hkdf.Key(sha256.New, pair, plane.wireID.RoomID[:], string(info), 32)
+	if err != nil {
+		return nil, false
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, false
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	return aead, err == nil
+}
+
+// punchPair is the pair key of this device and device in the plane's room.
+func (plane *relay) punchPair(device DeviceID) ([]byte, bool) {
+	return punchPairKey(plane.wireID.RoomID, plane.current.key, plane.current.device, device)
+}
+
+// punchPairKey: the static X25519 of two device keys (Ed25519 keys taken
+// to Montgomery form), through HKDF salted with room and bound to the two
+// devices in order. The same derivation as member_routes.go's
+// memberPairKey on the data-plane branch (merge them).
+func punchPairKey(room RoomID, key ed25519.PrivateKey, self, peer DeviceID) ([]byte, bool) {
+	public, ok := parseDevice(peer)
+	if !ok || len(key) != ed25519.PrivateKeySize || self == peer {
+		return nil, false
+	}
+	u, ok := edwardsToMontgomery(public)
+	if !ok {
+		return nil, false
+	}
+	theirs, err := ecdh.X25519().NewPublicKey(u)
+	if err != nil {
+		return nil, false
+	}
+	h := sha512.Sum512(key.Seed())
+	ours, err := ecdh.X25519().NewPrivateKey(h[:32])
+	if err != nil {
+		return nil, false
+	}
+	shared, err := ours.ECDH(theirs)
+	if err != nil {
+		return nil, false
+	}
+	low, high := self, peer
+	if high < low {
+		low, high = high, low
+	}
+	pair, err := hkdf.Key(sha256.New, shared, room[:], domain+"member-pair/"+string(low)+"/"+string(high), 32)
+	return pair, err == nil
+}
+
+var curve25519P = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(19))
+
+// edwardsToMontgomery: the X25519 public key of an Ed25519 one, u = (1 +
+// y) / (1 - y) mod p.
+func edwardsToMontgomery(public ed25519.PublicKey) ([]byte, bool) {
+	if len(public) != ed25519.PublicKeySize {
+		return nil, false
+	}
+	be := slices.Clone([]byte(public))
+	be[31] &= 0x7f
+	slices.Reverse(be)
+	y := new(big.Int).SetBytes(be)
+	if y.Cmp(curve25519P) >= 0 {
+		return nil, false
+	}
+	one := big.NewInt(1)
+	den := new(big.Int).Sub(one, y)
+	den.Mod(den, curve25519P)
+	if den.Sign() == 0 {
+		return nil, false
+	}
+	den.ModInverse(den, curve25519P)
+	u := new(big.Int).Add(one, y)
+	u.Mul(u, den)
+	u.Mod(u, curve25519P)
+	out := u.FillBytes(make([]byte, 32))
+	slices.Reverse(out)
+	return out, true
 }
 
 func punchToken(value string) (token [16]byte, ok bool) {
