@@ -292,11 +292,14 @@ func (current *network) refreshMembershipSelfLocked() {
 }
 
 func (current *network) refreshPermissionsLocked() {
-	if current.cfg.Enabled && current.cfg.AllowExit {
-		if current.exitCtx == nil {
-			current.exitCtx, current.stopExit = context.WithCancel(current.dataEpochCtx)
-		} else if current.exitCtx.Err() != nil {
-			current.exitCtx, current.stopExit = context.WithCancel(current.dataEpochCtx)
+	// Exit flows last while this device offers the exit, across epochs: a
+	// rotation (every join and removal) must not cut every flow through it.
+	// New flows still need the device enabled and the peer a current member
+	// (serveFlowRequest); a removed member's connections and relay streams
+	// are closed when it is removed.
+	if current.cfg.AllowExit {
+		if current.exitCtx == nil || current.exitCtx.Err() != nil {
+			current.exitCtx, current.stopExit = context.WithCancel(current.ctx)
 		}
 	} else if current.exitCtx != nil {
 		current.stopExit()
