@@ -53,14 +53,13 @@ type Result struct {
 	once       sync.Once
 }
 
-// Factory hands Sock to hysteria; the check packets end 3 s after (the
-// handshake is under way by then).
+// Factory hands Sock to hysteria (no check packet goes out any more).
 func (r *Result) Factory() hyclient.ConnFactory { return resultConn{r} }
 
 type resultConn struct{ r *Result }
 
 func (c resultConn) New(net.Addr) (net.PacketConn, error) {
-	go func() { time.Sleep(3 * time.Second); c.r.Stop() }()
+	c.r.Stop()
 	return c.r.Sock, nil
 }
 
@@ -114,7 +113,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 		}
 	}
 	msg := Msg{Op: "punch", From: in.Name, Reflectors: req.TargetReflectors,
-		WindowMS: int(window / time.Millisecond), V: Version, Nonce: RandToken()}
+		WindowMS: int(window / time.Millisecond), P: Version, Nonce: RandToken()}
 	// this side's state for the reason when nothing answers: a mapping
 	// depending on the destination, or no family told its mapping
 	sym, noRefl := false, true
@@ -255,7 +254,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		}
 		return a.Unmap().WithZone("")
 	}
-	expect := Expect{Key: key, Dir: DirToInitiator, To: candPorts(msg.Cands)}
+	expect := Expect{Key: key, Dir: DirToInitiator, To: candPorts(msg.Cands), Answers: candPorts(theirs)}
 	dur := in.Birthday.duration()
 	var hard []net.PacketConn
 	var hardFam *Gathered
@@ -267,7 +266,8 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		if a := hardIP(rep.Hard); a.IsValid() {
 			if g := famOf(a); g != nil {
 				targetHard = a
-				go SprayRandom(g.Sock, a.AsSlice(), key.packetsTo(DirToTarget, netip.AddrPortFrom(a, 0)), in.Birthday.rate(), dur, stop)
+				expect.Answers = append(expect.Answers, netip.AddrPortFrom(a, 0))
+				go SprayRandom(g.Sock, a.AsSlice(), key.shortTo(DirToTarget, netip.AddrPortFrom(a, 0)), in.Birthday.rate(), dur, stop)
 				window = max(window, dur+2*time.Second)
 				in.logf("[punch] the target is behind a hard NAT: spraying %s", a)
 			}
@@ -284,7 +284,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 				hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
 				hardFam = g
 				expect.To = append(expect.To, netip.AddrPortFrom(a, 0))
-				go keepHard(hard, birthdayPeers(theirs, g.Family), pkt, dur, stop)
+				go keepHard(hard, birthdayPeers(theirs, g.Family), key.short(DirToTarget), dur, stop)
 				window = max(window, dur+2*time.Second)
 				in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
 			}
@@ -299,7 +299,16 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 	}
 	expect.From = candIPs(theirs, targetHard)
 	all := append(append([]net.PacketConn(nil), socks...), hard...)
-	i, from, err := Await(ctx, all, expect, window+time.Second)
+	i, from, answer, err := await(ctx, all, expect, window+time.Second)
+	if err == nil {
+		// no check goes out any more; the target is told to go (bound to
+		// the address our checks were, or to where its packet came from)
+		close(stop)
+		if !answer.IsValid() {
+			answer = checkDst(from.AddrPort())
+		}
+		all[i].WriteTo(key.Packet(DirGo, answer), from)
+	}
 	if err != nil {
 		close(stop)
 		closeAllConns(hard, nil)
@@ -315,8 +324,10 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		for _, g := range gs {
 			g.Close()
 		}
-		return &Result{Sock: sock, Addr: from, Family: hardFam.Family, Kind: KindBirthday,
-			Ours: hardFam.Cands, Theirs: theirs, stop: stop}, nil
+		res := &Result{Sock: sock, Addr: from, Family: hardFam.Family, Kind: KindBirthday,
+			Ours: hardFam.Cands, Theirs: theirs, stop: stop}
+		res.once.Do(func() {}) // stopped already
+		return res, nil
 	}
 	closeAllConns(hard, nil)
 	win := fams[i]
@@ -329,8 +340,8 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 	if kind == "" && targetHard.IsValid() && from.AddrPort().Addr().Unmap() == targetHard {
 		kind = KindBirthday
 	}
-	// the other families' check packets stop with stop: they go to
-	// sockets now closed
-	return &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kind,
-		Ours: win.Cands, Theirs: theirs, stop: stop, release: win.Release}, nil
+	res := &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kind,
+		Ours: win.Cands, Theirs: theirs, stop: stop, release: win.Release}
+	res.once.Do(func() {}) // stopped already
+	return res, nil
 }

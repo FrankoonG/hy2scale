@@ -28,11 +28,11 @@
 //     filters are open). The initiator dials QUIC from that socket to that
 //     address.
 //
-// Check packets (check.go) are random bytes of random length carrying a MAC
-// keyed from the attempt's nonce, bound to their direction and
-// destination. A side takes them only from the addresses the other side
-// signalled. Peers of older protocols are refused (their packets had fixed
-// bytes).
+// Check packets (check.go) have the shape of QUIC short-header packets and
+// carry a MAC keyed from the attempt's nonce, bound to their direction and
+// destination: the initiator's checks are answered by the target, the
+// initiator tells it to go and dials. A side takes them only from the
+// addresses the other side signalled. Peers of older protocols are refused.
 package punch
 
 import (
@@ -117,8 +117,13 @@ type Msg struct {
 	From       string   `json:"from,omitempty"`       // punch: initiator's name
 	Reflectors []string `json:"reflectors,omitempty"` // punch: the target's reflectors
 	WindowMS   int      `json:"window_ms,omitempty"`
-	// V: the protocol version the initiator speaks (Version; a target
-	// refuses others).
+	// P: punch: the protocol the initiator speaks (Version; a target refuses
+	// others). V is left 0: a target of an older protocol takes the request
+	// for a one-mapping one without mappings and refuses it before it sends
+	// anything.
+	P int `json:"p,omitempty"`
+	// V: requests: the same as P (a target takes either); initiators send P
+	// only.
 	V        int      `json:"v,omitempty"`
 	Families []string `json:"families,omitempty"` // v2: families the initiator punches
 	Cands    []Cand   `json:"cands,omitempty"`    // v2: the initiator's candidates
@@ -182,10 +187,10 @@ type Reply struct {
 	CertSHA256 string `json:"cert_sha256,omitempty"`
 }
 
-// Version is the protocol version this package speaks: 4 = check packets
-// of random bytes and lengths (check.go). Older protocols (fixed magic
-// bytes, the nonce in clear, constrained first bytes) are not spoken.
-const Version = 4
+// Version is the protocol version this package speaks: 5 = check packets
+// shaped as QUIC short-header packets, answered by the target, the
+// initiator's go (check.go). Older protocols are not spoken.
+const Version = 5
 
 // Candidate kinds.
 const (

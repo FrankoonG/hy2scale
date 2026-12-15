@@ -20,11 +20,14 @@ type Target struct {
 	// Reflectors lists this side's reflectors for a request: the
 	// initiator's suggestions (req.Reflectors) first, never req.From.
 	ReflectorsFor func(req Msg) []Reflector
-	// Serve starts the hy2 listener for the initiator on socks (each one
-	// family), accepting token once (or the initiator's own credentials
-	// when Creds). token "" (a CredsOnly request): no token at all, only
-	// the initiator's own credentials. The returned channel closes when the listener is done
-	// (used or abandoned); Serve owns the sockets from then on.
+	// Serve starts the hy2 listener for the initiator on socks (one socket:
+	// the one its connection is starting to), accepting token once (or the
+	// initiator's own credentials when Creds). token "" (a CredsOnly
+	// request): no token at all, only the initiator's own credentials.
+	// Called only once the initiator's connection starts (nothing listens
+	// before: a socket nobody comes to is closed at the window's end). The
+	// returned channel closes when the listener is done (used or
+	// abandoned); Serve owns the sockets from then on.
 	Serve func(socks []net.PacketConn, token string, req Msg, window time.Duration) (done <-chan struct{}, err error)
 	// Creds: Serve also takes the initiator's own credentials.
 	Creds bool
@@ -62,7 +65,7 @@ func (t *Target) Handle(stream net.Conn) {
 // of the caller's own).
 func (t *Target) Answer(req Msg) Reply {
 	if t.Reflect != nil {
-		if IsReflectOp(req.Op) && t.Gate != nil && !t.Gate.AdmitReflect(t.Source) {
+		if IsReflectOp(req.Op) && t.Gate != nil && !t.Gate.AdmitReflect(t.gateKey()) {
 			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
 		}
 		if r, ok := t.Reflect.Serve(req); ok {
@@ -82,8 +85,8 @@ func (t *Target) Answer(req Msg) Reply {
 	}
 	// a malformed request takes nothing (no gate slot, no requester entry)
 	// (an initiator of an older protocol is told so: its check packets
-	// carried fixed bytes)
-	if req.V < Version {
+	// have another shape)
+	if req.P != Version && req.V != Version {
 		return Reply{Reason: "bad_request", Why: "version"}
 	}
 	pr, ok := parseV2(req, t.AllowLoopback)
@@ -118,21 +121,6 @@ func (t *Target) Answer(req Msg) Reply {
 		go func() { <-finished; release() }()
 	}
 	return reply
-}
-
-// until closes when done closes or d passes, whichever first.
-func until(done <-chan struct{}, d time.Duration) <-chan struct{} {
-	out := make(chan struct{})
-	go func() {
-		defer close(out)
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-done:
-		case <-t.C:
-		}
-	}()
-	return out
 }
 
 // Window is a request's check window (WindowMS): at least MinWindow, at
@@ -244,6 +232,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	var sprayTo netip.Addr
 	var spraySock net.PacketConn
 	var hardFam *Gathered
+	var hardPeers []*net.UDPAddr
 	releaseBirthday := func() {}
 	if req.Birthday && !bd.Disable {
 		switch {
@@ -262,15 +251,28 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 				reply.Spray = true
 			}
 		case req.NAT == nil || !req.NAT.Hard():
-			// we are hard, the initiator is not: many sockets of ours
+			// we are hard, the initiator is not: many sockets of ours, each
+			// sending to the initiator's mapping, only at the address its
+			// signalling comes from (never addresses a request merely names)
 			for _, g := range kept {
-				if g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 && len(birthdayPeers(theirs, g.Family)) > 0 {
-					if ap, err := netip.ParseAddrPort(g.Mapped[0]); err == nil && t.admitBirthday(&releaseBirthday) {
-						hardFam = g
-						reply.Hard = &Hard{IP: ap.Addr().Unmap().String()}
+				if !g.NAT.Random() || g.NAT.CGNAT || len(g.Mapped) == 0 {
+					continue
+				}
+				var peers []*net.UDPAddr
+				for _, a := range birthdayPeers(theirs, g.Family) {
+					if t.Observed.IsValid() && a.AddrPort().Addr().Unmap() == t.Observed.Unmap().WithZone("") {
+						peers = append(peers, a)
 					}
+				}
+				if len(peers) == 0 {
+					gt.logf("[punch] %q: no mapping at the requester's address (%v): no birthday sockets", req.From, t.Observed)
 					break
 				}
+				if ap, err := netip.ParseAddrPort(g.Mapped[0]); err == nil && t.admitBirthday(&releaseBirthday) {
+					hardFam, hardPeers = g, peers
+					reply.Hard = &Hard{IP: ap.Addr().Unmap().String()}
+				}
+				break
 			}
 		}
 	}
@@ -282,41 +284,72 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 		token = RandToken()
 	}
 	reply.Token = token
-	done, err := t.Serve(socks, token, req, window)
-	if err != nil {
-		for _, g := range kept {
-			g.Close()
-		}
-		releaseBirthday()
-		gt.logf("[punch] request from %q: listener: %v", req.From, err)
-		return Reply{Reason: "server"}, nil
+	base := t.Ctx
+	if base == nil {
+		base = context.Background()
 	}
-	pkt := key.packets(DirToInitiator)
+	// until the initiator's connection starts: a few packets of ours to open
+	// our NAT, answers to its checks; the birthday method's spray or sockets
+	stop := make(chan struct{})
 	for _, g := range kept {
-		go Spray(g.Sock, candAddrs(theirs, g.Family), pkt, window, done)
+		go opening(g.Sock, candAddrs(theirs, g.Family), key.packets(DirToInitiator), stop)
 	}
-	go func() {
-		<-done
-		for _, g := range kept {
-			g.Release()
-		}
-	}()
-	sprayed := until(done, window)
 	if spraySock != nil {
-		go func() {
-			defer releaseBirthday()
-			SprayRandom(spraySock, sprayTo.AsSlice(), key.packetsTo(DirToInitiator, netip.AddrPortFrom(sprayTo, 0)), bd.rate(), dur, done)
-		}()
+		go SprayRandom(spraySock, sprayTo.AsSlice(), key.packetsTo(DirToInitiator, netip.AddrPortFrom(sprayTo, 0)), bd.rate(), dur, stop)
 		gt.logf("[punch] %q is behind a hard NAT: spraying %s", req.From, sprayTo)
 	}
-	finished := sprayed
+	to := candPorts(cands)
+	all := append([]net.PacketConn(nil), socks...)
 	if hardFam != nil {
-		hardDone := t.hardListen(gt, hardFam, req, reply.Hard.IP, theirs, key, token, window)
-		finished = both(sprayed, hardDone)
-		go func() { <-hardDone; releaseBirthday() }()
-	} else if spraySock == nil {
-		releaseBirthday()
+		listen := gt.Listen
+		if listen == nil {
+			listen = DefaultListen
+		}
+		hard := openHard(listen, Network(hardFam.Family), bd.sockets())
+		gt.logf("[punch] %q: behind a hard NAT: %d sockets for the birthday method", req.From, len(hard))
+		go keepHard(hard, hardPeers, key.packets(DirToInitiator), dur, stop)
+		ip, _ := netip.ParseAddr(reply.Hard.IP)
+		to = append(to, netip.AddrPortFrom(ip, 0))
+		all = append(all, hard...)
 	}
+	from := candIPs(theirs)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer releaseBirthday()
+		i := answering(base, all, key, to, from, window)
+		close(stop)
+		var win net.PacketConn
+		if i >= 0 {
+			win = all[i]
+		}
+		var winFam *Gathered
+		for _, g := range kept {
+			if g.Sock == win {
+				winFam = g
+			} else {
+				g.Close()
+			}
+		}
+		closeAllConns(all[len(socks):], win)
+		if win == nil {
+			gt.logf("[punch] %q: nothing came", req.From)
+			return
+		}
+		done, err := t.Serve([]net.PacketConn{win}, token, req, window)
+		if err != nil {
+			gt.logf("[punch] request from %q: listener: %v", req.From, err)
+			win.Close()
+			if winFam != nil {
+				winFam.Release()
+			}
+			return
+		}
+		if winFam != nil {
+			go func() { <-done; winFam.Release() }()
+		}
+		gt.logf("[punch] %q connects", req.From)
+	}()
 	gt.logf("[punch] %q → us: ours %v, theirs %v", req.From, cands, theirs)
 	return reply, finished
 }
@@ -339,63 +372,6 @@ func (t *Target) gateKey() string {
 		return t.Key
 	}
 	return t.Source
-}
-
-// both closes when a and b have.
-func both(a, b <-chan struct{}) <-chan struct{} {
-	out := make(chan struct{})
-	go func() {
-		<-a
-		<-b
-		close(out)
-	}()
-	return out
-}
-
-// hardListen opens the birthday sockets of a hard target: each keeps its
-// filter open towards the initiator's candidates; the first that receives
-// the initiator's random-port spray is served and answers with check
-// packets, so the initiator learns its mapping. The returned channel closes
-// when the birthday sockets are done with.
-func (t *Target) hardListen(gt *Gatherer, g *Gathered, req Msg, hardIP string, theirs []Cand, key *CheckKey, token string, window time.Duration) <-chan struct{} {
-	listen := gt.Listen
-	if listen == nil {
-		listen = DefaultListen
-	}
-	bd := t.Birthday
-	dur := bd.duration()
-	hard := openHard(listen, Network(g.Family), bd.sockets())
-	gt.logf("[punch] %q: behind a hard NAT: %d sockets for the birthday method", req.From, len(hard))
-	stop := make(chan struct{})
-	// only towards the easy side's mappings, never its other candidates
-	go keepHard(hard, birthdayPeers(theirs, g.Family), key.packets(DirToInitiator), dur, stop)
-	base := t.Ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ip, _ := netip.ParseAddr(hardIP)
-	expect := Expect{Key: key, Dir: DirToTarget, To: append(candPorts(g.Cands), netip.AddrPortFrom(ip, 0)),
-		From: candIPs(theirs)}
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		i, from, err := Await(base, hard, expect, dur+2*time.Second)
-		close(stop)
-		if err != nil {
-			closeAllConns(hard, nil)
-			return
-		}
-		sock := hard[i]
-		closeAllConns(hard, sock)
-		done, err := t.Serve([]net.PacketConn{sock}, token, req, window)
-		if err != nil {
-			sock.Close()
-			return
-		}
-		gt.logf("[punch] %q: birthday hit from %s", req.From, from)
-		Spray(sock, []*net.UDPAddr{from}, key.packets(DirToInitiator), 5*time.Second, done)
-	}()
-	return finished
 }
 
 func contains(ss []string, s string) bool {

@@ -13,6 +13,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -22,6 +23,8 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,10 +184,10 @@ type punchManager struct {
 }
 
 func newPunchManager(a *App) *punchManager {
-	// UPnP mappings carry a tag of this node (stable across restarts): a
-	// cleanup never removes another instance's on the same LAN address
-	tag := sha256.Sum256([]byte("hy2scale portmap " + a.store.Get().NodeID))
-	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog, Instance: hex.EncodeToString(tag[:4])}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
+	// UPnP mappings carry a tag of this install (random, kept across
+	// restarts; nothing a router shows ties it to the node): a cleanup never
+	// removes another instance's on the same LAN address
+	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog, Instance: PortmapTag(a.dataDir)}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
 	a.node.SetPunchHandler(m.serve)
 	a.node.SetReflectHandler(m.serveReflect)
 	return m
@@ -327,6 +330,9 @@ func (m *punchManager) serve(stream net.Conn) {
 			if err != nil {
 				log.Printf("[punch] request from %q: punch interface %q: %v", req.From, cfg.PunchBind, err)
 				return "bind"
+			}
+			if certHash == "" {
+				return "server" // no certificate to serve the punched connection with
 			}
 			return ""
 		},
@@ -495,7 +501,7 @@ func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certifi
 	}
 	var srvs []server
 	for _, sock := range socks {
-		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl, true)
+		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl)
 		if err != nil {
 			cancel()
 			for _, s := range srvs {
@@ -944,7 +950,8 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 		return
 	}
 	r, ok := punch.Reply{}, false
-	if _, source := streamSource(stream); !m.gate.AdmitReflect(source) {
+	// the requester's identity (the user, the node, else its address)
+	if key, _ := PunchRequester(stream, m.a.node.PeerNameAt, punch.Msg{}); !m.gate.AdmitReflect(key) {
 		r, ok = punch.Reply{Reason: punch.ErrRefused.Error(), Why: "busy"}, true
 	} else {
 		r, ok = m.refl.Serve(req)
@@ -953,4 +960,28 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 		r = punch.Reply{Reason: "bad_request"}
 	}
 	punch.WriteReply(stream, r)
+}
+
+// PortmapTag: this install's tag for its router port mappings: 4 random
+// bytes in hex, kept in <data>/portmap.tag (a new one per run without a
+// data directory).
+func PortmapTag(dataDir string) string {
+	path := ""
+	if dataDir != "" {
+		path = filepath.Join(dataDir, "portmap.tag")
+		if b, err := os.ReadFile(path); err == nil {
+			if s := strings.TrimSpace(string(b)); len(s) == 8 {
+				if _, err := hex.DecodeString(s); err == nil {
+					return s
+				}
+			}
+		}
+	}
+	var b [4]byte
+	rand.Read(b[:])
+	tag := hex.EncodeToString(b[:])
+	if path != "" {
+		os.WriteFile(path, []byte(tag+"\n"), 0o600)
+	}
+	return tag
 }

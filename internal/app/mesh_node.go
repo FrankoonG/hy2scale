@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -47,6 +48,10 @@ type meshNode struct {
 	// ranges overlap the host's addresses or routes)
 	refusedMu sync.Mutex
 	refused   map[string]string
+
+	// names: the dialled nodes' host names as last resolved (host check)
+	namesMu sync.Mutex
+	names   map[string]resolvedName
 }
 
 // MeshRangeConflict: a network's range overlaps an address or route the
@@ -190,14 +195,18 @@ func AddrPrefixes(addrs []netip.Addr) []netip.Prefix {
 
 // protectedPrefixes: addresses the host depends on whatever route reaches
 // them (a default one too): no member network may take them over. The
-// system's resolvers, and the addresses of the nodes it dials (their
-// literal IPs; host names resolved, at most 32).
+// system's resolvers, this node's own (its dns setting, as an exit), and
+// the addresses of the nodes it dials (their literal IPs; host names
+// resolved, at most maxProtectedNames).
 func (m *meshNode) protectedPrefixes(ctx context.Context) []netip.Prefix {
 	var addrs []netip.Addr
 	for _, f := range []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"} {
 		if b, err := os.ReadFile(f); err == nil {
 			addrs = append(addrs, ParseResolvConf(string(b))...)
 		}
+	}
+	for _, u := range m.a.exitDNSUpstreams() {
+		addrs = append(addrs, u.Addr())
 	}
 	var names []string
 	add := func(dial string) {
@@ -210,7 +219,7 @@ func (m *meshNode) protectedPrefixes(ctx context.Context) []netip.Prefix {
 		}
 		if a, err := netip.ParseAddr(host); err == nil {
 			addrs = append(addrs, a)
-		} else if !slices.Contains(names, host) && len(names) < 32 {
+		} else if !slices.Contains(names, host) && len(names) < maxProtectedNames {
 			names = append(names, host)
 		}
 	}
@@ -226,21 +235,72 @@ func (m *meshNode) protectedPrefixes(ctx context.Context) []netip.Prefix {
 			add(s)
 		}
 	}
-	if len(names) > 0 {
-		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		for _, n := range names {
-			if ips, err := net.DefaultResolver.LookupNetIP(rctx, "ip", n); err == nil {
-				addrs = append(addrs, ips...)
-			}
+	addrs = append(addrs, m.resolveNames(ctx, names)...)
+	return AddrPrefixes(addrs)
+}
+
+// resolveNames: the addresses of names, each looked up at most every five
+// minutes (16 at once, 5 s in all).
+func (m *meshNode) resolveNames(ctx context.Context, names []string) []netip.Addr {
+	m.namesMu.Lock()
+	if m.names == nil {
+		m.names = map[string]resolvedName{}
+	}
+	var stale []string
+	for _, n := range names {
+		if r, ok := m.names[n]; !ok || time.Since(r.at) > 5*time.Minute {
+			stale = append(stale, n)
 		}
+	}
+	m.namesMu.Unlock()
+	if len(stale) > 0 {
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 16)
+		for _, n := range stale {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				ips, err := net.DefaultResolver.LookupNetIP(rctx, "ip", n)
+				if err != nil {
+					return
+				}
+				m.namesMu.Lock()
+				m.names[n] = resolvedName{ips: ips, at: time.Now()}
+				m.namesMu.Unlock()
+			}()
+		}
+		wg.Wait()
 		cancel()
 	}
-	return AddrPrefixes(addrs)
+	m.namesMu.Lock()
+	defer m.namesMu.Unlock()
+	var out []netip.Addr
+	for _, n := range names {
+		out = append(out, m.names[n].ips...)
+	}
+	for n := range m.names {
+		if !slices.Contains(names, n) {
+			delete(m.names, n)
+		}
+	}
+	return out
+}
+
+type resolvedName struct {
+	ips []netip.Addr
+	at  time.Time
 }
 
 // meshRecheck: how often a running data plane checks the host again (a
 // VPN coming up, a new route, another resolver).
-const meshRecheck = time.Minute
+const meshRecheck = 15 * time.Second
+
+// maxProtectedNames: the host names of dialled nodes resolved for the
+// check.
+const maxProtectedNames = 256
 
 // interfacePrefixes: the prefixes of the host's interface addresses, the
 // interface own left out.
@@ -318,6 +378,9 @@ type meshRunKey struct {
 	prefix4, pref6 netip.Prefix
 }
 
+// localMemberSeq numbers this node's own memberships of its hub.
+var localMemberSeq atomic.Uint64
+
 // nodeMeshRoom joins rooms of this node's own hub in-process.
 type nodeMeshRoom struct {
 	ctx context.Context
@@ -326,7 +389,10 @@ type nodeMeshRoom struct {
 
 func (r nodeMeshRoom) Join(ctx context.Context, id mesh.RoomID) (mesh.MemberStream, error) {
 	local, remote := net.Pipe()
-	go r.hub.Serve(r.ctx, local)
+	// each membership of this node's own is an owner of its own: they never
+	// share one budget or one room's seats (a pipe shows no address)
+	owner := "local:" + strconv.FormatUint(localMemberSeq.Add(1), 10)
+	go r.hub.ServeAs(r.ctx, local, owner)
 	return mesh.JoinCoreRoom(ctx, id, remote)
 }
 

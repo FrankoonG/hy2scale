@@ -115,7 +115,7 @@ func Dial(ctx context.Context, cfg Config) (*Session, error) {
 		TLSConfig:   tc,
 		QUICConfig: hyclient.QUICConfig{
 			InitialStreamReceiveWindow: 8 << 20, MaxStreamReceiveWindow: 8 << 20,
-			InitialConnectionReceiveWindow: 16 << 20, MaxConnectionReceiveWindow: 16 << 20,
+			InitialConnectionReceiveWindow: 20 << 20, MaxConnectionReceiveWindow: 20 << 20, // stock hysteria's
 		},
 		BandwidthConfig: hyclient.BandwidthConfig{MaxTx: tx, MaxRx: rx},
 	})

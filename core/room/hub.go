@@ -26,12 +26,13 @@ type Limits struct {
 	Queue int
 	// Memory: bytes the hub holds queued for all members (default 64 MiB).
 	// A data frame's payload is counted once however many members it waits
-	// for. Past it data frames are dropped; join and leave notices have a
+	// for. Past it data frames are dropped, except for owners holding less
+	// than a quarter of Queue, and join and leave notices: they have a
 	// reserve of a quarter more (past that the member owed one is dropped).
 	Memory int
-	// OwnerMemory: bytes the frames one owner sent may hold queued in the
-	// whole hub (default Memory / 16); past it that owner's frames are
-	// dropped, nobody else's.
+	// OwnerMemory: bytes waiting for one owner's members in the whole hub
+	// (default Memory / 16), whoever sent them; past it frames for that
+	// owner's members are dropped, nobody else's.
 	OwnerMemory int
 	// WriteTimeout: a member that takes longer to take one frame is dropped
 	// (default 15 s): a member that stops reading never pins its queue.
@@ -43,9 +44,11 @@ type Limits struct {
 	MinRate     int
 	StallWindow time.Duration
 	// OwnerRooms: memberships one owner (a user, or the address a stream
-	// comes from) holds on the node at once (default Rooms / 8); OwnerMembers:
-	// ... in one room (default Members / 4). One client cannot take every
-	// room, nor every place in one.
+	// comes from, IPv6 by its /64) holds on the node at once (default
+	// Rooms / 32); OwnerMembers: ... in one room (default Members / 4). One
+	// client cannot take every room, nor every place in one. Once half the
+	// rooms exist, only owners with few memberships (OwnerRooms / 8) open
+	// new ones.
 	OwnerRooms, OwnerMembers int
 	// Keepalive: a member that was sent nothing for this long gets a
 	// KindPing (default 25 s).
@@ -81,7 +84,7 @@ func (l Limits) withDefaults() Limits {
 		l.StallWindow = 20 * time.Second
 	}
 	if l.OwnerRooms <= 0 {
-		l.OwnerRooms = max(l.Rooms/8, 1)
+		l.OwnerRooms = max(l.Rooms/32, 1)
 	}
 	if l.OwnerMembers <= 0 {
 		l.OwnerMembers = max(l.Members/4, 1)
@@ -125,7 +128,7 @@ type Hub struct {
 // owner is what one owner holds on the hub.
 type owner struct {
 	members int          // memberships (under Hub.mu)
-	usage   atomic.Int64 // bytes its frames hold queued
+	usage   atomic.Int64 // bytes waiting for its members
 }
 
 type hubRoom struct {
@@ -152,11 +155,10 @@ type member struct {
 }
 
 // payload is one data frame's bytes, shared by every member it waits for:
-// held in memory once, counted once (to the hub and to its sender).
+// held in memory once, counted once to the hub.
 type payload struct {
 	b    []byte
 	refs atomic.Int32 // queue entries holding it
-	from *owner
 }
 
 type outFrame struct {
@@ -202,8 +204,8 @@ func Refuse(c net.Conn, reason string) {
 }
 
 // Owner is who a stream's memberships count against: the user of a node
-// access client, else the IP the stream comes from (its remote address as
-// a whole when it has no IP).
+// access client, else the IP the stream comes from, an IPv6 one by its /64
+// (its remote address as a whole when it has no IP).
 func Owner(c net.Conn) string {
 	if id, ok := c.(interface{ AuditIdentity() (string, string) }); ok {
 		if _, user := id.AuditIdentity(); user != "" {
@@ -215,7 +217,13 @@ func Owner(c net.Conn) string {
 		return ""
 	}
 	if ap, err := netip.ParseAddrPort(ra.String()); err == nil {
-		return "ip:" + ap.Addr().Unmap().WithZone("").String()
+		ip := ap.Addr().Unmap().WithZone("")
+		if ip.Is6() {
+			// one site has a /64 of addresses: they are one owner
+			p, _ := ip.Prefix(64)
+			return "ip:" + p.String()
+		}
+		return "ip:" + ip.String()
 	}
 	return "addr:" + ra.String()
 }
@@ -285,7 +293,11 @@ func (h *Hub) join(id ID, m *member) ([]Tag, string) {
 	}
 	r := h.rooms[id]
 	if r == nil {
-		if len(h.rooms) >= h.lim.Rooms {
+		held := 0
+		if o != nil {
+			held = o.members
+		}
+		if len(h.rooms) >= h.lim.Rooms || len(h.rooms) >= h.lim.Rooms/2 && held >= max(h.lim.OwnerRooms/8, 1) {
 			return nil, ReasonLimit
 		}
 		r = &hubRoom{members: map[Tag]*member{}, owners: map[string]int{}}
@@ -352,7 +364,7 @@ func (h *Hub) forward(id ID, from *member, to Tag, p []byte) {
 	if r == nil || from.own == nil {
 		return
 	}
-	f := outFrame{kind: KindData, tag: from.tag, pl: &payload{b: p, from: from.own}}
+	f := outFrame{kind: KindData, tag: from.tag, pl: &payload{b: p}}
 	if to != Broadcast {
 		if o := r.members[to]; o != nil && to != from.tag {
 			o.push(h, f)
@@ -366,36 +378,41 @@ func (h *Hub) forward(id ID, from *member, to Tag, p []byte) {
 	}
 }
 
-// charge counts a frame's queue entry, and its payload when it is the
-// first entry holding it, against the hub and the sender; ok = false
-// (nothing counted): over the hub's memory or the sender's budget.
-func (h *Hub) charge(f outFrame) bool {
+// ownerFloor: what an owner may hold queued past the hub's Memory (up to a
+// quarter more): members that keep up never lose frames because others
+// filled the hub.
+func (h *Hub) ownerFloor() int64 { return int64(h.lim.Queue / 4) }
+
+// charge counts one queue entry of data frame f for a member of owner o:
+// to o, the entry in full (OwnerMemory bounds what an owner's members leave
+// waiting, whoever sent it); to the hub, the entry and its payload when it
+// is the first entry holding it. ok = false (nothing counted): over o's
+// budget, or over the hub's memory and past o's floor.
+func (h *Hub) charge(o *owner, f outFrame) bool {
 	pl := f.pl
 	first := pl.refs.Add(1) == 1
 	n := int64(frameOverhead)
 	if first {
 		n += int64(len(pl.b))
 	}
-	if pl.from.usage.Load()+n > int64(h.lim.OwnerMemory) || h.queued.Load()+n > int64(h.lim.Memory) {
+	mine := o.usage.Load() + int64(frameCost(f))
+	total := h.queued.Load() + n
+	if mine > int64(h.lim.OwnerMemory) ||
+		total > int64(h.lim.Memory) && (mine > h.ownerFloor() || total > int64(h.lim.Memory+h.lim.Memory/4)) {
 		if pl.refs.Add(-1) == 0 && !first {
 			// the entries holding it left meanwhile: its bytes go
-			h.uncharge(pl, int64(len(pl.b)))
+			h.queued.Add(-int64(len(pl.b)))
 		}
 		return false
 	}
-	pl.from.usage.Add(n)
+	o.usage.Add(int64(frameCost(f)))
 	h.queued.Add(n)
 	return true
 }
 
-func (h *Hub) uncharge(pl *payload, n int64) {
-	pl.from.usage.Add(-n)
-	h.queued.Add(-n)
-}
-
-// discharge gives back what one queue entry of f counted (written or given
-// up).
-func (h *Hub) discharge(f outFrame) {
+// discharge gives back what one queue entry of f, for a member of owner
+// o, counted (written or given up).
+func (h *Hub) discharge(o *owner, f outFrame) {
 	switch {
 	case f.kind == kindNone:
 		return // given back when taken back
@@ -403,11 +420,12 @@ func (h *Hub) discharge(f outFrame) {
 		h.queued.Add(-frameOverhead)
 		return
 	}
+	o.usage.Add(-int64(frameCost(f)))
 	n := int64(frameOverhead)
 	if f.pl.refs.Add(-1) == 0 {
 		n += int64(len(f.pl.b))
 	}
-	h.uncharge(f.pl, n)
+	h.queued.Add(-n)
 }
 
 // push queues f for m. A data frame over m's queue or a memory budget is
@@ -437,7 +455,7 @@ func (m *member) push(h *Hub, f outFrame) {
 	ok := m.queued+cost <= h.lim.Queue
 	if ok {
 		if f.kind == KindData {
-			ok = h.charge(f)
+			ok = h.charge(m.own, f)
 		} else if ok = h.queued.Load()+frameOverhead <= int64(h.lim.Memory+h.lim.Memory/4); ok {
 			h.queued.Add(frameOverhead)
 		}
@@ -568,7 +586,7 @@ func (m *member) release(h *Hub, f outFrame) {
 	m.mu.Lock()
 	m.queued -= frameCost(f)
 	m.mu.Unlock()
-	h.discharge(f)
+	h.discharge(m.own, f)
 }
 
 // close ends m: its stream closes and whatever waits for it is given back
@@ -580,7 +598,7 @@ func (m *member) close(h *Hub) {
 		for _, f := range m.queue {
 			if f.kind != kindNone {
 				m.queued -= frameCost(f)
-				h.discharge(f)
+				h.discharge(m.own, f)
 			}
 		}
 		m.queue, m.joins = nil, nil

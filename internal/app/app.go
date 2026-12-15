@@ -1577,7 +1577,7 @@ func (a *App) startServer(ctx context.Context, sc *ServerConfig) error {
 	setPortHopRedirect(sc.Listen)
 	authImpl := &hy2Auth{app: a, sysPassword: sc.Password}
 	a.serverCert.Store(&cert)
-	hyServer, err := a.newHy2Server(ctx, conn, cert, authImpl, authImpl, false)
+	hyServer, err := a.newHy2Server(ctx, conn, cert, authImpl, authImpl)
 	if err != nil {
 		conn.Close()
 		return err
@@ -1591,14 +1591,11 @@ func (a *App) startServer(ctx context.Context, sc *ServerConfig) error {
 // newHy2Server builds the node's hy2 server over conn (core/server): the
 // main listener, or a punched socket serving one peer. Users' streams are
 // served by nodeOutbound.
-// punched: a punched route's listener (no stateless resets: its socket also
-// takes the initiator's check packets).
 func (a *App) newHy2Server(ctx context.Context, conn net.PacketConn, cert tls.Certificate,
-	auth hyserver.Authenticator, events server.ConnEvents, punched bool) (hyserver.Server, error) {
+	auth hyserver.Authenticator, events server.ConnEvents) (hyserver.Server, error) {
 	return server.New(ctx, a.node, a.exit, server.Config{
 		Conn: conn, Cert: cert, Auth: auth, Events: events,
-		BBRProfile:       a.store.Get().BBRProfile,
-		NoStatelessReset: punched,
+		BBRProfile: a.store.Get().BBRProfile,
 		Users:      &nodeOutbound{app: a, node: a.node, ctx: ctx},
 		LocalTCP: a.relayLocalTCP,
 		Access:   accessGrants{a},
@@ -1753,15 +1750,15 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 			Auth:        password,
 			TLSConfig:   tlsCfg,
 			QUICConfig: hyclient.QUICConfig{
-				// See server-side comment at NewServer for why these are 8/16 MB
+				// See server-side comment at NewServer for why these are 8/20 MB
 				// rather than 64/128 MB. The client side must match: a small
 				// receive window on the server is only useful if the *peer's*
 				// (i.e. our outbound) receive window is also small, otherwise
 				// the chain still over-buffers in the other direction.
 				InitialStreamReceiveWindow:     8388608,
 				MaxStreamReceiveWindow:         8388608,
-				InitialConnectionReceiveWindow: 16777216,
-				MaxConnectionReceiveWindow:     16777216,
+				InitialConnectionReceiveWindow: 20971520,
+				MaxConnectionReceiveWindow:     20971520,
 			},
 			CongestionConfig: hyclient.CongestionConfig{
 				BBRProfile: a.bbrProfile(cl),
@@ -1912,14 +1909,14 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 	maxTx, maxRx := bandwidthOf(cl)
 
 	// QUIC windows. Defaults match the server-side hy2 listener
-	// (8 MB stream / 16 MB connection) — see the comment on
+	// (8 MB stream / 20 MB connection) — see the comment on
 	// hyserver.QUICConfig above. Per-peer overrides via cl.InitStreamWindow
 	// etc. let an operator restore the old 64 MB behaviour for a
 	// specific high-BDP link if needed.
 	isw := uint64(8388608)  // 8MB
 	msw := uint64(8388608)
-	icw := uint64(16777216) // 16MB
-	mcw := uint64(16777216)
+	icw := uint64(20971520) // 20MB, stock hysteria's
+	mcw := uint64(20971520)
 	if cl.InitStreamWindow > 0 {
 		isw = uint64(cl.InitStreamWindow)
 	}

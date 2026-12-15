@@ -66,10 +66,6 @@ type Config struct {
 	// BBRProfile: the BBR profile the server sends with to a client that
 	// asked for no Brutal rate ("" = standard).
 	BBRProfile string
-	// NoStatelessReset: never answer a packet of no connection with a
-	// stateless reset (a punched socket also takes the other side's check
-	// packets, random bytes: none may draw an answer).
-	NoStatelessReset bool
 }
 
 // New builds the server; ctx bounds the streams it serves.
@@ -80,16 +76,16 @@ func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyser
 		TLSConfig:   hyserver.TLSConfig{Certificates: []tls.Certificate{cfg.Cert}},
 		EventLogger: &events{cfg.Events},
 		QUICConfig: hyserver.QUICConfig{
-			// 8 MB stream / 16 MB connection, smaller than upstream hy2 on
-			// purpose: every hop of a relay chain holds its own window, so
-			// large windows pre-acknowledge far more than the slowest link
-			// carries before it pushes back.
+			// 8 MB stream / 20 MB connection, stock hysteria's (the client's
+			// transport parameters are readable in its Initial; these match the
+			// client's), not larger: every hop of a relay chain holds its own
+			// window, so large windows pre-acknowledge far more than the slowest
+			// link carries before it pushes back.
 			InitialStreamReceiveWindow:     8388608,
 			MaxStreamReceiveWindow:         8388608,
-			InitialConnectionReceiveWindow: 16777216,
-			MaxConnectionReceiveWindow:     16777216,
+			InitialConnectionReceiveWindow: 20971520,
+			MaxConnectionReceiveWindow:     20971520,
 			MaxIncomingStreams:             4096,
-			DisableStatelessReset:          cfg.NoStatelessReset,
 		},
 		Authenticator:    cfg.Auth,
 		Outbound:         ob,

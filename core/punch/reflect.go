@@ -14,8 +14,6 @@ import (
 	"time"
 
 	hyclient "github.com/apernet/hysteria/core/v2/client"
-
-	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
 // ---------------------------------------------------------------- signalling
@@ -91,9 +89,6 @@ func RandToken() string {
 type Reflect struct {
 	mu     sync.Mutex
 	probes map[string]*probeWait
-	// seen: addresses probes came from lately (probe_back answers only
-	// those: never a packet to an address someone merely names)
-	seen map[string]time.Time
 }
 
 type probeWait struct {
@@ -136,61 +131,8 @@ func (r *Reflect) Observe(auth string, addr net.Addr) bool {
 		case p.addr <- addr.String():
 		default:
 		}
-		r.mu.Lock()
-		if r.seen == nil {
-			r.seen = map[string]time.Time{}
-		}
-		now := time.Now()
-		for k, at := range r.seen {
-			if now.Sub(at) > 30*time.Second {
-				delete(r.seen, k)
-			}
-		}
-		if len(r.seen) < 1024 {
-			r.seen[addr.String()] = now
-		}
-		r.mu.Unlock()
 	}
 	return true
-}
-
-// probeBack sends three check packets with nonce to addr from a socket of
-// its own (another port than the hy2 one the probe went to): whether they
-// arrive tells the prober its NAT's filtering. Only to an address a probe
-// came from within 30 s.
-func (r *Reflect) probeBack(addr, nonce string, v int) Reply {
-	r.mu.Lock()
-	at, ok := r.seen[addr]
-	r.mu.Unlock()
-	if !ok || time.Since(at) > 30*time.Second || nonce == "" {
-		return Reply{Reason: "not_seen"}
-	}
-	ap, err := netip.ParseAddrPort(addr)
-	if err != nil {
-		return Reply{Reason: "bad_request"}
-	}
-	ap = checkDst(ap)
-	key, err := NewCheckKey(nonce)
-	if err != nil || v < Version {
-		return Reply{Reason: "bad_request"}
-	}
-	network := "udp4"
-	if !ap.Addr().Is4() {
-		network = "udp6"
-	}
-	sock, err := sockmark.ListenUDP(network, nil)
-	if err != nil {
-		return Reply{Reason: "socket"}
-	}
-	ua := net.UDPAddrFromAddrPort(ap)
-	go func() {
-		defer sock.Close()
-		for i, n := 0, 2+randN(3); i < n; i++ {
-			sock.WriteTo(key.Packet(DirProbeBack, ap), ua)
-			time.Sleep(jitter(60 * time.Millisecond))
-		}
-	}()
-	return Reply{OK: true, V: Version}
 }
 
 // Wait returns the address the token's login came from.
@@ -216,11 +158,11 @@ func (r *Reflect) Wait(tok string, d time.Duration) (string, bool) {
 
 // IsReflectOp reports whether op is a reflector request (Reflect.Serve).
 func IsReflectOp(op string) bool {
-	return op == "probe_token" || op == "probe_result" || op == "probe_back"
+	return op == "probe_token" || op == "probe_result"
 }
 
 // Serve answers the reflector's requests (probe_token, probe_result,
-// probe_back); ok = false: req is something else.
+// ok = false: req is something else (probe_back is no longer served).
 func (r *Reflect) Serve(req Msg) (Reply, bool) {
 	switch req.Op {
 	case "probe_token":
@@ -230,8 +172,6 @@ func (r *Reflect) Serve(req Msg) (Reply, bool) {
 			return Reply{OK: true, Addr: addr}, true
 		}
 		return Reply{Reason: "no_probe"}, true
-	case "probe_back":
-		return r.probeBack(req.Addr, req.Nonce, req.V), true
 	}
 	return Reply{}, false
 }

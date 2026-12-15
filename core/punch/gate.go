@@ -16,9 +16,16 @@ import (
 // The requester key must be an authenticated identity: a name a request
 // merely carries can be changed at every request.
 type Gate struct {
-	Active    int           // requests punching at once (default 16)
-	PerSource int           // ... from one source address (default 8)
-	PerKey    int           // ... by one requester (default 4)
+	// Active: requests punching at once (default 16). A requester holding
+	// none may take any free slot; one holding some takes another only
+	// while more than half are free (and within PerKey and PerSource): a
+	// few requesters never hold every slot, it takes as many identities.
+	Active int
+	// PerSource: requests of requesters already punching from one source
+	// address (default 8); requesters new to the gate may go on up to three
+	// quarters of Active from one source (users behind one gateway).
+	PerSource int
+	PerKey    int           // requests by one requester at once (default 4)
 	Every     time.Duration // a requester's rate: one request per Every (default 5 s)
 	Burst     int           // ... after a burst of this many (default 6)
 	Birthday  int           // birthday attempts at once (default 2)
@@ -29,8 +36,8 @@ type Gate struct {
 	// after a burst of 2 (default 1 min)
 	BirthdayEvery time.Duration
 	// ReflectEvery, ReflectBurst: reflector requests (probe_token,
-	// probe_result, probe_back) from one source: one per ReflectEvery
-	// after a burst of ReflectBurst (default 250 ms, 32)
+	// probe_result) of one requester: one per ReflectEvery after a burst of
+	// ReflectBurst (default 250 ms, 32)
 	ReflectEvery time.Duration
 	ReflectBurst int
 
@@ -94,7 +101,7 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		g.total = refill(g.total, g.totalAt, now, totalEvery, 2*active)
 	}
 	g.totalAt = now
-	if g.active >= active || g.sources[source] >= perSource || g.total < 1 {
+	if g.active >= active || g.total < 1 {
 		return nil, false
 	}
 	k := g.keys[key]
@@ -102,7 +109,14 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		k.tokens = refill(k.tokens, k.at, now, every, burst)
 		k.at = now
 	}
-	if k != nil && (k.active >= perKey || k.tokens < 1) {
+	if k != nil && k.tokens < 1 {
+		return nil, false
+	}
+	if k != nil && k.active > 0 {
+		if k.active >= perKey || active-g.active <= active/2 || g.sources[source] >= perSource {
+			return nil, false
+		}
+	} else if g.sources[source] >= max(perSource, active*3/4) {
 		return nil, false
 	}
 	if k == nil {

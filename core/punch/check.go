@@ -17,29 +17,41 @@ import (
 	"time"
 )
 
-// Check packets. Each one is a datagram of random bytes and random length:
-// a random salt, then a MAC over the direction, the destination address
-// the sender sent it to and the salt, keyed from the attempt's nonce. No
-// byte is fixed or constrained and lengths spread over a wide range: an
-// observer sees opaque datagrams. The nonce only travels in signalling, so
-// a packet can be neither read, forged nor moved to another destination by
-// a party on the UDP path, and the two directions never carry the same
-// bytes. A hy2 server owning the socket drops them (a QUIC-looking one is
-// of no connection or of an unknown version and under 1200 bytes); it must
-// not answer them with stateless resets (core/server.Config.
-// NoStatelessReset). Every packet is shorter than a QUIC Initial.
+// Check packets have the shape of QUIC 1-RTT (short header) packets: the
+// first byte has the header form bit clear and the fixed bit set (the other
+// bits as header protection leaves them: random), then a connection ID
+// fixed for the attempt and its direction, then random bytes and a MAC over
+// the direction, the address the packet is bound to and every byte before
+// the MAC, keyed from the attempt's nonce. The nonce only travels in
+// signalling, so a packet can be neither read, forged nor moved to another
+// destination by a party on the UDP path, and the two directions never
+// carry the same bytes.
+//
+// The exchange is a challenge and response, like QUIC's path validation:
+// the initiator sends checks (padded like path challenges) and the target
+// answers each with one of the same size from the socket it came to; the
+// target sends a few short ones of its own first, to open its NAT for the
+// initiator. The initiator stops at the first answer, tells the target to
+// go and dials; nothing more is sent on the punched flow.
 
 // Check packet directions (part of the MAC).
 const (
-	DirToTarget    byte = 1 // initiator → target
-	DirToInitiator byte = 2 // target → initiator
-	DirProbeBack   byte = 3 // reflector → prober (probe_back)
+	DirToTarget    byte = 1 // initiator → target (checks)
+	DirToInitiator byte = 2 // target → initiator (unsolicited: opening its NAT)
+	DirGo          byte = 4 // initiator → target: the connection follows
+	DirResponse    byte = 5 // target → initiator: the answer to a check
 )
 
 const (
 	checkMAC    = 16
-	checkMinLen = 24
-	checkMaxLen = 240
+	checkCID    = 8
+	checkMinLen = 1 + checkCID + 8 + checkMAC
+	checkMaxLen = 1252
+	// sizes: checks and go are padded like QUIC path challenges; the
+	// target's own and the birthday method's are short
+	checkPadMin   = 1200
+	checkShortMin = 40
+	checkShortMax = 160
 )
 
 // CheckKey keys the check packets of one attempt.
@@ -53,7 +65,7 @@ func NewCheckKey(nonce string) (*CheckKey, error) {
 	if err != nil || len(nb) < 16 {
 		return nil, errors.New("punch: bad nonce")
 	}
-	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 4", 32)
+	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 5", 32)
 	if err != nil {
 		return nil, err
 	}
@@ -64,14 +76,27 @@ func checkDst(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().Unmap().WithZone(""), a.Port())
 }
 
-func (k *CheckKey) mac(dir byte, dst netip.AddrPort, salt []byte) []byte {
+func (k *CheckKey) mac(dir byte, dst netip.AddrPort, body []byte) []byte {
 	m := hmac.New(sha256.New, k.k[:])
 	ip := dst.Addr().As16()
 	m.Write([]byte{dir})
 	m.Write(ip[:])
 	m.Write([]byte{byte(dst.Port() >> 8), byte(dst.Port())})
-	m.Write(salt)
+	m.Write(body)
 	return m.Sum(nil)[:checkMAC]
+}
+
+// cid: the connection ID of the attempt's packets towards one side.
+func (k *CheckKey) cid(dir byte) []byte {
+	toTarget := dir == DirToTarget || dir == DirGo
+	m := hmac.New(sha256.New, k.k[:])
+	m.Write([]byte("cid"))
+	if toTarget {
+		m.Write([]byte{1})
+	} else {
+		m.Write([]byte{2})
+	}
+	return m.Sum(nil)[:checkCID]
 }
 
 // randN is a uniform random number in [0, n).
@@ -81,29 +106,50 @@ func randN(n int) int {
 	return int(binary.BigEndian.Uint64(b[:]) % uint64(n))
 }
 
-// Packet is a check packet of dir sent to dst (a birthday spray's: the hard
-// side's IP with port 0, whichever port it goes to).
-func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
-	size := checkMinLen + randN(checkMaxLen-checkMinLen+1)
+// randSize: a size in [lo, hi].
+func randSize(lo, hi int) int { return lo + randN(hi-lo+1) }
+
+// PacketSized is a check packet of dir bound to dst (a birthday spray's:
+// the hard side's IP with port 0, whichever port it goes to) of size bytes
+// (within the packets' bounds).
+func (k *CheckKey) PacketSized(dir byte, dst netip.AddrPort, size int) []byte {
+	size = min(max(size, checkMinLen), checkMaxLen)
 	pkt := make([]byte, size)
-	salt := pkt[:size-checkMAC]
-	rand.Read(salt)
-	copy(pkt[size-checkMAC:], k.mac(dir, checkDst(dst), salt))
+	rand.Read(pkt[:size-checkMAC])
+	pkt[0] = 0x40 | pkt[0]&0x3f // short header, fixed bit
+	copy(pkt[1:1+checkCID], k.cid(dir))
+	copy(pkt[size-checkMAC:], k.mac(dir, checkDst(dst), pkt[:size-checkMAC]))
 	return pkt
 }
 
-// Verify reports whether b is a check packet of dir sent to one of to.
-func (k *CheckKey) Verify(b []byte, dir byte, to []netip.AddrPort) bool {
-	if len(b) < checkMinLen || len(b) > checkMaxLen {
-		return false
+// Packet is a check packet of dir bound to dst, sized as its direction's
+// packets are: checks and go padded, the others short.
+func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
+	if dir == DirToTarget || dir == DirGo {
+		return k.PacketSized(dir, dst, randSize(checkPadMin, checkMaxLen))
 	}
-	salt, sum := b[:len(b)-checkMAC], b[len(b)-checkMAC:]
+	return k.PacketSized(dir, dst, randSize(checkShortMin, checkShortMax))
+}
+
+// match returns the address of to that b, a check packet of dir, is bound
+// to (ok = false: none, or not a check packet of this attempt).
+func (k *CheckKey) match(b []byte, dir byte, to []netip.AddrPort) (netip.AddrPort, bool) {
+	if len(b) < checkMinLen || len(b) > checkMaxLen || b[0]&0xc0 != 0x40 || !hmac.Equal(b[1:1+checkCID], k.cid(dir)) {
+		return netip.AddrPort{}, false
+	}
+	body, sum := b[:len(b)-checkMAC], b[len(b)-checkMAC:]
 	for _, dst := range to {
-		if hmac.Equal(sum, k.mac(dir, checkDst(dst), salt)) {
-			return true
+		if hmac.Equal(sum, k.mac(dir, checkDst(dst), body)) {
+			return checkDst(dst), true
 		}
 	}
-	return false
+	return netip.AddrPort{}, false
+}
+
+// Verify reports whether b is a check packet of dir bound to one of to.
+func (k *CheckKey) Verify(b []byte, dir byte, to []netip.AddrPort) bool {
+	_, ok := k.match(b, dir, to)
+	return ok
 }
 
 // Packets builds the packet sent to one destination.
@@ -120,15 +166,27 @@ func (k *CheckKey) packetsTo(dir byte, dst netip.AddrPort) Packets {
 	return func(*net.UDPAddr) []byte { return k.Packet(dir, dst) }
 }
 
+// short: k's packets of dir, short, to each destination as addressed (the
+// birthday method's many sockets).
+func (k *CheckKey) short(dir byte) Packets {
+	return func(dst *net.UDPAddr) []byte {
+		return k.PacketSized(dir, dst.AddrPort(), randSize(checkShortMin, checkShortMax))
+	}
+}
+
+// shortTo: k's short packets of dir, all bound to dst (a birthday spray).
+func (k *CheckKey) shortTo(dir byte, dst netip.AddrPort) Packets {
+	return func(*net.UDPAddr) []byte { return k.PacketSized(dir, dst, randSize(checkShortMin, checkShortMax)) }
+}
+
 // Fixed sends the same bytes to every destination.
 func Fixed(b []byte) Packets { return func(*net.UDPAddr) []byte { return b } }
 
-// Spray pacing: every sprayFastGap for sprayFast (the other side's packets
-// are on their way), then every spraySlowGap until the window ends.
+// Check pacing, as QUIC paces a probe it gets no answer to: the first gap
+// sprayFirstGap, each next one twice the last, at most sprayMaxGap.
 const (
-	sprayFast    = 3 * time.Second
-	sprayFastGap = 100 * time.Millisecond
-	spraySlowGap = time.Second
+	sprayFirstGap = 100 * time.Millisecond
+	sprayMaxGap   = time.Second
 )
 
 // jitter: d scaled by a random factor in [0.5, 1.5).
@@ -139,16 +197,16 @@ func jitter(d time.Duration) time.Duration {
 	return d/2 + time.Duration(randN(int(d)))
 }
 
-// Spray sends a packet from sock to every address in to, about every
-// 100 ms for the first 3 s and about every second after (each gap and the
-// order of the destinations random), for window or until stop closes.
+// Spray sends a packet from sock to every address in to, then again after
+// about 100 ms, 200 ms, 400 ms ... at most a second apart (each gap jittered,
+// the destinations in random order), for window or until stop closes.
 func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Duration, stop <-chan struct{}) {
 	if len(to) == 0 {
 		return
 	}
-	start := time.Now()
-	end := start.Add(window)
+	end := time.Now().Add(window)
 	order := slices.Clone(to)
+	gap := sprayFirstGap
 	for time.Now().Before(end) {
 		for i := len(order) - 1; i > 0; i-- {
 			j := randN(i + 1)
@@ -157,16 +215,36 @@ func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Dura
 		for _, a := range order {
 			sock.WriteTo(pkt(a), a)
 		}
-		gap := sprayFastGap
-		if time.Since(start) >= sprayFast {
-			gap = spraySlowGap
-		}
 		t := time.NewTimer(jitter(gap))
+		gap = min(2*gap, sprayMaxGap)
 		select {
 		case <-stop:
 			t.Stop()
 			return
 		case <-t.C:
+		}
+	}
+}
+
+// opening is the target's own packets towards the initiator's candidates:
+// a few short ones in its first second (its NAT then lets the initiator's
+// checks in); the rest of the exchange is answers.
+func opening(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, stop <-chan struct{}) {
+	for _, at := range []time.Duration{0, 150 * time.Millisecond, 400 * time.Millisecond, 900 * time.Millisecond} {
+		t := time.NewTimer(jitter(at))
+		select {
+		case <-stop:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		order := slices.Clone(to)
+		for i := len(order) - 1; i > 0; i-- {
+			j := randN(i + 1)
+			order[i], order[j] = order[j], order[i]
+		}
+		for _, a := range order {
+			sock.WriteTo(pkt(a), a)
 		}
 	}
 }
@@ -178,6 +256,9 @@ type Expect struct {
 	// To: this side's own addresses the other side sends to (the candidates
 	// it signalled; a birthday spray's: the hard IP, port 0).
 	To []netip.AddrPort
+	// Answers: the other side's addresses this side's checks were bound to:
+	// an answer (DirResponse) bound to one of them is taken too.
+	Answers []netip.AddrPort
 	// From: the IPs packets may come from (the other side's signalled
 	// candidates and hard address; any port: a NAT may rewrite it). Empty:
 	// any source.
@@ -197,14 +278,22 @@ func (e Expect) fromOK(a netip.Addr) bool {
 // both ways. Other packets are ignored. When it returns, nothing reads the
 // sockets any more and their deadlines are cleared.
 func Await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Duration) (int, *net.UDPAddr, error) {
+	i, from, _, err := await(ctx, socks, e, window)
+	return i, from, err
+}
+
+// await is Await that also returns the address of the other side an answer
+// was bound to (invalid: the hit was not an answer).
+func await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Duration) (int, *net.UDPAddr, netip.AddrPort, error) {
 	if e.Key == nil {
-		return -1, nil, errors.New("punch: no check key")
+		return -1, nil, netip.AddrPort{}, errors.New("punch: no check key")
 	}
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	type hit struct {
-		i    int
-		from *net.UDPAddr
+		i      int
+		from   *net.UDPAddr
+		answer netip.AddrPort
 	}
 	won := make(chan hit, len(socks))
 	var wg sync.WaitGroup
@@ -227,10 +316,16 @@ func Await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 					return
 				}
 				ua, ok := from.(*net.UDPAddr)
-				if !ok || !e.fromOK(ua.AddrPort().Addr()) || !e.Key.Verify(buf[:n], e.Dir, e.To) {
+				if !ok || !e.fromOK(ua.AddrPort().Addr()) {
 					continue
 				}
-				won <- hit{i, ua}
+				var answer netip.AddrPort
+				if !e.Key.Verify(buf[:n], e.Dir, e.To) {
+					if answer, ok = e.Key.match(buf[:n], DirResponse, e.Answers); !ok {
+						continue
+					}
+				}
+				won <- hit{i, ua, answer}
 				cancel()
 				return
 			}
@@ -242,9 +337,84 @@ func Await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 	}
 	select {
 	case h := <-won:
-		return h.i, h.from, nil
+		return h.i, h.from, h.answer, nil
 	default:
-		return -1, nil, ErrNoRoute
+		return -1, nil, netip.AddrPort{}, ErrNoRoute
+	}
+}
+
+// answering is the target's side of the exchange on its sockets, until the
+// initiator's connection starts: it answers each check (DirToTarget bound
+// to one of to, from one of from) with one of the same size from the
+// socket it came to, bound to the address the check was bound to. It
+// returns the index of the socket the initiator then connects to (-1:
+// window passed): a go packet came there, or another datagram from an
+// address that sent a check (or a QUIC Initial's size from an expected
+// IP), which is consumed (the connection's first packet is sent again).
+// When it returns nothing reads the sockets any more.
+func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []netip.AddrPort, from []netip.Addr, window time.Duration) int {
+	ctx, cancel := context.WithTimeout(ctx, window)
+	defer cancel()
+	won := make(chan int, len(socks))
+	var wg sync.WaitGroup
+	for i, s := range socks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 2048)
+			checked := map[netip.AddrPort]bool{}
+			var last time.Time
+			for ctx.Err() == nil {
+				s.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+				n, src, err := s.ReadFrom(buf)
+				if err != nil {
+					if errors.Is(err, os.ErrDeadlineExceeded) {
+						continue
+					}
+					var ne net.Error
+					if errors.As(err, &ne) && ne.Timeout() {
+						continue
+					}
+					return
+				}
+				ua, ok := src.(*net.UDPAddr)
+				if !ok {
+					continue
+				}
+				ap := checkDst(ua.AddrPort())
+				if !slices.Contains(from, ap.Addr()) {
+					continue
+				}
+				b := buf[:n]
+				if dst, ok := key.match(b, DirToTarget, to); ok {
+					checked[ap] = true
+					// at most one answer per 20 ms: the initiator paces its
+					// checks, an answer is never more than a check
+					if time.Since(last) >= 20*time.Millisecond {
+						last = time.Now()
+						s.WriteTo(key.PacketSized(DirResponse, dst, n), ua)
+					}
+					continue
+				}
+				_, isGo := key.match(b, DirGo, to)
+				initial := n >= checkPadMin && b[0]&0xc0 == 0xc0
+				if isGo || checked[ap] || initial {
+					won <- i
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for _, s := range socks {
+		s.SetReadDeadline(time.Time{})
+	}
+	select {
+	case i := <-won:
+		return i
+	default:
+		return -1
 	}
 }
 
