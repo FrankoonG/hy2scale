@@ -43,6 +43,10 @@ const (
 	hopIdle       = 30 * time.Second
 	hopReassembly = 2 * time.Second
 	hopPending    = 64 // envelopes being reassembled per connection
+	// an envelope is a link packet with a relay header (a few KB at most):
+	// bounds on its fragments and on the bytes held for reassembly
+	hopMaxParts     = 16
+	hopPendingBytes = 256 << 10
 )
 
 func validMemberRelay(mode string) bool {
@@ -193,7 +197,7 @@ func (conn *linkConn) sendHopDatagram(env []byte, id uint32) {
 		return
 	}
 	count := (len(env) + size - 1) / size
-	if count > 255 {
+	if count > hopMaxParts {
 		return
 	}
 	for index := range count {
@@ -215,12 +219,19 @@ func hopFrame(id uint32, index, count int, piece []byte) []byte {
 // hopAssembler joins the fragments of hop datagrams from one connection.
 type hopAssembler struct {
 	pending map[uint32]*hopParts
+	bytes   int // held in pending
 }
 
 type hopParts struct {
 	parts [][]byte
 	got   int
+	bytes int
 	at    time.Time
+}
+
+func (asm *hopAssembler) drop(id uint32) {
+	asm.bytes -= asm.pending[id].bytes
+	delete(asm.pending, id)
 }
 
 // add takes one hop datagram; returns the envelope once complete.
@@ -230,7 +241,7 @@ func (asm *hopAssembler) add(frame []byte, now time.Time) []byte {
 	}
 	id, index, count := binary.BigEndian.Uint32(frame[1:]), int(frame[5]), int(frame[6])
 	piece := frame[hopHeader:]
-	if count == 0 || index >= count {
+	if count == 0 || index >= count || count > hopMaxParts {
 		return nil
 	}
 	if count == 1 {
@@ -241,7 +252,7 @@ func (asm *hopAssembler) add(frame []byte, now time.Time) []byte {
 	}
 	for key, parts := range asm.pending {
 		if now.Sub(parts.at) > hopReassembly {
-			delete(asm.pending, key)
+			asm.drop(key)
 		}
 	}
 	parts := asm.pending[id]
@@ -252,15 +263,17 @@ func (asm *hopAssembler) add(frame []byte, now time.Time) []byte {
 		parts = &hopParts{parts: make([][]byte, count), at: now}
 		asm.pending[id] = parts
 	}
-	if len(parts.parts) != count || parts.parts[index] != nil {
+	if len(parts.parts) != count || parts.parts[index] != nil || asm.bytes+len(piece) > hopPendingBytes {
 		return nil
 	}
 	parts.parts[index] = slices.Clone(piece)
 	parts.got++
+	parts.bytes += len(piece)
+	asm.bytes += len(piece)
 	if parts.got < count {
 		return nil
 	}
-	delete(asm.pending, id)
+	asm.drop(id)
 	var env []byte
 	for _, part := range parts.parts {
 		env = append(env, part...)

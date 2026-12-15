@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
@@ -35,8 +37,100 @@ func (manager *Manager) SelectsExit(address netip.Addr) bool {
 	return current != nil
 }
 
+// usableExitTarget: an address a member may ask an exit for (the asking
+// side; the exit applies ExitTargetAllowed).
 func usableExitTarget(address netip.Addr) bool {
 	return address.Zone() == "" && !address.Is4In6() && address.IsGlobalUnicast()
+}
+
+var (
+	// exitNeverTargets: never reached as an exit, whatever the settings.
+	exitNeverTargets = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),     // this network
+		netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
+		netip.MustParsePrefix("240.0.0.0/4"),   // reserved (and broadcast)
+		netip.MustParsePrefix("::/8"),          // reserved, IPv4-compatible
+		netip.MustParsePrefix("100::/64"),      // discard
+		netip.MustParsePrefix("fec0::/10"),     // site-local
+		netip.MustParsePrefix("2001:db8::/32"), // documentation
+		netip.MustParsePrefix("2001::/32"),     // Teredo (embeds addresses)
+		netip.MustParsePrefix("2002::/16"),     // 6to4 (embeds an IPv4)
+	}
+	// exitLANTargets: the exit's own networks, reached only with
+	// NetworkConfig.AllowExitLAN: private, shared (CGNAT, where cloud
+	// metadata services live), benchmarking (often fake-IP DNS), ULA.
+	exitLANTargets = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("fc00::/7"),
+	}
+	// NAT64 prefixes: the embedded IPv4 decides.
+	exitNAT64 = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48")}
+)
+
+// ExitTargetAllowed reports whether an exit reaches address for a member
+// flow: a global unicast address that is neither reserved nor, unless
+// allowLAN, one of the exit's own networks (private, CGNAT, ULA) or an
+// address of the exit host itself. Loopback, link-local, multicast and
+// unspecified addresses are never reached.
+func ExitTargetAllowed(address netip.Addr, allowLAN bool) bool {
+	if !usableExitTarget(address) {
+		return false
+	}
+	for _, prefix := range exitNAT64 {
+		if prefix.Contains(address) {
+			raw := address.As16()
+			return ExitTargetAllowed(netip.AddrFrom4([4]byte(raw[12:])), allowLAN)
+		}
+	}
+	for _, prefix := range exitNeverTargets {
+		if prefix.Contains(address) {
+			return false
+		}
+	}
+	if allowLAN {
+		return true
+	}
+	for _, prefix := range exitLANTargets {
+		if prefix.Contains(address) {
+			return false
+		}
+	}
+	return !hostAddress(address)
+}
+
+// hostAddresses caches this host's interface addresses.
+var hostAddresses struct {
+	sync.Mutex
+	at  time.Time
+	set map[netip.Addr]bool
+}
+
+const hostAddressesTTL = 10 * time.Second
+
+// hostAddress: address is one of this host's interface addresses (an
+// unreadable list counts every address as the host's).
+func hostAddress(address netip.Addr) bool {
+	hostAddresses.Lock()
+	defer hostAddresses.Unlock()
+	if hostAddresses.set == nil || time.Since(hostAddresses.at) > hostAddressesTTL {
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			hostAddresses.set = nil
+			return true
+		}
+		set := make(map[netip.Addr]bool, len(addrs))
+		for _, addr := range addrs {
+			if prefix, err := netip.ParsePrefix(addr.String()); err == nil {
+				set[prefix.Addr().WithZone("").Unmap()] = true
+			}
+		}
+		hostAddresses.set, hostAddresses.at = set, time.Now()
+	}
+	return hostAddresses.set[address]
 }
 
 func (manager *Manager) exitNetwork(address netip.Addr) (*network, DeviceID) {
