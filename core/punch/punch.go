@@ -28,10 +28,10 @@
 //     filters are open). The initiator dials QUIC from that socket to that
 //     address.
 //
-// Check packets (check.go) have the shape of QUIC v1 Initial packets and
-// carry a MAC keyed from the attempt's nonce, bound to their direction and
-// destination: the initiator's checks are answered by the target, the
-// initiator tells it to go and dials. A side takes them only from the
+// Check packets (check.go) are ICE connectivity checks (STUN Binding
+// requests and responses, pion/ice's), keyed from the attempt's nonce and
+// bound to their direction and destination: the initiator's checks are
+// answered by the target, the initiator nominates a pair and dials. A side takes them only from the
 // addresses the other side signalled. Peers of older protocols are refused.
 package punch
 
@@ -187,10 +187,10 @@ type Reply struct {
 	CertSHA256 string `json:"cert_sha256,omitempty"`
 }
 
-// Version is the protocol version this package speaks: 6 = check packets
-// shaped as QUIC v1 Initials, answered by the target, the initiator's go
-// (check.go). Older protocols are not spoken.
-const Version = 6
+// Version is the protocol version this package speaks: 7 = check packets
+// that are ICE connectivity checks as pion/ice sends them (check.go).
+// Older protocols are not spoken.
+const Version = 7
 
 // Candidate kinds.
 const (

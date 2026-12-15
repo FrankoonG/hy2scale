@@ -2,15 +2,15 @@ package punch
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash/crc32"
 	"net"
 	"net/netip"
 	"os"
@@ -19,52 +19,71 @@ import (
 	"time"
 )
 
-// Check packets have the shape of QUIC v1 Initial packets, as a client and
-// a server exchange them when a connection starts: long header, version 1,
-// the client's with an 8-byte destination connection ID and no source one,
-// the server's with no destination ID and a 4-byte source one (the lengths
-// quic-go's client and server use), a 2-byte
-// packet number counting up per destination, padded to the size quic-go
-// gives its Initials (1252 bytes over IPv4, 1232 over IPv6), protected
-// with the Initial keys their connection ID gives (RFC 9001 §5: whoever
-// decrypts one sees PING and PADDING, a client probing a path). The
-// connection ID is a MAC over the direction and the address the packet is
-// bound to, keyed from the attempt's nonce: different for every
-// destination, readable and forgeable by nobody without the nonce (which
-// only travels in signalling). Nothing on the punched flow is short-header
-// before its connection's Initial, and nothing is mirrored or sized from
-// another packet.
+// Check packets are ICE connectivity checks (RFC 8445) exactly as pion/ice
+// v4 sends them: STUN (RFC 5389) Binding requests carrying USERNAME
+// ("<their ufrag>:<our ufrag>"), USE-CANDIDATE when the controlling side
+// nominates, ICE-CONTROLLING or ICE-CONTROLLED with the side's tie-breaker,
+// PRIORITY (a peer-reflexive candidate's: type preference 110, local
+// preference 65535, component 1), MESSAGE-INTEGRITY (HMAC-SHA1 keyed with
+// the receiver's password) and FINGERPRINT; answered by Binding success
+// responses with XOR-MAPPED-ADDRESS (the source the request came from),
+// MESSAGE-INTEGRITY (the responder's password) and FINGERPRINT. Each
+// side's ufrag (16 letters) and password (32 letters) and tie-breaker come
+// from the attempt's nonce, which only travels in signalling, so the
+// checks are genuinely valid ICE and nobody else can make one. The
+// transaction ID is 4 random bytes and a MAC over the direction, the
+// address the request is bound to and those bytes: no two packets share
+// it, and a request moved to another destination is refused.
 //
-// The exchange is a challenge and response: the initiator sends checks
-// (its "Initials") paced as QUIC paces a probe; the target answers each
-// from the socket it came to, and a little later than the initiator's
-// first checks (never first on the flow) sends a few of its own to its
-// best candidates to open its NAT. The initiator stops at the first
-// answer, tells the target to go and dials; nothing more is sent.
+// The initiator is the controlling agent: it checks the target's
+// candidates, the target answers each and (as the controlled agent) checks
+// a few of the initiator's own, which the initiator answers; at the first
+// answer or check that arrives, the initiator nominates that pair (a check
+// with USE-CANDIDATE), the target answers it and serves; hy2 follows on the
+// pair. Pacing is pion's: every pair is checked every 200 ms, at most 8
+// times.
 
-// Check packet directions (part of the MAC).
+// Check packet directions (part of the transaction ID's MAC).
 const (
-	DirToTarget    byte = 1 // initiator → target (checks)
-	DirToInitiator byte = 2 // target → initiator (unsolicited: opening its NAT)
-	DirGo          byte = 4 // initiator → target: the connection follows
+	DirToTarget    byte = 1 // initiator → target: its checks
+	DirToInitiator byte = 2 // target → initiator: its checks
+	DirGo          byte = 4 // initiator → target: the nominating check
 	DirResponse    byte = 5 // target → initiator: the answer to a check
 )
 
+// STUN (RFC 5389) and ICE (RFC 8445) values.
 const (
-	checkCID       = 8 // the initiator's (client) destination ID
-	checkServerCID = 4 // the target's (server) source ID
-	// the datagram sizes quic-go pads its Initials to
-	checkSize4  = 1252
-	checkSize6  = 1232
-	checkMinLen = 1200
-	checkMaxLen = checkSize4
+	stunCookie        = 0x2112a442
+	stunHeader        = 20
+	stunBindingReq    = 0x0001
+	stunBindingOK     = 0x0101
+	attrUsername      = 0x0006
+	attrIntegrity     = 0x0008
+	attrXORMapped     = 0x0020
+	attrPriority      = 0x0024
+	attrUseCandidate  = 0x0025
+	attrFingerprint   = 0x8028
+	attrICEControlled = 0x8029
+	attrICEControl    = 0x802a
+	fingerprintXOR    = 0x5354554e
+	// pion: a Binding request's PRIORITY: a peer-reflexive candidate's
+	// (type preference 110), local preference 65535, component 1
+	checkPriority = 110<<24 | 65535<<8 | (256 - 1)
+	// pion: ufrag and password lengths, letters only
+	iceUfragLen = 16
+	icePwdLen   = 32
+	iceAlpha    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	checkMinLen = stunHeader
+	checkMaxLen = 548
 )
 
 // CheckKey keys the check packets of one attempt.
 type CheckKey struct {
-	k  [32]byte
-	mu sync.Mutex
-	pn map[string]uint16 // packet numbers by direction and destination
+	k [32]byte
+	// the initiator's (controlling) and the target's (controlled) ICE
+	// credentials and tie-breakers
+	ufragI, pwdI, ufragT, pwdT string
+	tieI, tieT                 [8]byte
 }
 
 // NewCheckKey is the key of the attempt marked by nonce (hex, as signalled).
@@ -73,32 +92,62 @@ func NewCheckKey(nonce string) (*CheckKey, error) {
 	if err != nil || len(nb) < 16 {
 		return nil, errors.New("punch: bad nonce")
 	}
-	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 6", 32)
+	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 7", 32)
 	if err != nil {
 		return nil, err
 	}
-	return &CheckKey{k: [32]byte(k), pn: map[string]uint16{}}, nil
+	key := &CheckKey{k: [32]byte(k)}
+	key.ufragI, key.pwdI = key.letters("ufrag i", iceUfragLen), key.letters("pwd i", icePwdLen)
+	key.ufragT, key.pwdT = key.letters("ufrag t", iceUfragLen), key.letters("pwd t", icePwdLen)
+	copy(key.tieI[:], key.derive("tie i", 8))
+	copy(key.tieT[:], key.derive("tie t", 8))
+	return key, nil
+}
+
+// Credentials: the attempt's ICE credentials, the initiator's (the
+// controlling agent's) and the target's.
+func (k *CheckKey) Credentials() (initiatorUfrag, initiatorPwd, targetUfrag, targetPwd string) {
+	return k.ufragI, k.pwdI, k.ufragT, k.pwdT
+}
+
+func (k *CheckKey) derive(label string, n int) []byte {
+	b, _ := hkdf.Expand(sha256.New, k.k[:], label, n)
+	return b
+}
+
+// letters: n letters of iceAlpha, uniform (bytes past 4*52 skipped).
+func (k *CheckKey) letters(label string, n int) string {
+	src := k.derive(label, 4*n)
+	out := make([]byte, 0, n)
+	for i := 0; len(out) < n; i++ {
+		if i == len(src) {
+			src, i = k.derive(label+string(rune('0'+len(out))), 4*n), 0
+		}
+		if v := src[i]; v < 4*byte(len(iceAlpha)) {
+			out = append(out, iceAlpha[int(v)%len(iceAlpha)])
+		}
+	}
+	return string(out)
 }
 
 func checkDst(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().Unmap().WithZone(""), a.Port())
 }
 
-// cid: the connection ID of dir's packets bound to dst.
-func (k *CheckKey) cid(dir byte, dst netip.AddrPort) []byte {
+// tidMAC: the last 8 bytes of a transaction ID whose first 4 are salt, for
+// dir's packets bound to dst.
+func (k *CheckKey) tidMAC(dir byte, dst netip.AddrPort, salt []byte) []byte {
 	dst = checkDst(dst)
 	m := hmac.New(sha256.New, k.k[:])
 	ip := dst.Addr().As16()
 	m.Write([]byte{dir})
 	m.Write(ip[:])
 	m.Write([]byte{byte(dst.Port() >> 8), byte(dst.Port())})
-	if toTarget(dir) {
-		return m.Sum(nil)[:checkCID]
-	}
-	return m.Sum(nil)[:checkServerCID]
+	m.Write(salt)
+	return m.Sum(nil)[:8]
 }
 
-// toTarget: dir's packets go from the initiator (client-shaped).
+// toTarget: dir's packets go from the initiator (controlling).
 func toTarget(dir byte) bool { return dir == DirToTarget || dir == DirGo }
 
 // randN is a uniform random number in [0, n).
@@ -108,90 +157,199 @@ func randN(n int) int {
 	return int(binary.BigEndian.Uint64(b[:]) % uint64(n))
 }
 
-// QUIC v1 Initial protection (RFC 9001 §5.2).
-var quicV1Salt = []byte{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
-	0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
-
-func quicLabel(secret []byte, label string, n int) []byte {
-	full := "tls13 " + label
-	info := binary.BigEndian.AppendUint16(nil, uint16(n))
-	info = append(append(append(info, byte(len(full))), full...), 0)
-	out, _ := hkdf.Expand(sha256.New, secret, string(info), n)
-	return out
-}
-
-// initialSeal protects an Initial packet: hdr ends with its 2-byte packet
-// number pn; payload is its frames.
-func initialSeal(cid []byte, client bool, hdr []byte, pn uint16, payload []byte) []byte {
-	prk, _ := hkdf.Extract(sha256.New, cid, quicV1Salt)
-	label := "server in"
-	if client {
-		label = "client in"
+// stunAttr appends attribute typ with value v (padded to 4 bytes with
+// zeros).
+func stunAttr(b []byte, typ uint16, v []byte) []byte {
+	b = binary.BigEndian.AppendUint16(b, typ)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(v)))
+	b = append(b, v...)
+	for len(b)%4 != 0 {
+		b = append(b, 0)
 	}
-	secret := quicLabel(prk, label, 32)
-	block, _ := aes.NewCipher(quicLabel(secret, "quic key", 16))
-	aead, _ := cipher.NewGCM(block)
-	iv := quicLabel(secret, "quic iv", 12)
-	iv[10] ^= byte(pn >> 8)
-	iv[11] ^= byte(pn)
-	pkt := aead.Seal(hdr, iv, payload, hdr)
-	hp, _ := aes.NewCipher(quicLabel(secret, "quic hp", 16))
-	pnOff := len(hdr) - 2
-	mask := make([]byte, 16)
-	hp.Encrypt(mask, pkt[pnOff+4:pnOff+20])
-	pkt[0] ^= mask[0] & 0x0f
-	pkt[pnOff] ^= mask[1]
-	pkt[pnOff+1] ^= mask[2]
-	return pkt
+	return b
 }
 
-// Packet is a check packet of dir bound to dst (a birthday spray's: the
+// stunFinish adds MESSAGE-INTEGRITY (keyed with pwd) and FINGERPRINT to a
+// message whose header and other attributes are in b, as pion/stun does:
+// each computed over the message with its length field already counting
+// the attribute.
+func stunFinish(b []byte, pwd string) []byte {
+	binary.BigEndian.PutUint16(b[2:4], uint16(len(b)-stunHeader+24))
+	m := hmac.New(sha1.New, []byte(pwd))
+	m.Write(b)
+	b = stunAttr(b, attrIntegrity, m.Sum(nil))
+	binary.BigEndian.PutUint16(b[2:4], uint16(len(b)-stunHeader+8))
+	fp := crc32.ChecksumIEEE(b) ^ fingerprintXOR
+	return stunAttr(b, attrFingerprint, binary.BigEndian.AppendUint32(nil, fp))
+}
+
+func stunStart(typ uint16, tid []byte) []byte {
+	b := make([]byte, stunHeader, 128)
+	binary.BigEndian.PutUint16(b, typ)
+	binary.BigEndian.PutUint32(b[4:], stunCookie)
+	copy(b[8:20], tid)
+	return b
+}
+
+// request is a Binding request of dir bound to dst (a birthday spray's: the
 // hard side's IP with port 0, whichever port it goes to).
-func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
-	dst = checkDst(dst)
-	size := checkSize4
-	if !dst.Addr().Is4() {
-		size = checkSize6
-	}
-	id := k.cid(dir, dst)
-	k.mu.Lock()
-	slot := string(append([]byte{dir}, dst.String()...))
-	pn := k.pn[slot]
-	k.pn[slot] = pn + 1
-	k.mu.Unlock()
-	hdr := []byte{0xc1, 0, 0, 0, 1} // Initial, 2-byte packet number; version 1
+func (k *CheckKey) request(dir byte, dst netip.AddrPort) []byte {
+	tid := make([]byte, 12)
+	rand.Read(tid[:4])
+	copy(tid[4:], k.tidMAC(dir, dst, tid[:4]))
+	b := stunStart(stunBindingReq, tid)
 	if toTarget(dir) {
-		hdr = append(append(append(hdr, checkCID), id...), 0)
+		b = stunAttr(b, attrUsername, []byte(k.ufragT+":"+k.ufragI))
+		if dir == DirGo {
+			b = stunAttr(b, attrUseCandidate, nil)
+		}
+		b = stunAttr(b, attrICEControl, k.tieI[:])
 	} else {
-		hdr = append(append(append(hdr, 0), checkServerCID), id...)
+		b = stunAttr(b, attrUsername, []byte(k.ufragI+":"+k.ufragT))
+		b = stunAttr(b, attrICEControlled, k.tieT[:])
 	}
-	hdr = append(hdr, 0) // no token
-	n := size - len(hdr) - 2 - 2 - 16
-	length := n + 2 + 16
-	hdr = append(hdr, 0x40|byte(length>>8), byte(length), byte(pn>>8), byte(pn))
-	payload := make([]byte, n)
-	payload[0] = 0x01 // PING; PADDING after
-	return initialSeal(id, toTarget(dir), hdr, pn, payload)
+	b = stunAttr(b, attrPriority, binary.BigEndian.AppendUint32(nil, checkPriority))
+	pwd := k.pwdT // keyed with the receiver's password
+	if !toTarget(dir) {
+		pwd = k.pwdI
+	}
+	return stunFinish(b, pwd)
+}
+
+// response is the Binding success response to the request with tid that
+// came from src, sent by the target (fromTarget) or the initiator.
+func (k *CheckKey) response(tid []byte, src netip.AddrPort, fromTarget bool) []byte {
+	b := stunStart(stunBindingOK, tid)
+	src = checkDst(src)
+	port := src.Port() ^ uint16(stunCookie>>16)
+	v := []byte{0, 1, byte(port >> 8), byte(port)}
+	if src.Addr().Is4() {
+		a := src.Addr().As4()
+		x := binary.BigEndian.Uint32(a[:]) ^ stunCookie
+		v = binary.BigEndian.AppendUint32(v, x)
+	} else {
+		v[1] = 2
+		a := src.Addr().As16()
+		mask := binary.BigEndian.AppendUint32(nil, stunCookie)
+		mask = append(mask, tid...)
+		for i := range a {
+			a[i] ^= mask[i]
+		}
+		v = append(v, a[:]...)
+	}
+	b = stunAttr(b, attrXORMapped, v)
+	pwd := k.pwdT // keyed with the responder's own password
+	if !fromTarget {
+		pwd = k.pwdI
+	}
+	return stunFinish(b, pwd)
+}
+
+// Packet is a check packet of dir bound to dst: a Binding request; for
+// DirResponse the target's success response to a request bound to dst,
+// as if it came from dst.
+func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
+	if dir == DirResponse {
+		tid := make([]byte, 12)
+		rand.Read(tid[:4])
+		copy(tid[4:], k.tidMAC(DirToTarget, dst, tid[:4]))
+		return k.response(tid, dst, true)
+	}
+	return k.request(dir, dst)
+}
+
+// stunMsg is a parsed STUN message whose FINGERPRINT checked out.
+type stunMsg struct {
+	typ   uint16
+	tid   []byte
+	attrs map[uint16][]byte
+	order []uint16
+	mi    int // offset of MESSAGE-INTEGRITY (-1: none)
+	raw   []byte
+}
+
+// parseSTUN parses b as one STUN message with a valid FINGERPRINT last.
+func parseSTUN(b []byte) (stunMsg, bool) {
+	m := stunMsg{mi: -1, raw: b, attrs: map[uint16][]byte{}}
+	if len(b) < stunHeader || len(b) > checkMaxLen || b[0]&0xc0 != 0 || binary.BigEndian.Uint32(b[4:8]) != stunCookie ||
+		int(binary.BigEndian.Uint16(b[2:4])) != len(b)-stunHeader || len(b)%4 != 0 {
+		return m, false
+	}
+	m.typ, m.tid = binary.BigEndian.Uint16(b), b[8:20]
+	for o := stunHeader; o < len(b); {
+		if o+4 > len(b) {
+			return m, false
+		}
+		typ, n := binary.BigEndian.Uint16(b[o:]), int(binary.BigEndian.Uint16(b[o+2:]))
+		end := o + 4 + n
+		if end > len(b) {
+			return m, false
+		}
+		if typ == attrIntegrity {
+			m.mi = o
+		}
+		if typ == attrFingerprint {
+			// FINGERPRINT is last; its CRC covers everything before it
+			if n != 4 || end != len(b) || binary.BigEndian.Uint32(b[o+4:]) != crc32.ChecksumIEEE(b[:o])^fingerprintXOR {
+				return m, false
+			}
+		}
+		m.attrs[typ] = b[o+4 : end]
+		m.order = append(m.order, typ)
+		o = end + (4-n%4)%4
+	}
+	if _, ok := m.attrs[attrFingerprint]; !ok {
+		return m, false
+	}
+	return m, true
+}
+
+// integrity reports whether m's MESSAGE-INTEGRITY checks out with pwd.
+func (m stunMsg) integrity(pwd string) bool {
+	if m.mi < 0 || len(m.attrs[attrIntegrity]) != 20 {
+		return false
+	}
+	head := append([]byte(nil), m.raw[:m.mi]...)
+	binary.BigEndian.PutUint16(head[2:4], uint16(m.mi-stunHeader+24))
+	h := hmac.New(sha1.New, []byte(pwd))
+	h.Write(head)
+	return hmac.Equal(h.Sum(nil), m.attrs[attrIntegrity])
 }
 
 // match returns the address of to that b, a check packet of dir, is bound
 // to (ok = false: none, or not a check packet of this attempt).
 func (k *CheckKey) match(b []byte, dir byte, to []netip.AddrPort) (netip.AddrPort, bool) {
-	if len(b) < checkMinLen || len(b) > checkMaxLen || b[0]&0xf0 != 0xc0 || binary.BigEndian.Uint32(b[1:5]) != 1 {
+	m, ok := parseSTUN(b)
+	if !ok {
 		return netip.AddrPort{}, false
 	}
-	var id []byte
-	switch {
-	case toTarget(dir) && b[5] == checkCID && b[6+checkCID] == 0:
-		id = b[6 : 6+checkCID]
-	case !toTarget(dir) && b[5] == 0 && b[6] == checkServerCID:
-		id = b[7 : 7+checkServerCID]
+	var macDirs []byte
+	switch dir {
+	case DirResponse:
+		if m.typ != stunBindingOK || !m.integrity(k.pwdT) {
+			return netip.AddrPort{}, false
+		}
+		macDirs = []byte{DirToTarget, DirGo}
+	case DirToTarget, DirGo:
+		_, use := m.attrs[attrUseCandidate]
+		if m.typ != stunBindingReq || string(m.attrs[attrUsername]) != k.ufragT+":"+k.ufragI || use != (dir == DirGo) ||
+			!m.integrity(k.pwdT) {
+			return netip.AddrPort{}, false
+		}
+		macDirs = []byte{dir}
+	case DirToInitiator:
+		if m.typ != stunBindingReq || string(m.attrs[attrUsername]) != k.ufragI+":"+k.ufragT || !m.integrity(k.pwdI) {
+			return netip.AddrPort{}, false
+		}
+		macDirs = []byte{dir}
 	default:
 		return netip.AddrPort{}, false
 	}
-	for _, dst := range to {
-		if hmac.Equal(id, k.cid(dir, dst)) {
-			return checkDst(dst), true
+	for _, d := range macDirs {
+		for _, dst := range to {
+			if hmac.Equal(m.tid[4:], k.tidMAC(d, dst, m.tid[:4])) {
+				return checkDst(dst), true
+			}
 		}
 	}
 	return netip.AddrPort{}, false
@@ -201,6 +359,34 @@ func (k *CheckKey) match(b []byte, dir byte, to []netip.AddrPort) (netip.AddrPor
 func (k *CheckKey) Verify(b []byte, dir byte, to []netip.AddrPort) bool {
 	_, ok := k.match(b, dir, to)
 	return ok
+}
+
+// answer: the success response to b if it is a request of this attempt's
+// other side, as sent by this side (fromTarget), to src (nil: not one).
+func (k *CheckKey) answer(b []byte, src netip.AddrPort, fromTarget bool) []byte {
+	m, ok := parseSTUN(b)
+	if !ok || m.typ != stunBindingReq {
+		return nil
+	}
+	pwd := k.pwdI
+	if fromTarget {
+		pwd = k.pwdT
+	}
+	if !m.integrity(pwd) {
+		return nil
+	}
+	return k.response(m.tid, src, fromTarget)
+}
+
+// isResponse reports whether b is a success response of this attempt sent
+// by the target (fromTarget) or the initiator.
+func (k *CheckKey) isResponse(b []byte, fromTarget bool) bool {
+	m, ok := parseSTUN(b)
+	pwd := k.pwdI
+	if fromTarget {
+		pwd = k.pwdT
+	}
+	return ok && m.typ == stunBindingOK && m.integrity(pwd)
 }
 
 // Packets builds the packet sent to one destination.
@@ -220,11 +406,11 @@ func (k *CheckKey) packetsTo(dir byte, dst netip.AddrPort) Packets {
 // Fixed sends the same bytes to every destination.
 func Fixed(b []byte) Packets { return func(*net.UDPAddr) []byte { return b } }
 
-// Check pacing, as QUIC paces a probe it gets no answer to: the first gap
-// sprayFirstGap, each next one twice the last, at most sprayMaxGap.
+// Check pacing, pion/ice's: every pair checked each checkInterval, at most
+// checkMax times (then it has failed).
 const (
-	sprayFirstGap = 100 * time.Millisecond
-	sprayMaxGap   = time.Second
+	checkInterval = 200 * time.Millisecond
+	checkMax      = 8
 )
 
 // jitter: d scaled by a random factor in [0.5, 1.5).
@@ -235,26 +421,18 @@ func jitter(d time.Duration) time.Duration {
 	return d/2 + time.Duration(randN(int(d)))
 }
 
-// Spray sends a packet from sock to every address in to, then again after
-// about 100 ms, 200 ms, 400 ms ... at most a second apart (each gap jittered,
-// the destinations in random order), for window or until stop closes.
+// Spray checks every address in to from sock as pion/ice does: all of them
+// every 200 ms, at most 8 times each, for window or until stop closes.
 func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Duration, stop <-chan struct{}) {
 	if len(to) == 0 {
 		return
 	}
 	end := time.Now().Add(window)
-	order := slices.Clone(to)
-	gap := sprayFirstGap
-	for time.Now().Before(end) {
-		for i := len(order) - 1; i > 0; i-- {
-			j := randN(i + 1)
-			order[i], order[j] = order[j], order[i]
-		}
-		for _, a := range order {
+	for n := 0; n < checkMax && time.Now().Before(end); n++ {
+		for _, a := range to {
 			sock.WriteTo(pkt(a), a)
 		}
-		t := time.NewTimer(jitter(gap))
-		gap = min(2*gap, sprayMaxGap)
+		t := time.NewTimer(checkInterval)
 		select {
 		case <-stop:
 			t.Stop()
@@ -264,31 +442,19 @@ func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Dura
 	}
 }
 
-// opening is the target's own packets towards the initiator's best
-// candidates (openingDests): three, after the initiator's first checks are
-// on their way (the target is never first on the flow), at about 0.3, 0.7
-// and 1.5 s; its NAT then lets the initiator's checks in. The rest of the
-// exchange is answers.
+// opening is the target's own checks (the controlled agent's) of the
+// initiator's best candidates (openingDests), on pion's schedule from
+// about 0.3 s on: after the initiator's first checks (the target is never
+// first on the flow); its NAT then lets the initiator's checks in.
 func opening(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, stop <-chan struct{}) {
-	last := time.Duration(0)
-	for _, at := range []time.Duration{300 * time.Millisecond, 700 * time.Millisecond, 1500 * time.Millisecond} {
-		at, last = jitter(at-last), at
-		t := time.NewTimer(at)
-		select {
-		case <-stop:
-			t.Stop()
-			return
-		case <-t.C:
-		}
-		order := slices.Clone(to)
-		for i := len(order) - 1; i > 0; i-- {
-			j := randN(i + 1)
-			order[i], order[j] = order[j], order[i]
-		}
-		for _, a := range order {
-			sock.WriteTo(pkt(a), a)
-		}
+	t := time.NewTimer(jitter(300 * time.Millisecond))
+	select {
+	case <-stop:
+		t.Stop()
+		return
+	case <-t.C:
 	}
+	Spray(sock, to, pkt, time.Duration(checkMax)*checkInterval, stop)
 }
 
 // Expect describes the check packets a side waits for.
@@ -362,10 +528,13 @@ func await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 					continue
 				}
 				var answer netip.AddrPort
-				if !e.Key.Verify(buf[:n], e.Dir, e.To) {
-					if answer, ok = e.Key.match(buf[:n], DirResponse, e.Answers); !ok {
-						continue
+				if e.Key.Verify(buf[:n], e.Dir, e.To) {
+					if e.Dir == DirToInitiator {
+						// the target's check: answered, as ICE does
+						s.WriteTo(e.Key.answer(buf[:n], checkDst(ua.AddrPort()), false), ua)
 					}
+				} else if answer, ok = e.Key.match(buf[:n], DirResponse, e.Answers); !ok {
+					continue
 				}
 				won <- hit{i, ua, answer}
 				cancel()
@@ -387,13 +556,13 @@ func await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 
 // answering is the target's side of the exchange on its sockets, until the
 // initiator's connection starts: it answers each check (DirToTarget bound
-// to one of to, from one of from) with one of the same size from the
-// socket it came to, bound to the address the check was bound to. It
-// returns the index of the socket the initiator then connects to (-1:
-// window passed): a go packet came there, or another datagram from an
-// address that sent a check (or a QUIC Initial's size from an expected
-// IP), which is consumed (the connection's first packet is sent again).
-// When it returns nothing reads the sockets any more.
+// to one of to, from one of from) with a Binding success response from the
+// socket it came to. It returns the index of the socket the initiator then
+// connects to (-1: window passed): the nominating check came there
+// (answered too), or another datagram from an address that sent a check
+// (or a QUIC Initial's size from an expected IP), which is consumed (the
+// connection's first packet is sent again). When it returns nothing reads
+// the sockets any more.
 func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []netip.AddrPort, from []netip.Addr, window time.Duration) int {
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
@@ -428,19 +597,30 @@ func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []
 					continue
 				}
 				b := buf[:n]
-				if dst, ok := key.match(b, DirToTarget, to); ok {
+				if _, ok := key.match(b, DirToTarget, to); ok {
 					checked[ap] = true
-					// at most one answer per 20 ms: the initiator paces its
-					// checks, an answer is never more than a check
+					// answered as ICE does (XOR-MAPPED-ADDRESS: where the
+					// check came from); at most one answer per 20 ms: the
+					// initiator paces its checks, an answer is never more
+					// than a check
 					if time.Since(last) >= 20*time.Millisecond {
 						last = time.Now()
-						s.WriteTo(key.Packet(DirResponse, dst), ua)
+						s.WriteTo(key.answer(b, ap, true), ua)
 					}
 					continue
 				}
-				_, isGo := key.match(b, DirGo, to)
-				initial := n >= checkMinLen && b[0]&0xc0 == 0xc0
-				if isGo || checked[ap] || initial {
+				if _, ok := key.match(b, DirGo, to); ok {
+					// the nomination: answered, then the connection starts
+					s.WriteTo(key.answer(b, ap, true), ua)
+					won <- i
+					cancel()
+					return
+				}
+				if key.isResponse(b, false) {
+					continue // the initiator answering one of our checks
+				}
+				initial := n >= 1200 && b[0]&0xc0 == 0xc0
+				if checked[ap] || initial {
 					won <- i
 					cancel()
 					return
