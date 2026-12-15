@@ -342,6 +342,9 @@ func (r *routed) here(ctx context.Context, addr string) (net.Conn, error) {
 
 // dialIface executes an iface terminal.
 func (a *App) dialIface(ctx context.Context, t policy.Terminal, network, addr string) (net.Conn, error) {
+	if c, ok, err := a.answerExitDNS(ctx, network, addr); ok {
+		return c, err
+	}
 	if runtime.GOOS != "linux" && !a.ifaces.IsChild(t.Iface) {
 		audit.FromContext(ctx).Fail(audit.ResultError, policy.ErrIfaceUnavailable)
 		return nil, policy.ErrIfaceUnavailable
@@ -406,6 +409,9 @@ func (a *App) relayPlainDial(ctx context.Context, network, addr string) (net.Con
 		}
 		if proto.EchoFrom(ctx) {
 			return a.dialDirect(policy.WithDecided(ctx), network, addr) // the pings are sent by the egress
+		}
+		if c, ok, err := a.answerExitDNS(ctx, network, addr); ok {
+			return c, err
 		}
 		return sockmark.DialContext(ctx, network, addr)
 	}

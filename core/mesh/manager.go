@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/FrankoonG/hy2scale/core/exitdns"
 )
 
 type NetworkView struct {
@@ -60,6 +62,9 @@ type MemberView struct {
 	// announced them (zero = unknown); this device's own from SetPublicAddrs.
 	PublicIPv4 netip.Addr `json:"public_ipv4"`
 	PublicIPv6 netip.Addr `json:"public_ipv6"`
+	// ExitDNS: the member announced CapExitDNS — as an exit it answers DNS
+	// on port 53 of its member addresses with its own resolvers.
+	ExitDNS bool `json:"exit_dns,omitempty"`
 }
 
 type Manager struct {
@@ -76,6 +81,7 @@ type Manager struct {
 	rangeClaims       map[RoomID]rangeClaim
 	inboundMu         sync.RWMutex
 	inbound           InboundDial
+	exitDNS           atomic.Pointer[exitdns.Forwarder] // answers DNS to this exit (exit_dns.go)
 	listenUDP         func() (net.PacketConn, error)
 	mu                sync.Mutex
 	room              Room
@@ -377,10 +383,12 @@ func (manager *Manager) List() []NetworkView {
 				member.Online, member.Path = config.Enabled, "local"
 				self := manager.publicAddrsSelf()
 				member.PublicIPv4, member.PublicIPv6 = self[0], self[1]
+				member.ExitDNS = true
 			} else {
 				if known, ok := current.public[record.Device]; ok {
 					member.PublicIPv4, member.PublicIPv6 = known.v4, known.v6
 				}
+				member.ExitDNS = current.capableLocked(record.Device, CapExitDNS)
 				member.PathMode = normalizedConfig(config.MemberPaths[string(record.Device)]).Mode
 				// online: seen now (presence, a direct answer within onlineTTL);
 				// the label says direct while a direct path is alive

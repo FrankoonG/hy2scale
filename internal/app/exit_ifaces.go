@@ -93,6 +93,9 @@ func (a *App) SetPeerEgress(name string, on bool) error {
 // dialPeerEgress dials addr for a flow another node sends out through here
 // naming the interface sel it leaves through.
 func (a *App) dialPeerEgress(ctx context.Context, network, addr, sel string) (net.Conn, error) {
+	if c, ok, err := a.answerExitDNS(ctx, network, addr); ok {
+		return c, err // the resolvers are this node's, whatever the interface
+	}
 	name, src := proto.SplitEgress(sel)
 	af := audit.FromContext(ctx)
 	fail := func(err error) (net.Conn, error) {

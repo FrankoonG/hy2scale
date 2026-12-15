@@ -81,6 +81,7 @@ func (a *App) startMesh(ctx context.Context) {
 	}
 	m.mgr = mesh.NewManager(nodeMeshRoom{ctx: ctx, hub: a.node.Rooms()}, m.saveMembers)
 	m.mgr.SetMembershipSaver(m.saveMembership)
+	m.mgr.SetExitResolvers(a.exitDNSUpstreams) // as an exit, members' DNS is answered with ours (exit_dns.go)
 	m.pub = newMeshPublic(a.dataDir)
 	m.mgr.SetPublicRendezvous(m.pub.catalog, newMeshPublicLane, m.pub.dhtOptions())
 	a.startPublicList(ctx, func(l *publist.List) { m.pub.catalog.SetList(MeshList(l)) },

@@ -275,6 +275,8 @@ func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, 
 	targetAllowed := current.ownsLocked(current.device, target.Addr(), ipv4)
 	sourceAllowed := current.ownsLocked(device, source.Addr(), ipv4) && source.Addr().BitLen() == target.Addr().BitLen()
 	exitCtx := current.exitCtx
+	// DNS to this exit's own address is answered here (exit_dns.go)
+	dnsHere := !isExit && protocol != "icmp" && current.exitDNSTargetLocked(targetAllowed, target)
 	if isExit {
 		targetAllowed = exitCtx != nil && usableExitTarget(target.Addr())
 		sourceAllowed = source.Addr() == current.id.DeviceIPv6(device)
@@ -282,7 +284,7 @@ func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, 
 	allowed := current.cfg.Enabled && current.memberLocked(current.device) && validLocked() && sourceAllowed && targetAllowed
 	link := current.packetLink
 	var flow Flow
-	if allowed && (link != nil || isExit) {
+	if allowed && (link != nil || isExit || dnsHere) {
 		flow = Flow{current.id.RoomID, current.packetMemberLocked(device, ipv4), source.Addr(), target, protocol}
 	}
 	current.mu.Unlock()
@@ -292,7 +294,7 @@ func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, 
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, flowSetupTimeout)
 	defer cancel()
-	if link != nil && !link.admit(dialCtx, flow, isExit) {
+	if link != nil && !link.admit(dialCtx, flow, isExit || dnsHere) {
 		wire.Write([]byte{0})
 		return
 	}
@@ -316,6 +318,10 @@ func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, 
 		ctx = flowCtx
 		if exitCtx.Err() != nil {
 			return
+		}
+	} else if dnsHere {
+		dial = func(context.Context, string, netip.AddrPort, netip.AddrPort) (net.Conn, error) {
+			return manager.exitDNSConn(protocol)
 		}
 	} else if link != nil {
 		dial = link.stack.dial

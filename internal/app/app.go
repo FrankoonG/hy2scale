@@ -358,6 +358,8 @@ type App struct {
 	peerEgress *peerEgressProber // egress of peers that do not report it (peer_egress.go)
 
 	st *stores // logs and audit records on disk (storage.go)
+
+	exitDNSState // answers the reserved resolver as a final exit (exit_dns.go)
 }
 
 func New(dataDir string) (*App, error) {
@@ -504,6 +506,7 @@ func (a *App) Run(ctx context.Context) error {
 	go a.runExitIfacesAttr(ctx)
 	go a.DevLimits.run(ctx)
 	a.node.SetAttr(proto.AttrEcho, []byte("true")) // this node sends the pings of echo flows (icmp_echo.go)
+	a.announceExitDNS()
 	a.ApplyMDNS()
 	go func() { <-ctx.Done(); stopMDNS() }()
 	go a.tree.Run(ctx)

@@ -13,6 +13,11 @@ const (
 	// ({"ipv4":{"ip","ok"},"ipv6":…}, null = family not provided). 1.4.0
 	// pre-releases also sent a "country" per family; readers ignore it.
 	AttrEgress = "egress"
+	// AttrExitDNS: present (true) on a node that, as a path's final exit,
+	// answers the reserved resolver target (core/exitdns.Target) with its own
+	// resolvers. Absent: the node would try to resolve and dial the name,
+	// which fails.
+	AttrExitDNS = "exit_dns"
 )
 
 // PeerInfo describes a peer as reported in peer lists.

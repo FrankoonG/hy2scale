@@ -230,7 +230,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		current.mu.Unlock()
 		addrs := publicList(plane.manager.publicAddrsSelf())
 		send(memberMessage{Record: record, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, rooms)),
-			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: []string{capRelayTerminate}})
+			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: []string{capRelayTerminate, CapExitDNS}})
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {

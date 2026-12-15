@@ -18,6 +18,9 @@ import (
 // dialDirect dials addr ("host:port") from this node through the egress;
 // the restrictions carried by ctx apply.
 func (a *App) dialDirect(ctx context.Context, network, addr string) (net.Conn, error) {
+	if c, ok, err := a.answerExitDNS(ctx, network, addr); ok {
+		return c, err
+	}
 	c, err := a.ifaces.Dial(ctx, network, addr)
 	if af := audit.FromContext(ctx); af != nil {
 		switch {
