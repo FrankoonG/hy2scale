@@ -491,7 +491,7 @@ func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certifi
 	}
 	var srvs []server
 	for _, sock := range socks {
-		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl)
+		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl, true)
 		if err != nil {
 			cancel()
 			for _, s := range srvs {

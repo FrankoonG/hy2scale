@@ -170,9 +170,8 @@ func (r *Reflect) probeBack(addr, nonce string, v int) Reply {
 		return Reply{Reason: "bad_request"}
 	}
 	ap = checkDst(ap)
-	// a prober of protocol 2 takes the magic and the nonce in clear
-	key, err := NewCheckKey(nonce, v < Version)
-	if err != nil {
+	key, err := NewCheckKey(nonce)
+	if err != nil || v < Version {
 		return Reply{Reason: "bad_request"}
 	}
 	network := "udp4"
@@ -186,9 +185,9 @@ func (r *Reflect) probeBack(addr, nonce string, v int) Reply {
 	ua := net.UDPAddrFromAddrPort(ap)
 	go func() {
 		defer sock.Close()
-		for i := 0; i < 3; i++ {
+		for i, n := 0, 2+randN(3); i < n; i++ {
 			sock.WriteTo(key.Packet(DirProbeBack, ap), ua)
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(jitter(60 * time.Millisecond))
 		}
 	}()
 	return Reply{OK: true, V: Version}

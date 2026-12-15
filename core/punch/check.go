@@ -1,12 +1,12 @@
 package punch
 
 import (
-	"bytes"
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -17,17 +17,17 @@ import (
 	"time"
 )
 
-// Check packets (protocol 3). Each one is a random-looking datagram of
-// random length: a random salt, then a MAC over the direction, the
-// destination address the sender sent it to and the salt, keyed from the
-// attempt's nonce. The nonce only travels in signalling, so a packet can be
-// neither read, forged nor moved to another destination by a party on the
-// UDP path, and the two directions never carry the same bytes. The first
-// byte has the QUIC long-header and fixed bits clear: a hy2 server owning
-// the socket drops it on arrival.
-//
-// Protocol 2 sent the fixed magic "\0h2sp\x02" and the nonce in clear, the
-// same in both directions; it is still spoken with older peers.
+// Check packets. Each one is a datagram of random bytes and random length:
+// a random salt, then a MAC over the direction, the destination address
+// the sender sent it to and the salt, keyed from the attempt's nonce. No
+// byte is fixed or constrained and lengths spread over a wide range: an
+// observer sees opaque datagrams. The nonce only travels in signalling, so
+// a packet can be neither read, forged nor moved to another destination by
+// a party on the UDP path, and the two directions never carry the same
+// bytes. A hy2 server owning the socket drops them (a QUIC-looking one is
+// of no connection or of an unknown version and under 1200 bytes); it must
+// not answer them with stateless resets (core/server.Config.
+// NoStatelessReset). Every packet is shorter than a QUIC Initial.
 
 // Check packet directions (part of the MAC).
 const (
@@ -39,41 +39,25 @@ const (
 const (
 	checkMAC    = 16
 	checkMinLen = 24
-	checkMaxLen = 56
+	checkMaxLen = 240
 )
-
-// legacyCheck is the check packet of the one-mapping protocol (no nonce).
-var legacyCheck = []byte{0, 'h', '2', 's', 'p'}
-
-// checkV2 is the check packet of protocol 2: the magic and the nonce.
-func checkV2(nonce []byte) []byte {
-	return append(append(append([]byte(nil), legacyCheck...), 2), nonce...)
-}
-
-func isCheckV2(b []byte, nonce []byte) bool {
-	return len(b) == len(legacyCheck)+1+len(nonce) && bytes.HasPrefix(b, legacyCheck) &&
-		b[len(legacyCheck)] == 2 && bytes.Equal(b[len(legacyCheck)+1:], nonce)
-}
 
 // CheckKey keys the check packets of one attempt.
 type CheckKey struct {
-	k      [32]byte
-	nonce  []byte
-	legacy bool // protocol 2: the magic and the nonce in clear
+	k [32]byte
 }
 
 // NewCheckKey is the key of the attempt marked by nonce (hex, as signalled).
-// legacy: the packets of protocol 2 (older peers).
-func NewCheckKey(nonce string, legacy bool) (*CheckKey, error) {
+func NewCheckKey(nonce string) (*CheckKey, error) {
 	nb, err := hex.DecodeString(nonce)
 	if err != nil || len(nb) < 16 {
 		return nil, errors.New("punch: bad nonce")
 	}
-	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 3", 32)
+	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 4", 32)
 	if err != nil {
 		return nil, err
 	}
-	return &CheckKey{k: [32]byte(k), nonce: nb, legacy: legacy}, nil
+	return &CheckKey{k: [32]byte(k)}, nil
 }
 
 func checkDst(a netip.AddrPort) netip.AddrPort {
@@ -90,29 +74,27 @@ func (k *CheckKey) mac(dir byte, dst netip.AddrPort, salt []byte) []byte {
 	return m.Sum(nil)[:checkMAC]
 }
 
+// randN is a uniform random number in [0, n).
+func randN(n int) int {
+	var b [8]byte
+	rand.Read(b[:])
+	return int(binary.BigEndian.Uint64(b[:]) % uint64(n))
+}
+
 // Packet is a check packet of dir sent to dst (a birthday spray's: the hard
 // side's IP with port 0, whichever port it goes to).
 func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
-	if k.legacy {
-		return checkV2(k.nonce)
-	}
-	var n [1]byte
-	rand.Read(n[:])
-	size := checkMinLen + int(n[0])%(checkMaxLen-checkMinLen+1)
+	size := checkMinLen + randN(checkMaxLen-checkMinLen+1)
 	pkt := make([]byte, size)
 	salt := pkt[:size-checkMAC]
 	rand.Read(salt)
-	salt[0] &^= 0xc0 // not QUIC (long-header and fixed bits clear)
 	copy(pkt[size-checkMAC:], k.mac(dir, checkDst(dst), salt))
 	return pkt
 }
 
 // Verify reports whether b is a check packet of dir sent to one of to.
 func (k *CheckKey) Verify(b []byte, dir byte, to []netip.AddrPort) bool {
-	if k.legacy {
-		return isCheckV2(b, k.nonce)
-	}
-	if len(b) < checkMinLen || len(b) > checkMaxLen || b[0]&0xc0 != 0 {
+	if len(b) < checkMinLen || len(b) > checkMaxLen {
 		return false
 	}
 	salt, sum := b[:len(b)-checkMAC], b[len(b)-checkMAC:]
@@ -149,23 +131,37 @@ const (
 	spraySlowGap = time.Second
 )
 
-// Spray sends a packet from sock to every address in to, every 100 ms for
-// the first 3 s and every second after, for window or until stop closes.
+// jitter: d scaled by a random factor in [0.5, 1.5).
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	return d/2 + time.Duration(randN(int(d)))
+}
+
+// Spray sends a packet from sock to every address in to, about every
+// 100 ms for the first 3 s and about every second after (each gap and the
+// order of the destinations random), for window or until stop closes.
 func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Duration, stop <-chan struct{}) {
 	if len(to) == 0 {
 		return
 	}
 	start := time.Now()
 	end := start.Add(window)
+	order := slices.Clone(to)
 	for time.Now().Before(end) {
-		for _, a := range to {
+		for i := len(order) - 1; i > 0; i-- {
+			j := randN(i + 1)
+			order[i], order[j] = order[j], order[i]
+		}
+		for _, a := range order {
 			sock.WriteTo(pkt(a), a)
 		}
 		gap := sprayFastGap
 		if time.Since(start) >= sprayFast {
 			gap = spraySlowGap
 		}
-		t := time.NewTimer(gap)
+		t := time.NewTimer(jitter(gap))
 		select {
 		case <-stop:
 			t.Stop()
@@ -216,7 +212,7 @@ func Await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			buf := make([]byte, 128)
+			buf := make([]byte, 2048)
 			for ctx.Err() == nil {
 				s.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 				n, from, err := s.ReadFrom(buf)
