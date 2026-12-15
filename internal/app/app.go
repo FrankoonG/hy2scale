@@ -1577,7 +1577,7 @@ func (a *App) startServer(ctx context.Context, sc *ServerConfig) error {
 	setPortHopRedirect(sc.Listen)
 	authImpl := &hy2Auth{app: a, sysPassword: sc.Password}
 	a.serverCert.Store(&cert)
-	hyServer, err := a.newHy2Server(ctx, conn, cert, authImpl, authImpl, false)
+	hyServer, err := a.newHy2Server(ctx, conn, cert, authImpl, authImpl)
 	if err != nil {
 		conn.Close()
 		return err
@@ -1591,14 +1591,11 @@ func (a *App) startServer(ctx context.Context, sc *ServerConfig) error {
 // newHy2Server builds the node's hy2 server over conn (core/server): the
 // main listener, or a punched socket serving one peer. Users' streams are
 // served by nodeOutbound.
-// punched: a punched route's listener (no stateless resets: its socket also
-// takes the initiator's check packets).
 func (a *App) newHy2Server(ctx context.Context, conn net.PacketConn, cert tls.Certificate,
-	auth hyserver.Authenticator, events server.ConnEvents, punched bool) (hyserver.Server, error) {
+	auth hyserver.Authenticator, events server.ConnEvents) (hyserver.Server, error) {
 	return server.New(ctx, a.node, a.exit, server.Config{
 		Conn: conn, Cert: cert, Auth: auth, Events: events,
-		BBRProfile:       a.store.Get().BBRProfile,
-		NoStatelessReset: punched,
+		BBRProfile: a.store.Get().BBRProfile,
 		Users:      &nodeOutbound{app: a, node: a.node, ctx: ctx},
 		LocalTCP: a.relayLocalTCP,
 		Access:   accessGrants{a},

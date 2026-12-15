@@ -165,13 +165,6 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 			add(a, KindPredict)
 		}
 	}
-	// the filtering, while the router is asked for a port
-	filt := make(chan string, 1)
-	if len(hits) > 0 && !g.Symmetric {
-		go func() { filt <- filtering(ctx, gt.Call, sock, hits[0], timeout) }()
-	} else {
-		filt <- FilterUnknown
-	}
 	var routerExt netip.Addr
 	if gt.PortMap != nil {
 		local := netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(port))
@@ -212,35 +205,10 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 		}
 		add(netip.AddrPortFrom(ip.Unmap(), uint16(pn)).String(), KindManual)
 	}
-	g.NAT.Filtering = <-filt
+	// the filtering is not probed (a reflector's packets from another port\n	// would follow the probe logins): unknown
 	g.NAT.PortMap = g.Has(KindMap)
 	g.NAT.CGNAT = BehindCGNAT(host, routerExt)
 	return g, nil
-}
-
-// filtering asks the reflector that saw h to send check packets to the
-// mapping from another port: whether they reach sock tells whether the
-// NAT filters by port. Unknown when the reflector does not take the
-// request (an older node).
-func filtering(ctx context.Context, call Caller, sock net.PacketConn, h hit, timeout time.Duration) string {
-	nonce := RandToken()
-	mapped, err := netip.ParseAddrPort(h.addr)
-	if err != nil {
-		return FilterUnknown
-	}
-	rep, err := call(ctx, h.rf.Path, Msg{Op: "probe_back", Addr: h.addr, Nonce: nonce, V: Version}, timeout)
-	if err != nil || !rep.OK {
-		return FilterUnknown
-	}
-	// an older reflector (another kind of check packet) tells nothing
-	key, err := NewCheckKey(nonce)
-	if err != nil || rep.V < Version {
-		return FilterUnknown
-	}
-	if _, _, err := Await(ctx, []net.PacketConn{sock}, Expect{Key: key, Dir: DirProbeBack, To: []netip.AddrPort{mapped}}, time.Second); err == nil {
-		return FilterOpen
-	}
-	return FilterPort
 }
 
 // GatherAll gathers every family concurrently; families whose socket fails

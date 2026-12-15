@@ -328,6 +328,9 @@ func (m *punchManager) serve(stream net.Conn) {
 				log.Printf("[punch] request from %q: punch interface %q: %v", req.From, cfg.PunchBind, err)
 				return "bind"
 			}
+			if certHash == "" {
+				return "server" // no certificate to serve the punched connection with
+			}
 			return ""
 		},
 		// the initiator's reflectors first, then any other node we dial
@@ -495,7 +498,7 @@ func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certifi
 	}
 	var srvs []server
 	for _, sock := range socks {
-		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl, true)
+		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl)
 		if err != nil {
 			cancel()
 			for _, s := range srvs {
@@ -944,7 +947,8 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 		return
 	}
 	r, ok := punch.Reply{}, false
-	if _, source := streamSource(stream); !m.gate.AdmitReflect(source) {
+	// the requester's identity (the user, the node, else its address)
+	if key, _ := PunchRequester(stream, m.a.node.PeerNameAt, punch.Msg{}); !m.gate.AdmitReflect(key) {
 		r, ok = punch.Reply{Reason: punch.ErrRefused.Error(), Why: "busy"}, true
 	} else {
 		r, ok = m.refl.Serve(req)
