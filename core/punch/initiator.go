@@ -231,7 +231,8 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 	for _, g := range gs {
 		families = append(families, g.Family)
 	}
-	theirs := FilterCands(rep.Cands, families, in.AllowLoopback)
+	// a target's private addresses only when it looks to be on our site
+	theirs := sameSite(FilterCands(rep.Cands, families, in.AllowLoopback), gs)
 	stop := make(chan struct{})
 	pkt := key.packets(DirToTarget)
 	var socks []net.PacketConn
@@ -292,7 +293,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 				hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
 				hardFam = g
 				expect.To = append(expect.To, netip.AddrPortFrom(a, 0))
-				go keepHard(hard, candAddrs(theirs, g.Family), pkt, dur, stop)
+				go keepHard(hard, birthdayPeers(theirs, g.Family), pkt, dur, stop)
 				window = max(window, dur+2*time.Second)
 				in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
 			}

@@ -25,7 +25,11 @@ type Gate struct {
 	// TotalEvery: all requesters together: one request per TotalEvery
 	// after a burst of twice Active (default 500 ms)
 	TotalEvery time.Duration
+	// BirthdayEvery: a requester's birthday attempts: one per BirthdayEvery
+	// after a burst of 2 (default 1 min)
+	BirthdayEvery time.Duration
 
+	bdKeys   map[string]*gateKey
 	mu       sync.Mutex
 	active   int
 	birthday int
@@ -146,14 +150,46 @@ func (g *Gate) evictLocked(now time.Time, every time.Duration, burst int) bool {
 	return len(g.keys) < gateMaxKeys
 }
 
-// AdmitBirthday takes a slot for a birthday attempt.
-func (g *Gate) AdmitBirthday() (release func(), ok bool) {
+// AdmitBirthday takes a slot for a birthday attempt of requester key (as
+// given to Admit): Birthday at once in all, and per requester one per
+// BirthdayEvery after a burst of 2.
+func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
 	_, _, _, _, _, birthday := g.limits()
+	every := g.BirthdayEvery
+	if every <= 0 {
+		every = time.Minute
+	}
+	const burst = 2
+	now := time.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.birthday >= birthday {
 		return nil, false
 	}
+	if g.bdKeys == nil {
+		g.bdKeys = make(map[string]*gateKey)
+	}
+	k := g.bdKeys[key]
+	if k == nil {
+		if len(g.bdKeys) >= gateMaxKeys {
+			for name, other := range g.bdKeys {
+				if refill(other.tokens, other.at, now, every, burst) >= burst {
+					delete(g.bdKeys, name)
+				}
+			}
+			if len(g.bdKeys) >= gateMaxKeys {
+				return nil, false
+			}
+		}
+		k = &gateKey{tokens: burst, at: now}
+		g.bdKeys[key] = k
+	}
+	k.tokens = refill(k.tokens, k.at, now, every, burst)
+	k.at = now
+	if k.tokens < 1 {
+		return nil, false
+	}
+	k.tokens--
 	g.birthday++
 	var once sync.Once
 	return func() {

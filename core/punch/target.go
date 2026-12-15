@@ -93,10 +93,7 @@ func (t *Target) Answer(req Msg) Reply {
 	}
 	release := func() {}
 	if t.Gate != nil {
-		key := t.Key
-		if key == "" {
-			key = t.Source
-		}
+		key := t.gateKey()
 		rel, ok := t.Gate.Admit(t.Source, key)
 		if !ok {
 			t.logf("[punch] request from %q (%s, %s): over the limits", req.From, t.Source, key)
@@ -255,6 +252,8 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, pr v2Reque
 		gt.logf("[punch] request from %q: no candidates: %v", req.From, gErr)
 		return Reply{Reason: gErr.Error()}, nil
 	}
+	// their private addresses only when we look to be on their site
+	theirs = sameSite(theirs, kept)
 	reply := Reply{OK: true, V: v, Cands: cands, Creds: t.Creds, Addr: legacyAddr,
 		Symmetric: sym, NoReflector: noRefl && !sym}
 	if v >= Version {
@@ -301,7 +300,7 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, pr v2Reque
 		case req.NAT == nil || !req.NAT.Hard():
 			// we are hard, the initiator is not: many sockets of ours
 			for _, g := range kept {
-				if g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 && len(candAddrs(theirs, g.Family)) > 0 {
+				if g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 && len(birthdayPeers(theirs, g.Family)) > 0 {
 					if ap, err := netip.ParseAddrPort(g.Mapped[0]); err == nil && t.admitBirthday(&releaseBirthday) {
 						hardFam = g
 						reply.Hard = &Hard{IP: ap.Addr().Unmap().String()}
@@ -363,11 +362,19 @@ func (t *Target) admitBirthday(release *func()) bool {
 	if t.Gate == nil {
 		return true
 	}
-	rel, ok := t.Gate.AdmitBirthday()
+	rel, ok := t.Gate.AdmitBirthday(t.gateKey())
 	if ok {
 		*release = rel
 	}
 	return ok
+}
+
+// gateKey: the requester as the gate knows it (Key, else the source).
+func (t *Target) gateKey() string {
+	if t.Key != "" {
+		return t.Key
+	}
+	return t.Source
 }
 
 // both closes when a and b have.
@@ -396,8 +403,8 @@ func (t *Target) hardListen(gt *Gatherer, g *Gathered, req Msg, hardIP string, t
 	hard := openHard(listen, Network(g.Family), bd.sockets())
 	gt.logf("[punch] %q: behind a hard NAT: %d sockets for the birthday method", req.From, len(hard))
 	stop := make(chan struct{})
-	to := candAddrs(theirs, g.Family)
-	go keepHard(hard, to, key.packets(DirToInitiator), dur, stop)
+	// only towards the easy side's mappings, never its other candidates
+	go keepHard(hard, birthdayPeers(theirs, g.Family), key.packets(DirToInitiator), dur, stop)
 	base := t.Ctx
 	if base == nil {
 		base = context.Background()
