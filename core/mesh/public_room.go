@@ -26,8 +26,11 @@ import (
 // change (same tag, same sessions). A sealed frame is padded by a random
 // length. Every received frame is authenticated (AES-GCM) before anything
 // else; only authentic frames from another device count against the room's
-// rate limit. Topic names are valid secp256k1 x-coordinates (they stand in
-// for public keys on Nostr; an MQTT lane maps them to ordinary topic paths).
+// rate limit. Topic names are secret material of the members and never go on
+// the wire: a Nostr lane derives the topic's NIP-46 key pair from them, an
+// MQTT lane maps them to ordinary topic paths. A frame for one member goes,
+// where the lane can address it, to the lane key that member's frames came
+// from (on Nostr, as the topic key's reply).
 const (
 	publicHeader    = 16 + 16 + 8 + 2
 	publicFrameMax  = 3072
@@ -145,6 +148,7 @@ type publicLobby struct {
 	mu   sync.Mutex
 	seen map[[12]byte]time.Time
 	keys map[int64]publicPeriodKey
+	from map[Tag]string // a device's lane key, from its last authentic frame
 }
 
 // OpenPublicLobby adapts one lane to the authenticated membership lobby for
@@ -315,7 +319,13 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 	if room.direct != nil {
 		return room.direct.Send(ctx, sealed)
 	}
-	return room.hub.publish(ctx, key.topic, sealed)
+	via := ""
+	if to != (Tag{}) {
+		room.mu.Lock()
+		via = room.from[to]
+		room.mu.Unlock()
+	}
+	return room.hub.publish(ctx, key.topic, via, sealed)
 }
 
 // priority: how much the room's topics matter when a relay caps the topics
@@ -426,6 +436,15 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		}
 		body := append([]byte(nil), plain[publicHeader:publicHeader+length]...)
 		clear(plain)
+		if message.From != "" && room.hub != nil {
+			room.mu.Lock()
+			if room.from == nil || len(room.from) >= 1024 {
+				room.from = make(map[Tag]string)
+			}
+			room.from[sender] = message.From
+			room.mu.Unlock()
+			room.hub.noteCorrespondent(message.Topic, message.From)
+		}
 		return Frame{Sender: sender, Body: body}, nil
 	}
 }

@@ -41,22 +41,18 @@ func nostrLimitError(field string) error {
 	return fmt.Errorf("%w: %s", ErrNostrRelayLimit, field)
 }
 
-func (limits nostrLimits) subscribe() (string, error) {
+func (limits nostrLimits) canSubscribe() error {
 	switch {
 	case limits.Auth:
-		return "", nostrLimitError("auth_required")
+		return nostrLimitError("auth_required")
 	case limits.Payment:
-		return "", nostrLimitError("payment_required")
+		return nostrLimitError("payment_required")
 	case nostrExceeds(1, limits.Subscriptions):
-		return "", nostrLimitError("max_subscriptions")
-	case nostrExceeds(1, limits.SubID):
-		return "", nostrLimitError("max_subid_length")
+		return nostrLimitError("max_subscriptions")
+	case nostrExceeds(4, limits.SubID):
+		return nostrLimitError("max_subid_length")
 	}
-	id := nostrSubID()
-	if nostrExceeds(len(id), limits.SubID) {
-		id = id[:*limits.SubID]
-	}
-	return id, nil
+	return nil
 }
 
 func (limits nostrLimits) publish(tags, content int) error {

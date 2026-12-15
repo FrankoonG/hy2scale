@@ -49,6 +49,18 @@ type LaneConn interface {
 type LaneMessage struct {
 	Topic string
 	Data  []byte
+	// From names the sender's key on the lane when the lane can address a
+	// reply to it (LaneReplier); empty otherwise.
+	From string
+}
+
+// LaneReplier is a connection that can send a frame to one correspondent
+// (Nostr: as the topic key's reply to the client key a frame came from)
+// instead of to the whole topic. NoteCorrespondent is called once the room
+// has authenticated a frame from that key; only such keys are replied to.
+type LaneReplier interface {
+	PublishTo(ctx context.Context, topic, to string, data []byte) error
+	NoteCorrespondent(topic, from string)
 }
 
 // ConnectLane opens one connection on lane, natively when it can.

@@ -3,41 +3,46 @@ package mesh
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
-// Nostr carries rendezvous frames as ephemeral events (kinds 20000-29999:
-// relayed to subscribers, never stored, so nothing is archived or replayed).
-// Nothing imitates a known client: each topic is published under its own
-// kind, taken from the topic among the ephemeral kinds no protocol assigns,
-// with one "p" tag naming the topic (a valid x-only key), the frame itself as
-// base64 (ciphertext of random length: no fixed bytes, no recoverable
-// structure), created_at now, and a throwaway key per topic per connection.
-// A device keeps one WebSocket per relay; each topic has a subscription of
-// its own ({"kinds":[k],"#p":[topic],"since":now}) up to
-// nostrMaxSubscriptions (or the relay's advertised limit), after which topics
-// share them; a changed set is sent again under the same subscription id. A
-// relay refusing one subscription (CLOSED) costs that subscription, not the
-// connection; an oversized message is read and dropped.
+// Nostr carries rendezvous frames as NIP-46 (Nostr Connect) traffic, made
+// real: each topic is a key pair every member holds (NostrTopicKey: the
+// bunker's), each connection has a throwaway key per topic (the client's).
+// A frame for the room is a request: kind 24133 from the client key with one
+// "p" tag naming the topic key, its content a NIP-44 v2 encryption between
+// the two (a member decrypts it with the topic key); a frame for one member
+// is a reply from the topic key to the client key that member published
+// from. Subscriptions are those of go-nostr's NIP-46 use
+// ({"kinds":[24133],"since":now,"limit":0,"#p":[...]}, subscription ids
+// "<n>:"), written as go-nostr writes them; a changed set closes the
+// subscription and opens a new one. Events are ephemeral (never stored).
+// A relay refusing a subscription (CLOSED) costs that subscription, which is
+// asked for again later; an oversized message is read and dropped.
 const (
-	nostrFrameLimit       = 16 << 10
+	nostrKind             = 24133
+	nostrFrameLimit       = 64 << 10
 	NostrPayloadLimit     = 8 << 10
 	nostrTimeout          = 10 * time.Second
 	nostrMaxSubscriptions = 8
 	nostrSlotTopics       = 24 // topics per subscription once they must share
 	nostrMaxInflight      = 32
+	nostrOKMisses         = 2 // publishes in a row without an OK end the connection
 )
 
 var (
@@ -47,20 +52,8 @@ var (
 	ErrNostrAuthRequired = errors.New("nostr relay requires authentication")
 	ErrNostrFrameLimit   = errors.New("nostr frame exceeds limit")
 	ErrNostrClosed       = errors.New("nostr session closed")
+	errNostrNoOK         = errors.New("nostr relay does not acknowledge events")
 )
-
-// nostrAssignedKinds: ephemeral kinds protocols use (never taken for a topic).
-var nostrAssignedKinds = []int{20000, 20001, 21000, 22242, 23194, 23195, 23196, 23197, 24133, 24242, 25050, 27235}
-
-// nostrTopicKind: the ephemeral kind a topic is published under.
-func nostrTopicKind(topic string) int {
-	digest := sha256.Sum256([]byte(domain + "nostr-kind/" + topic))
-	kind := 20000 + int(binary.BigEndian.Uint32(digest[:4])%10000)
-	for slices.Contains(nostrAssignedKinds, kind) {
-		kind = 20000 + (kind-20000+1)%10000
-	}
-	return kind
-}
 
 // NostrWire carries whole WebSocket text messages with one concurrent reader
 // and writer. Read must enforce its limit while reading; a message over it is
@@ -82,11 +75,14 @@ type NostrLaneOptions struct {
 	// Dial opens a text WebSocket whose lifetime is independent of ctx after
 	// success. It may return ErrNostrRateLimited (e.g. HTTP 429).
 	Dial func(context.Context, string) (NostrWire, error)
-	// NewSigner must generate a fresh, non-persistent BIP340 key on every call.
+	// NewSigner and Verify are no longer used: the lane's keys are its own
+	// (it needs their secrets for NIP-44). Kept for source compatibility.
 	NewSigner func() (NostrSigner, error)
 	Verify    func(pubkey, id [32]byte, sig [64]byte) bool
 	// FetchRelayLimits enables bounded, best-effort NIP-11 discovery before dialing.
 	FetchRelayLimits bool
+	// RootCAs, if set, replaces the system roots for wss (tests).
+	RootCAs *x509.CertPool
 }
 
 type NostrLane struct {
@@ -101,6 +97,7 @@ type NostrLane struct {
 var _ Lane = (*NostrLane)(nil)
 var _ LaneConnector = (*NostrLane)(nil)
 var _ LaneConn = (*nostrConn)(nil)
+var _ LaneReplier = (*nostrConn)(nil)
 
 // NewNostrLane binds one relay. It never falls back or retries a publish.
 func NewNostrLane(endpoint string, options NostrLaneOptions) (*NostrLane, error) {
@@ -112,11 +109,11 @@ func NewNostrLane(endpoint string, options NostrLaneOptions) (*NostrLane, error)
 		(parsed.Hostname() == "localhost" || parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "::1")) {
 		return nil, errors.New("nostr relay requires wss outside loopback")
 	}
-	if options.NewSigner == nil || options.Verify == nil {
-		return nil, errors.New("nostr lane requires a BIP340 provider")
-	}
 	if options.Dial == nil {
-		options.Dial = dialNostrWebSocket
+		roots := options.RootCAs
+		options.Dial = func(ctx context.Context, endpoint string) (NostrWire, error) {
+			return dialNostrWebSocketWith(ctx, endpoint, roots)
+		}
 	}
 	lane := &NostrLane{endpoint: endpoint, options: options}
 	if options.FetchRelayLimits {
@@ -179,15 +176,14 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	sub, err := limits.subscribe()
-	if err != nil {
+	if err := limits.canSubscribe(); err != nil {
 		return nil, err
 	}
 	// a subscription for one topic must fit the relay's message limit
-	if _, err := nostrOutboundFrame(limits, nostrRequest(sub, []string{strings.Repeat("0", 64)})); err != nil {
+	zero := strings.Repeat("0", 64)
+	if _, err := nostrOutboundFrame(limits, nostrRequest("1:", []string{zero, zero})); err != nil {
 		return nil, err
 	}
-	first := &nostrSub{id: sub}
 	wire, err := lane.options.Dial(ctx, lane.endpoint)
 	if errors.Is(err, ErrNostrRateLimited) {
 		return nil, lane.rateLimited()
@@ -200,10 +196,11 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	}
 	lifetime, stop := context.WithCancel(context.Background())
 	conn := &nostrConn{
-		lane: lane, wire: wire, limits: limits, stop: stop, done: make(chan struct{}),
-		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1), subs: []*nostrSub{first},
-		topics: make(map[string]bool), acks: make(map[string]chan error), signers: make(map[string]NostrSigner),
-		pending: make(map[string]chan error),
+		lane: lane, wire: wire, limits: limits, stop: stop, done: make(chan struct{}), lifetime: lifetime,
+		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1), watchGate: make(chan struct{}, 1),
+		topics: make(map[string]bool), acks: make(map[string]chan error), clients: make(map[string][2][32]byte),
+		keys: make(map[string]nostrKeyRole), conversations: make(map[[64]byte][32]byte), pending: make(map[string]chan error),
+		correspondents: make(map[string]map[string]time.Time), newKeys: rate.NewLimiter(20, 40),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -221,29 +218,30 @@ func nostrValidTopic(name string) bool {
 	return true
 }
 
-// nostrSubID: a short random subscription id, as common clients use.
-func nostrSubID() string {
-	var nonce [8]byte
-	rand.Read(nonce[:])
-	return hex.EncodeToString(nonce[:])
+// nostrSubCounter numbers subscriptions process-wide, as go-nostr does.
+var nostrSubCounter atomic.Int64
+
+func nostrSubID() string { return strconv.FormatInt(nostrSubCounter.Add(1), 10) + ":" }
+
+// nostrFilter is go-nostr's Filter as it serialises one: kinds, since,
+// limit (0: nothing stored is wanted), then the tag.
+type nostrFilter struct {
+	Kinds []int    `json:"kinds"`
+	Since int64    `json:"since"`
+	Limit int      `json:"limit"`
+	P     []string `json:"#p"`
 }
 
-func nostrRequest(sub string, topics []string) []any {
-	var kinds []int
-	for _, topic := range topics {
-		if kind := nostrTopicKind(topic); !slices.Contains(kinds, kind) {
-			kinds = append(kinds, kind)
-		}
-	}
-	slices.Sort(kinds)
-	return []any{"REQ", sub, map[string]any{"kinds": kinds, "#p": topics, "since": time.Now().Unix()}}
+func nostrRequest(sub string, keys []string) []any {
+	return []any{"REQ", sub, nostrFilter{Kinds: []int{nostrKind}, Since: time.Now().Unix(), P: keys}}
 }
 
+// nostrEvent in go-nostr's field order.
 type nostrEvent struct {
+	Kind      int        `json:"kind"`
 	ID        string     `json:"id"`
 	PublicKey string     `json:"pubkey"`
 	CreatedAt int64      `json:"created_at"`
-	Kind      int        `json:"kind"`
 	Tags      [][]string `json:"tags"`
 	Content   string     `json:"content"`
 	Signature string     `json:"sig"`
@@ -257,31 +255,47 @@ func (event nostrEvent) digest() [32]byte {
 	return sha256.Sum256(bytes.TrimSuffix(buffer.Bytes(), []byte("\n")))
 }
 
-var nostrContentLimit = base64.StdEncoding.EncodedLen(NostrPayloadLimit)
+// nostrContentLimit: a NIP-44 payload of NostrPayloadLimit bytes (base64)
+var nostrContentLimit = base64.StdEncoding.EncodedLen(1 + 32 + 2 + nip44PaddedLen(base64.StdEncoding.EncodedLen(NostrPayloadLimit)) + 32)
+
+// nostrKeyRole: what a "p" this connection subscribes to stands for.
+type nostrKeyRole struct {
+	topic  string
+	client bool // this connection's client key for topic (else the topic key)
+}
 
 type nostrConn struct {
 	lane               *NostrLane
 	wire               NostrWire
-	sub                string
 	limits             nostrLimits
 	stop               context.CancelFunc
+	lifetime           context.Context
 	done               chan struct{}
 	inbox              chan LaneMessage
 	writeGate          chan struct{}
+	watchGate          chan struct{}
 	once               sync.Once
 	terminal, closeErr error
+	okMisses           atomic.Int32
+	newKeys            *rate.Limiter // conversation keys computed for new correspondents
 
-	mu      sync.Mutex
-	topics  map[string]bool
-	subs    []*nostrSub
-	acks    map[string]chan error
-	signers map[string]NostrSigner
-	pending map[string]chan error // REQs waiting for EOSE, by subscription
+	mu             sync.Mutex
+	topics         map[string]bool
+	wanted         []string // the last Watch, for resubscribing
+	subs           []*nostrSub
+	acks           map[string]chan error
+	clients        map[string][2][32]byte           // topic -> this connection's client key (secret, public)
+	keys           map[string]nostrKeyRole          // subscribed "p" -> role
+	conversations  map[[64]byte][32]byte            // (our key, their key) -> NIP-44 key
+	correspondents map[string]map[string]time.Time  // topic -> client keys seen -> when
+	pending        map[string]chan error            // REQs waiting for EOSE, by subscription
+	retry          *time.Timer
+	retryDelay     time.Duration
 }
 
 type nostrSub struct {
 	id     string
-	topics []string // sorted
+	topics []string
 	open   bool
 }
 
@@ -291,6 +305,11 @@ func (conn *nostrConn) finish(err error) {
 		close(conn.done)
 		conn.stop()
 		conn.closeErr = conn.wire.Close()
+		conn.mu.Lock()
+		if conn.retry != nil {
+			conn.retry.Stop()
+		}
+		conn.mu.Unlock()
 	})
 }
 
@@ -309,10 +328,13 @@ func (conn *nostrConn) Close() error {
 }
 
 func nostrOutboundFrame(limits nostrLimits, message []any) ([]byte, error) {
-	frame, err := json.Marshal(message)
-	if err != nil {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(message); err != nil {
 		return nil, err
 	}
+	frame := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	if len(frame) > nostrFrameLimit {
 		return nil, ErrNostrFrameLimit
 	}
@@ -339,9 +361,8 @@ func (conn *nostrConn) write(ctx context.Context, frame []byte) error {
 }
 
 // nostrSlots: how many subscriptions a connection keeps (fewer when the relay
-// advertises fewer). Each topic gets one of its own, as a NIP-46 client
-// subscribes to its own key; past that, topics share them, up to
-// nostrSlotTopics each, and the least important topics are left out.
+// advertises fewer); past that, topics share them, up to nostrSlotTopics
+// each, and the least important topics are left out.
 func (conn *nostrConn) nostrSlots() int {
 	slots := nostrMaxSubscriptions
 	if limit := conn.limits.Subscriptions; limit != nil && *limit > 0 {
@@ -350,9 +371,54 @@ func (conn *nostrConn) nostrSlots() int {
 	return slots
 }
 
+// clientKey: this connection's client key for topic (made on first use).
+func (conn *nostrConn) clientKeyLocked(topic string) ([32]byte, [32]byte, error) {
+	if pair, ok := conn.clients[topic]; ok {
+		return pair[0], pair[1], nil
+	}
+	secret, public, err := newNostrClientKey()
+	if err != nil {
+		return secret, public, err
+	}
+	if len(conn.clients) >= 4*nostrMaxSubscriptions*nostrSlotTopics {
+		clear(conn.clients)
+	}
+	conn.clients[topic] = [2][32]byte{secret, public}
+	return secret, public, nil
+}
+
+// subKeysLocked: the "p" values of a subscription's topics, each topic's key
+// then this connection's client key for it.
+func (conn *nostrConn) subKeysLocked(topics []string) ([]string, error) {
+	var keys []string
+	for _, topic := range topics {
+		_, topicKey, err := NostrTopicKey(topic)
+		if err != nil {
+			return nil, err
+		}
+		_, clientKey, err := conn.clientKeyLocked(topic)
+		if err != nil {
+			return nil, err
+		}
+		topicHex, clientHex := hex.EncodeToString(topicKey[:]), hex.EncodeToString(clientKey[:])
+		conn.keys[topicHex] = nostrKeyRole{topic: topic}
+		conn.keys[clientHex] = nostrKeyRole{topic: topic, client: true}
+		keys = append(keys, topicHex, clientHex)
+	}
+	return keys, nil
+}
+
 // Watch subscribes to topics, given most important first. Topics a relay
 // cannot carry are left out; the connection never fails for their number.
 func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
+	select {
+	case conn.watchGate <- struct{}{}:
+		defer func() { <-conn.watchGate }()
+	case <-conn.done:
+		return conn.failure()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	if err := conn.failure(); err != nil {
 		return err
 	}
@@ -367,13 +433,9 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 	ctx, cancel := context.WithTimeout(ctx, nostrTimeout)
 	defer cancel()
 	conn.mu.Lock()
+	conn.wanted = slices.Clone(valid)
 	for len(conn.subs) < slots {
-		id, err := conn.limits.subscribe()
-		if err != nil {
-			conn.mu.Unlock()
-			return err
-		}
-		conn.subs = append(conn.subs, &nostrSub{id: id})
+		conn.subs = append(conn.subs, &nostrSub{})
 	}
 	// keep each topic in its subscription; place new ones in the emptiest
 	before := make([][]string, len(conn.subs))
@@ -402,9 +464,17 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 		conn.topics[topic] = true
 	}
 	type change struct {
-		frame []byte
-		wait  chan error
-		sub   *nostrSub
+		frames [][]byte
+		wait   chan error
+		sub    *nostrSub
+	}
+	// the keys subscribed to are those of the topics now carried
+	clear(conn.keys)
+	for _, sub := range conn.subs {
+		if _, err := conn.subKeysLocked(sub.topics); err != nil {
+			conn.mu.Unlock()
+			return err
+		}
 	}
 	var changes []change
 	for index, sub := range conn.subs {
@@ -415,20 +485,36 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 		if slices.Equal(slices.Sorted(slices.Values(sub.topics)), slices.Sorted(slices.Values(before[index]))) && (sub.open || len(sub.topics) == 0) {
 			continue
 		}
+		var frames [][]byte
+		if sub.open {
+			// a go-nostr subscription is never changed: closed, and a new one
+			if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", sub.id}); err == nil {
+				frames = append(frames, frame)
+			}
+			sub.open = false
+		}
 		if len(sub.topics) == 0 {
-			if sub.open {
-				if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", sub.id}); err == nil {
-					changes = append(changes, change{frame: frame, sub: sub})
-				}
-				sub.open = false
+			if len(frames) != 0 {
+				changes = append(changes, change{frames: frames, sub: sub})
 			}
 			continue
 		}
-		frame, err := nostrOutboundFrame(conn.limits, nostrRequest(sub.id, sub.topics))
+		sub.id = nostrSubID()
+		if nostrExceeds(len(sub.id), conn.limits.SubID) {
+			conn.mu.Unlock()
+			return nostrLimitError("max_subid_length")
+		}
+		keys, err := conn.subKeysLocked(sub.topics)
+		if err != nil {
+			conn.mu.Unlock()
+			return err
+		}
+		frame, err := nostrOutboundFrame(conn.limits, nostrRequest(sub.id, keys))
 		for err != nil && len(sub.topics) > 1 {
 			// a relay with a small message limit carries fewer topics
 			sub.topics = sub.topics[:len(sub.topics)-1]
-			frame, err = nostrOutboundFrame(conn.limits, nostrRequest(sub.id, sub.topics))
+			keys = keys[:len(keys)-2]
+			frame, err = nostrOutboundFrame(conn.limits, nostrRequest(sub.id, keys))
 		}
 		if err != nil {
 			conn.mu.Unlock()
@@ -436,7 +522,7 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 		}
 		wait := make(chan error, 1)
 		conn.pending[sub.id] = wait
-		changes = append(changes, change{frame, wait, sub})
+		changes = append(changes, change{append(frames, frame), wait, sub})
 	}
 	conn.mu.Unlock()
 	defer func() {
@@ -449,8 +535,10 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 		conn.mu.Unlock()
 	}()
 	for _, item := range changes {
-		if err := conn.write(ctx, item.frame); err != nil {
-			return err
+		for _, frame := range item.frames {
+			if err := conn.write(ctx, frame); err != nil {
+				return err
+			}
 		}
 	}
 	// a subscription the relay refuses (CLOSED) loses its topics; the others
@@ -479,6 +567,9 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 			return ctx.Err()
 		}
 	}
+	if refused != nil {
+		conn.scheduleResubscribe(refused)
+	}
 	if refused != nil && !held && !conn.anyOpen() {
 		return refused
 	}
@@ -486,7 +577,7 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 }
 
 // dropSubLocked: the relay closed sub; its topics are no longer received
-// (conn.mu held). A later Watch subscribes them again.
+// (conn.mu held) until the resubscription.
 func (conn *nostrConn) dropSubLocked(sub *nostrSub) {
 	sub.open = false
 	for _, topic := range sub.topics {
@@ -495,34 +586,92 @@ func (conn *nostrConn) dropSubLocked(sub *nostrSub) {
 	sub.topics = nil
 }
 
+// scheduleResubscribe asks for the wanted topics again after a backoff: a
+// relay that closed a subscription (a restart of its limits, a policy) may
+// take it again. One that wants authentication is asked rarely.
+func (conn *nostrConn) scheduleResubscribe(reason error) {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if conn.retry != nil || conn.failure() != nil {
+		return
+	}
+	switch {
+	case errors.Is(reason, ErrNostrAuthRequired):
+		conn.retryDelay = 30 * time.Minute
+	case conn.retryDelay == 0:
+		conn.retryDelay = 5 * time.Second
+	default:
+		conn.retryDelay = min(2*conn.retryDelay, 5*time.Minute)
+	}
+	conn.retry = time.AfterFunc(conn.retryDelay, func() {
+		conn.mu.Lock()
+		conn.retry = nil
+		wanted := slices.Clone(conn.wanted)
+		conn.mu.Unlock()
+		if conn.failure() != nil {
+			return
+		}
+		if err := conn.Watch(conn.lifetime, wanted); err == nil && conn.allHeld() {
+			conn.mu.Lock()
+			conn.retryDelay = 0
+			conn.mu.Unlock()
+		}
+	})
+}
+
+func (conn *nostrConn) allHeld() bool {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	for _, topic := range conn.wanted {
+		if !conn.topics[topic] {
+			return false
+		}
+	}
+	return true
+}
+
 func (conn *nostrConn) anyOpen() bool {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 	return slices.ContainsFunc(conn.subs, func(sub *nostrSub) bool { return sub.open })
 }
 
-// signer: this connection's throwaway key for topic.
-func (conn *nostrConn) signer(topic string) (NostrSigner, error) {
+// conversation: the NIP-44 key between our secret and their key (cached;
+// a new correspondent costs a scalar multiplication, rate limited).
+func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) ([32]byte, bool) {
+	var index [64]byte
+	copy(index[:32], secret[:])
+	copy(index[32:], theirs[:])
 	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	if signer := conn.signers[topic]; signer != nil {
-		return signer, nil
+	key, ok := conn.conversations[index]
+	conn.mu.Unlock()
+	if ok {
+		return key, true
 	}
-	signer, err := conn.lane.options.NewSigner()
+	if !fresh && !conn.newKeys.Allow() {
+		return key, false
+	}
+	key, err := NIP44ConversationKey(secret, theirs)
 	if err != nil {
-		return nil, err
+		return key, false
 	}
-	if signer == nil {
-		return nil, errors.New("nostr signer factory returned no key")
+	conn.mu.Lock()
+	if len(conn.conversations) >= 1024 {
+		clear(conn.conversations)
 	}
-	if len(conn.signers) >= 4*nostrMaxSubscriptions*nostrSlotTopics {
-		clear(conn.signers)
-	}
-	conn.signers[topic] = signer
-	return signer, nil
+	conn.conversations[index] = key
+	conn.mu.Unlock()
+	return key, true
 }
 
 func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) error {
+	return conn.PublishTo(ctx, topic, "", data)
+}
+
+// PublishTo: a frame for the room (to empty) goes as a request from this
+// connection's client key to the topic key; a frame for the member that
+// published from client key to goes as the topic key's reply to it.
+func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []byte) error {
 	if len(data) > NostrPayloadLimit {
 		return ErrNostrFrameLimit
 	}
@@ -540,21 +689,39 @@ func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) e
 	if err := conn.lane.cooldown(); err != nil {
 		return err
 	}
-	content := base64.StdEncoding.EncodeToString(data)
-	if err := conn.limits.publish(1, len(content)); err != nil {
-		return err
-	}
-	signer, err := conn.signer(topic)
+	topicSecret, topicKey, err := NostrTopicKey(topic)
 	if err != nil {
 		return err
 	}
-	key := signer.PublicKey()
+	conn.mu.Lock()
+	clientSecret, clientKey, err := conn.clientKeyLocked(topic)
+	_, known := conn.correspondents[topic][to]
+	conn.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	author, authorKey, recipient := clientSecret, clientKey, topicKey
+	var peer [32]byte
+	if to != "" && known && nostrDecodeHex(peer[:], to) && peer != clientKey {
+		author, authorKey, recipient = topicSecret, topicKey, peer
+	}
+	conversation, ok := conn.conversation(author, recipient, true)
+	if !ok {
+		return errNostrKey
+	}
+	content, err := NIP44Encrypt([]byte(base64.StdEncoding.EncodeToString(data)), conversation)
+	if err != nil {
+		return err
+	}
+	if err := conn.limits.publish(1, len(content)); err != nil {
+		return err
+	}
 	event := nostrEvent{
-		PublicKey: hex.EncodeToString(key[:]), CreatedAt: time.Now().Unix(), Kind: nostrTopicKind(topic),
-		Tags: [][]string{{"p", topic}}, Content: content,
+		Kind: nostrKind, PublicKey: hex.EncodeToString(authorKey[:]), CreatedAt: time.Now().Unix(),
+		Tags: [][]string{{"p", hex.EncodeToString(recipient[:])}}, Content: content,
 	}
 	id := event.digest()
-	signature, err := signer.Sign(id)
+	signature, err := NostrSign(author, id)
 	if err != nil {
 		return err
 	}
@@ -581,10 +748,16 @@ func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) e
 	}
 	select {
 	case err := <-ack:
+		conn.okMisses.Store(0)
 		return err
 	case <-conn.done:
 		return conn.failure()
 	case <-ctx.Done():
+		// a relay that stops acknowledging (stalled, or holding the
+		// connection with a trickled message) is given up
+		if conn.okMisses.Add(1) >= nostrOKMisses {
+			conn.finish(errNostrNoOK)
+		}
 		return ctx.Err()
 	}
 }
@@ -621,7 +794,7 @@ func (conn *nostrConn) settle(sub string, err error) {
 func (conn *nostrConn) ours(sub string) bool {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
-	return slices.ContainsFunc(conn.subs, func(item *nostrSub) bool { return item.id == sub })
+	return slices.ContainsFunc(conn.subs, func(item *nostrSub) bool { return item.id == sub && item.id != "" })
 }
 
 func (conn *nostrConn) read(ctx context.Context) {
@@ -672,6 +845,9 @@ func (conn *nostrConn) read(ctx context.Context) {
 				}
 				conn.mu.Unlock()
 				conn.settle(sub, err)
+				if !waiting {
+					conn.scheduleResubscribe(err)
+				}
 			}
 		case "NOTICE":
 			if len(message) == 2 && nostrIsRateLimit(message[1]) {
@@ -679,6 +855,8 @@ func (conn *nostrConn) read(ctx context.Context) {
 				_ = conn.lane.rateLimited()
 			}
 		}
+		// AUTH challenges are not answered (go-nostr answers only when its
+		// user asks it to)
 	}
 }
 
@@ -715,45 +893,97 @@ func (conn *nostrConn) receiveAck(message []json.RawMessage) {
 	ack <- err
 }
 
-// receiveEvent hands on the content of an event for a watched topic. The
-// event's signature is not checked: a key says nothing about a sender here,
-// the relay checks signatures, and the room authenticates each frame
-// (AES-GCM, microseconds) and drops stale or replayed ones before anything
-// else, so a forged event costs this device less than verifying it would.
+// receiveEvent hands on the frame of an event for a watched topic: a request
+// to the topic key (decrypted with it), or a reply from the topic key to this
+// connection's client key. The signature is not checked: a key says nothing
+// about a sender here, NIP-44's MAC authenticates the content to a holder of
+// the topic key, and the room authenticates each frame before anything else.
 func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	var event nostrEvent
-	if json.Unmarshal(raw, &event) != nil || event.CreatedAt <= 0 || len(event.Content) > nostrContentLimit {
+	if json.Unmarshal(raw, &event) != nil || event.Kind != nostrKind || event.CreatedAt <= 0 || len(event.Content) > nostrContentLimit {
 		return
 	}
-	topic := ""
+	var author [32]byte
+	var signature [64]byte
+	if !nostrDecodeHex(author[:], event.PublicKey) || !nostrDecodeHex(signature[:], event.Signature) {
+		return
+	}
+	var role nostrKeyRole
+	found := false
 	conn.mu.Lock()
 	for _, tag := range event.Tags {
-		if len(tag) >= 2 && tag[0] == "p" && conn.topics[tag[1]] {
-			topic = tag[1]
-			break
+		if len(tag) >= 2 && tag[0] == "p" {
+			if item, ok := conn.keys[tag[1]]; ok && conn.topics[item.topic] {
+				role, found = item, true
+				break
+			}
 		}
 	}
-	conn.mu.Unlock()
-	if topic == "" || event.Kind != nostrTopicKind(topic) {
-		return
+	var secret [32]byte
+	if found && role.client {
+		secret = conn.clients[role.topic][0]
 	}
-	var key [32]byte
-	var signature [64]byte
-	if !nostrDecodeHex(key[:], event.PublicKey) || !nostrDecodeHex(signature[:], event.Signature) {
+	conn.mu.Unlock()
+	if !found {
 		return
 	}
 	id := event.digest()
 	if event.ID != hex.EncodeToString(id[:]) {
 		return
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(event.Content)
+	topicSecret, topicKey, err := NostrTopicKey(role.topic)
+	if err != nil {
+		return
+	}
+	from := ""
+	if role.client {
+		if author != topicKey {
+			return // replies come from the topic key
+		}
+	} else {
+		if author == topicKey {
+			return
+		}
+		secret, from = topicSecret, event.PublicKey
+	}
+	conversation, ok := conn.conversation(secret, author, false)
+	if !ok {
+		return
+	}
+	plain, err := NIP44Decrypt(event.Content, conversation)
+	if err != nil {
+		return
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(string(plain))
 	if err != nil || len(data) > NostrPayloadLimit {
 		return
 	}
 	select {
-	case conn.inbox <- LaneMessage{Topic: topic, Data: data}:
+	case conn.inbox <- LaneMessage{Topic: role.topic, Data: data, From: from}:
 	default:
 	}
+}
+
+// NoteCorrespondent: the room authenticated a frame from client key from on
+// topic: replies to it may go from the topic key.
+func (conn *nostrConn) NoteCorrespondent(topic, from string) {
+	if from == "" {
+		return
+	}
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	seen := conn.correspondents[topic]
+	if seen == nil {
+		if len(conn.correspondents) >= 4*nostrMaxSubscriptions*nostrSlotTopics {
+			clear(conn.correspondents)
+		}
+		seen = make(map[string]time.Time)
+		conn.correspondents[topic] = seen
+	}
+	if len(seen) >= 256 {
+		clear(seen)
+	}
+	seen[from] = time.Now()
 }
 
 func nostrDecodeHex(destination []byte, value string) bool {
