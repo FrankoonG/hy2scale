@@ -43,6 +43,17 @@ func randomBetween(low, high int) int {
 	return low + randomBelow(high-low+1)
 }
 
+// durationBetween: uniform in [low, high] (int arithmetic would overflow
+// on 32-bit targets past about 2.1 s).
+func durationBetween(low, high time.Duration) time.Duration {
+	if high <= low {
+		return low
+	}
+	var raw [8]byte
+	rand.Read(raw[:])
+	return low + time.Duration(binary.BigEndian.Uint64(raw[:])%uint64(high-low+1))
+}
+
 // smallSize: a control packet's size, at least least bytes: small, like a
 // QUIC acknowledgement or short write.
 func smallSize(least int) int {

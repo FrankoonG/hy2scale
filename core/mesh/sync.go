@@ -486,7 +486,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			send(message)
 		}
 		// about a second, at no fixed beat
-		delay := time.Duration(randomBetween(int(presenceEveryMin), int(presenceEveryMax)))
+		delay := durationBetween(presenceEveryMin, presenceEveryMax)
 		if public {
 			// a member-help stream exists only to get two members a direct
 			// path: it keeps the punching pace while it lasts

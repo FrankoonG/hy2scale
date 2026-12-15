@@ -1146,7 +1146,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 			// idle: sparse, like a connection's keepalives; a route stays
 			// usable on an older answer meanwhile
 			if st.idleGap == 0 {
-				st.idleGap = time.Duration(randomBetween(int(probeIdleMin), int(probeIdleMax)))
+				st.idleGap = durationBetween(probeIdleMin, probeIdleMax)
 			}
 			interval, st.fresh = st.idleGap, probeIdleFresh
 		} else if now.Sub(st.ack) < probeFresh {
