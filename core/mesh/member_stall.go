@@ -2,6 +2,8 @@ package mesh
 
 import (
 	"time"
+
+	"github.com/FrankoonG/hy2scale/core/congestion"
 )
 
 // End-to-end health. A route's probes say only that probes pass: a line (a
@@ -39,7 +41,7 @@ const (
 	stallSlowShare    = 0.5
 	stallCompare      = 5 * time.Minute
 	stallFirst        = 15 * time.Second
-	stallSettle       = 3 * time.Second // after a route change, no window counts
+	stallSettle       = time.Second // after a route change, received packets are not counted
 	stallMax          = 5 * time.Minute
 	stallForget       = 10 * time.Minute // a route clean this long starts over
 )
@@ -104,10 +106,9 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 	if dest.stallCounts == nil {
 		dest.stallCounts = make(map[*linkConn]stallCounters)
 	}
-	// the chosen route changed: losses of packets the previous one carried
-	// are still being declared (up to a retransmission timeout later: a line
-	// holding them back makes it late); every window starts over after
-	// stallSettle
+	// the chosen route changed: every window starts over, the replies
+	// counted again after stallSettle (losses are charged to the route each
+	// packet was sent on, whenever declared)
 	if dest.chosen != dest.stallChosen {
 		dest.stallChosen, dest.stallSince = dest.chosen, now
 		for _, st := range dest.routes {
@@ -117,34 +118,53 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		}
 	}
 	settling := now.Sub(dest.stallSince) < stallSettle
+	if dest.stallTags == nil {
+		dest.stallTags = make(map[*linkConn]map[uint32]congestion.TagCount)
+	}
 	live := make(map[*linkConn]bool, len(conns))
 	for _, conn := range conns {
 		live[conn] = true
-		stats := conn.conn.ConnectionStats()
-		previous, known := dest.stallCounts[conn]
-		// sent and lost as the controller saw them (quic counts losses only
-		// for its own controller), received as quic counts them
-		stats.PacketsSent, stats.PacketsLost = conn.loss.Sent.Load(), conn.loss.Lost.Load()
-		dest.stallCounts[conn] = stallCounters{stats.PacketsSent, stats.PacketsLost, stats.PacketsReceived}
-		if !known || settling {
-			continue
-		}
 		route := conn.route
 		if route == "" {
 			route = dest.chosen
 		}
-		if route == "" {
+		// received as quic counts them, charged to the route in use now
+		received := conn.conn.ConnectionStats().PacketsReceived
+		previous, known := dest.stallCounts[conn]
+		dest.stallCounts[conn] = stallCounters{received: received}
+		if known && !settling && route != "" {
+			d := deltas[route]
+			d.received += countUp(received, previous.received)
+			deltas[route] = d
+		}
+		// sent and lost as the controller saw them (quic counts losses only
+		// for its own controller), each packet charged to the route it was
+		// sent on (its tag, refreshCongestion), however late its loss is
+		// declared
+		tags := conn.loss.Tags()
+		before, knownTags := dest.stallTags[conn]
+		dest.stallTags[conn] = tags
+		if !knownTags {
 			continue
 		}
-		d := deltas[route]
-		d.sent += countUp(stats.PacketsSent, previous.sent)
-		d.lost += countUp(stats.PacketsLost, previous.lost)
-		d.received += countUp(stats.PacketsReceived, previous.received)
-		deltas[route] = d
+		for tag, count := range tags {
+			sentOn := link.steer.routeNameLocked(tag)
+			if sentOn == "" {
+				sentOn = route
+			}
+			if sentOn == "" {
+				continue
+			}
+			d := deltas[sentOn]
+			d.sent += countUp(count.Sent, before[tag].Sent)
+			d.lost += countUp(count.Lost, before[tag].Lost)
+			deltas[sentOn] = d
+		}
 	}
 	for conn := range dest.stallCounts {
 		if !live[conn] {
 			delete(dest.stallCounts, conn)
+			delete(dest.stallTags, conn)
 		}
 	}
 	for route, d := range deltas {
@@ -216,4 +236,29 @@ func (track *stallTrack) stall(now time.Time) {
 	penalty := min(stallMax, stallFirst<<min(track.count, 8))
 	track.until, track.last = now.Add(penalty), now
 	track.count++
+}
+
+// routeIDLocked: the loss counters' tag for route (steer.mu held; 0: none).
+func (s *steering) routeIDLocked(route string) uint32 {
+	if route == "" {
+		return 0
+	}
+	if id, ok := s.routeIDs[route]; ok {
+		return id
+	}
+	if s.routeIDs == nil {
+		s.routeIDs = make(map[string]uint32)
+	}
+	s.routeNames = append(s.routeNames, route)
+	id := uint32(len(s.routeNames))
+	s.routeIDs[route] = id
+	return id
+}
+
+// routeNameLocked: the route of a loss counters' tag ("" for none).
+func (s *steering) routeNameLocked(id uint32) string {
+	if id == 0 || int(id) > len(s.routeNames) {
+		return ""
+	}
+	return s.routeNames[id-1]
 }
