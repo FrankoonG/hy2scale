@@ -12,9 +12,11 @@ import (
 // the route chosen at the time):
 //
 //   - fast: at least half of 20 or more packets sent in 2 s were declared
-//     lost, or 3 or more packets were sent in 3 s and none came back (not
-//     even an acknowledgement: a line dropping everything one way, or
-//     everything of the sizes a slow interactive flow sends);
+//     lost, or, in two 3 s windows in a row, 3 or more packets were sent and
+//     none came back (not even an acknowledgement: a line dropping everything
+//     one way, or everything of the sizes a slow interactive flow sends; one
+//     window alone could be a short blackout of the route the peer replies
+//     on);
 //   - sustained: over 10 s, more than 15 % of 100 or more packets were
 //     declared lost, or half of 8 or more (a slow flow). Loss every route
 //     shares (a lossy last hop) is not the route's fault: the route is
@@ -48,6 +50,7 @@ type stallWindowCount struct {
 
 type stallTrack struct {
 	fast, silent, slow stallWindowCount
+	silentBefore       bool      // the previous silent window was silent too
 	until              time.Time // degraded until
 	count              int       // stalls in a row
 	last               time.Time
@@ -156,9 +159,15 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			track.fast.reset()
 		}
 		if !track.silent.from.IsZero() && now.Sub(track.silent.from) >= stallSilentWindow {
-			if track.silent.sent >= stallSilentSent && track.silent.received == 0 {
+			// the replies come over the route the peer chose, not this one:
+			// silence counts after two windows in a row only (a short one-way
+			// blackout on the peer's route moves nothing here; a longer one
+			// the peer leaves itself, its own data going unacknowledged)
+			silent := track.silent.sent >= stallSilentSent && track.silent.received == 0
+			if silent && track.silentBefore {
 				track.stall(now)
 			}
+			track.silentBefore = silent
 			track.silent.reset()
 		}
 		if !track.slow.from.IsZero() && now.Sub(track.slow.from) >= stallWindow {

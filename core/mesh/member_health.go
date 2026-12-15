@@ -195,7 +195,8 @@ func (link *memberLink) directDegraded(device DeviceID) bool {
 }
 
 // routeDegradedLocked: route answers but is far worse than usual (current.mu
-// and steer.mu held).
+// held; it takes no steering lock: st is held under steer.mu by the caller,
+// or a copy).
 func (link *memberLink) routeDegradedLocked(device DeviceID, route linkRoute, st *routeState) bool {
 	if st != nil && st.stalled(time.Now()) {
 		return true // its data goes unacknowledged (member_stall.go)
