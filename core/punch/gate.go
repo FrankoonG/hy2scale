@@ -48,15 +48,19 @@ type Gate struct {
 	bdKeys   map[string]*gateKey
 	reflKeys map[string]*gateKey
 	srcRate  map[string]*gateKey
-	mu       sync.Mutex
-	active   int
-	first    int // slots of requesters' first requests
-	extra    int // slots beyond a requester's first
-	birthday int
-	sources  map[string]int
-	keys     map[string]*gateKey
-	total    float64
-	totalAt  time.Time
+	// groups (AdmitIn, AdmitReflectIn): their rates and first slots
+	grpRate    map[string]*gateKey
+	groupFirst map[string]int
+	reflGroups map[string]*gateKey
+	mu         sync.Mutex
+	active     int
+	first      int // slots of requesters' first requests
+	extra      int // slots beyond a requester's first
+	birthday   int
+	sources    map[string]int
+	keys       map[string]*gateKey
+	total      float64
+	totalAt    time.Time
 }
 
 type gateKey struct {
@@ -90,6 +94,14 @@ func refill(tokens float64, at, now time.Time, every time.Duration, burst int) f
 // (the signalling stream's address; "" = unknown): release gives it back.
 // ok = false: over a limit.
 func (g *Gate) Admit(source, key string) (release func(), ok bool) {
+	return g.AdmitIn(source, key, "")
+}
+
+// AdmitIn is Admit for a requester of group (the identities one party
+// vouches for, e.g. the users a gateway stamps; "" = none): a group's
+// requesters together hold at most Active/4 slots and ask at most as often
+// as one source.
+func (g *Gate) AdmitIn(source, key, group string) (release func(), ok bool) {
 	active, perSource, perKey, every, burst, _ := g.limits()
 	totalEvery := g.TotalEvery
 	if totalEvery <= 0 {
@@ -125,6 +137,8 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		return nil, false
 	case !extra && (g.first >= active || g.sources[source] >= max(perSource, active*3/4)):
 		return nil, false
+	case !extra && group != "" && g.groupFirst[group] >= max(active/4, 1):
+		return nil, false
 	}
 	srcEvery, srcBurst := g.SourceEvery, max(active/2, perSource)
 	if srcEvery <= 0 {
@@ -132,19 +146,18 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 	}
 	if g.srcRate == nil {
 		g.srcRate = make(map[string]*gateKey)
+		g.grpRate = make(map[string]*gateKey)
+		g.groupFirst = make(map[string]int)
 	}
-	sr := g.srcRate[source]
-	if sr == nil {
-		if len(g.srcRate) >= gateMaxKeys && !evictIdle(g.srcRate, now, srcEvery, srcBurst) {
+	sr := bucket(g.srcRate, source, now, srcEvery, srcBurst)
+	if sr == nil || sr.tokens < 1 {
+		return nil, false
+	}
+	var gr *gateKey
+	if group != "" {
+		if gr = bucket(g.grpRate, group, now, srcEvery, srcBurst); gr == nil || gr.tokens < 1 {
 			return nil, false
 		}
-		sr = &gateKey{tokens: float64(srcBurst), at: now}
-		g.srcRate[source] = sr
-	}
-	sr.tokens = refill(sr.tokens, sr.at, now, srcEvery, srcBurst)
-	sr.at = now
-	if sr.tokens < 1 {
-		return nil, false
 	}
 	if k == nil {
 		if len(g.keys) >= gateMaxKeys && !g.evictLocked(now, every, burst) {
@@ -154,6 +167,9 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		g.keys[key] = k
 	}
 	sr.tokens--
+	if gr != nil {
+		gr.tokens--
+	}
 	k.tokens--
 	k.active++
 	g.active++
@@ -161,6 +177,9 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		g.extra++
 	} else {
 		g.first++
+		if group != "" {
+			g.groupFirst[group]++
+		}
 	}
 	g.total--
 	g.sources[source]++
@@ -173,6 +192,11 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 				g.extra--
 			} else {
 				g.first--
+				if group != "" {
+					if g.groupFirst[group]--; g.groupFirst[group] <= 0 {
+						delete(g.groupFirst, group)
+					}
+				}
 			}
 			g.active--
 			if g.sources[source]--; g.sources[source] <= 0 {
@@ -180,6 +204,22 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 			}
 		})
 	}, true
+}
+
+// bucket: m's entry name, refilled (one per every, at most burst), made
+// when missing (nil: the table is full).
+func bucket(m map[string]*gateKey, name string, now time.Time, every time.Duration, burst int) *gateKey {
+	b := m[name]
+	if b == nil {
+		if len(m) >= gateMaxKeys && !evictIdle(m, now, every, burst) {
+			return nil
+		}
+		b = &gateKey{tokens: float64(burst), at: now}
+		m[name] = b
+	}
+	b.tokens = refill(b.tokens, b.at, now, every, burst)
+	b.at = now
+	return b
 }
 
 // evictIdle makes room in a full rate table: entries back to a full burst
@@ -227,9 +267,13 @@ func (g *Gate) evictLocked(now time.Time, every time.Duration, burst int) bool {
 	return len(g.keys) < gateMaxKeys
 }
 
-// AdmitReflect reports whether a reflector request from source may be
+// AdmitReflect reports whether a reflector request of requester key may be
 // served (its rate).
-func (g *Gate) AdmitReflect(source string) bool {
+func (g *Gate) AdmitReflect(key string) bool { return g.AdmitReflectIn(key, "") }
+
+// AdmitReflectIn is AdmitReflect for a requester of group ("" = none): the
+// group's requesters together get four times one requester's rate.
+func (g *Gate) AdmitReflectIn(key, group string) bool {
 	every, burst := g.ReflectEvery, g.ReflectBurst
 	if every <= 0 {
 		every = 250 * time.Millisecond
@@ -242,26 +286,18 @@ func (g *Gate) AdmitReflect(source string) bool {
 	defer g.mu.Unlock()
 	if g.reflKeys == nil {
 		g.reflKeys = make(map[string]*gateKey)
+		g.reflGroups = make(map[string]*gateKey)
 	}
-	k := g.reflKeys[source]
-	if k == nil {
-		if len(g.reflKeys) >= gateMaxKeys {
-			for name, other := range g.reflKeys {
-				if refill(other.tokens, other.at, now, every, burst) >= float64(burst) {
-					delete(g.reflKeys, name)
-				}
-			}
-			if len(g.reflKeys) >= gateMaxKeys {
-				return false
-			}
-		}
-		k = &gateKey{tokens: float64(burst), at: now}
-		g.reflKeys[source] = k
-	}
-	k.tokens = refill(k.tokens, k.at, now, every, burst)
-	k.at = now
-	if k.tokens < 1 {
+	k := bucket(g.reflKeys, key, now, every, burst)
+	if k == nil || k.tokens < 1 {
 		return false
+	}
+	var gr *gateKey
+	if group != "" {
+		if gr = bucket(g.reflGroups, group, now, every/4, 4*burst); gr == nil || gr.tokens < 1 {
+			return false
+		}
+		gr.tokens--
 	}
 	k.tokens--
 	return true

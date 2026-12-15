@@ -110,6 +110,11 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 		}
 		return o.relayPipe(fwd, peerAddr, ""), nil // control stream: not metered
 	}
+	if _, t, _ := proto.ParseVia(fwd); t == proto.StreamReflect {
+		// the reflector further away rates this user's requests, not the
+		// gateway's in all
+		return acc.Meter(authID, peerAddr, o.stampPunch(o.relayPipeAs(fwd, peerAddr, "", user), user, false)), nil
+	}
 	if _, t, _ := proto.ParseVia(fwd); t == proto.StreamRoom {
 		// the hub further away counts the room against this user
 		return acc.Meter(authID, peerAddr, o.stampRoom(o.relayPipeAs(fwd, peerAddr, "", user), user)), nil
