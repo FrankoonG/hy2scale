@@ -45,9 +45,8 @@ type Result struct {
 	Path   string // the signalling path that answered
 	Ours   []Cand
 	Theirs []Cand
-	Legacy bool // the target speaks the one-mapping protocol
 	// CertSHA256: the SHA-256 of the certificate the target's punched
-	// listener presents, as its answer told (hex; "" = an older target)
+	// listener presents, as its answer told (hex; "" = none told)
 	CertSHA256 string
 	stop       chan struct{}
 	release    func()
@@ -134,10 +133,6 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 				msg.Hard = &Hard{IP: host}
 			}
 		}
-		// an older target: one family, its reflector mappings
-		if msg.Family == "" && len(g.Mapped) > 0 && !g.Symmetric {
-			msg.Mappings, msg.Family = g.Mapped, g.Family
-		}
 		if g.Symmetric && !g.Has(KindMap) {
 			sym = true
 		}
@@ -174,34 +169,30 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			lastErr = ErrNoCreds
 			break
 		}
-		var res *Result
-		if rep.V >= versionMagic {
-			res, err = in.check(ctx, gs, msg, rep, window)
-			if err != nil {
-				// the status code names the likely cause: a symmetric NAT
-				// (the target's, then ours), then a missing reflector
-				switch {
-				case rep.Symmetric:
-					err = fmt.Errorf("peer_symmetric: %v", err)
-				case sym:
-					err = fmt.Errorf("%w: %v", ErrSymmetric, err)
-				case rep.NoReflector:
-					err = fmt.Errorf("peer_no_reflector: %v", err)
-				case noRefl:
-					err = fmt.Errorf("%w: %v", ErrNoReflector, err)
-				}
-			}
-		} else {
-			res, err = in.legacy(gs, msg, rep, window)
+		if rep.V != Version {
+			// an older target (its check packets had fixed bytes)
+			lastErr = fmt.Errorf("%w: protocol %d", ErrUnsupported, rep.V)
+			break
 		}
+		res, err := in.check(ctx, gs, msg, rep, window)
 		if err != nil {
+			// the status code names the likely cause: a symmetric NAT
+			// (the target's, then ours), then a missing reflector
+			switch {
+			case rep.Symmetric:
+				err = fmt.Errorf("peer_symmetric: %v", err)
+			case sym:
+				err = fmt.Errorf("%w: %v", ErrSymmetric, err)
+			case rep.NoReflector:
+				err = fmt.Errorf("peer_no_reflector: %v", err)
+			case noRefl:
+				err = fmt.Errorf("%w: %v", ErrNoReflector, err)
+			}
 			lastErr = err
 			break // the target answered: another path would not help
 		}
 		res.Token, res.Creds, res.Path = rep.Token, rep.Creds, strings.Join(path, "/")
-		if rep.V >= Version {
-			res.CertSHA256 = rep.CertSHA256
-		}
+		res.CertSHA256 = rep.CertSHA256
 		in.logf("[punch] %s via %s: %s %s (%s), ours %v", req.Target, res.Path, res.Family, res.Addr, orKind(res.Kind), msg.Cands)
 		return res, nil
 	}
@@ -216,11 +207,11 @@ func orKind(k string) string {
 	return k
 }
 
-// check runs the candidate checks with a target of protocol 2 or 3, and
+// check runs the candidate checks with the target, and
 // the birthday method when one side is hard. Only the target's signalled
 // candidates are sprayed and taken a check packet from.
 func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Reply, window time.Duration) (*Result, error) {
-	key, err := NewCheckKey(msg.Nonce, rep.V < Version)
+	key, err := NewCheckKey(msg.Nonce)
 	if err != nil {
 		for _, g := range gs {
 			g.Close()
@@ -231,7 +222,8 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 	for _, g := range gs {
 		families = append(families, g.Family)
 	}
-	theirs := FilterCands(rep.Cands, families, in.AllowLoopback)
+	// a target's private addresses only when it looks to be on our site
+	theirs := sameSite(FilterCands(rep.Cands, families, in.AllowLoopback), gs)
 	stop := make(chan struct{})
 	pkt := key.packets(DirToTarget)
 	var socks []net.PacketConn
@@ -292,7 +284,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 				hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
 				hardFam = g
 				expect.To = append(expect.To, netip.AddrPortFrom(a, 0))
-				go keepHard(hard, candAddrs(theirs, g.Family), pkt, dur, stop)
+				go keepHard(hard, birthdayPeers(theirs, g.Family), pkt, dur, stop)
 				window = max(window, dur+2*time.Second)
 				in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
 			}
@@ -341,33 +333,4 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 	// sockets now closed
 	return &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kind,
 		Ours: win.Cands, Theirs: theirs, stop: stop, release: win.Release}, nil
-}
-
-// legacy punches an older target: its one mapping in msg.Family.
-func (in *Initiator) legacy(gs []*Gathered, msg Msg, rep Reply, window time.Duration) (*Result, error) {
-	var win *Gathered
-	for _, g := range gs {
-		if g.Family == msg.Family {
-			win = g
-		}
-	}
-	for _, g := range gs {
-		if g != win {
-			g.Close()
-		}
-	}
-	if win == nil {
-		return nil, fmt.Errorf("%w: no mapping for an older target", ErrNoReflector)
-	}
-	ap, err := netip.ParseAddrPort(rep.Addr)
-	if err != nil || FamilyOf(ap.Addr()) != win.Family || !UsableAddr(ap, in.AllowLoopback) {
-		win.Close()
-		return nil, fmt.Errorf("bad mapping %q", rep.Addr)
-	}
-	theirs := net.UDPAddrFromAddrPort(checkDst(ap))
-	stop := make(chan struct{})
-	go Spray(win.Sock, []*net.UDPAddr{theirs}, Fixed(legacyCheck), window, stop)
-	time.Sleep(300 * time.Millisecond) // let the crossing packets open both filters
-	return &Result{Sock: win.Sock, Addr: theirs, Family: win.Family, Kind: KindSrflx, Legacy: true,
-		Ours: win.Cands, Theirs: []Cand{{Addr: rep.Addr, Kind: KindSrflx}}, stop: stop, release: win.Release}, nil
 }

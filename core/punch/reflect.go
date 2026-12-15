@@ -170,9 +170,8 @@ func (r *Reflect) probeBack(addr, nonce string, v int) Reply {
 		return Reply{Reason: "bad_request"}
 	}
 	ap = checkDst(ap)
-	// a prober of protocol 2 takes the magic and the nonce in clear
-	key, err := NewCheckKey(nonce, v < Version)
-	if err != nil {
+	key, err := NewCheckKey(nonce)
+	if err != nil || v < Version {
 		return Reply{Reason: "bad_request"}
 	}
 	network := "udp4"
@@ -186,9 +185,9 @@ func (r *Reflect) probeBack(addr, nonce string, v int) Reply {
 	ua := net.UDPAddrFromAddrPort(ap)
 	go func() {
 		defer sock.Close()
-		for i := 0; i < 3; i++ {
+		for i, n := 0, 2+randN(3); i < n; i++ {
 			sock.WriteTo(key.Packet(DirProbeBack, ap), ua)
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(jitter(60 * time.Millisecond))
 		}
 	}()
 	return Reply{OK: true, V: Version}
@@ -215,8 +214,13 @@ func (r *Reflect) Wait(tok string, d time.Duration) (string, bool) {
 	}
 }
 
-// Serve answers the reflector's requests (probe_token, probe_result); ok =
-// false: req is something else.
+// IsReflectOp reports whether op is a reflector request (Reflect.Serve).
+func IsReflectOp(op string) bool {
+	return op == "probe_token" || op == "probe_result" || op == "probe_back"
+}
+
+// Serve answers the reflector's requests (probe_token, probe_result,
+// probe_back); ok = false: req is something else.
 func (r *Reflect) Serve(req Msg) (Reply, bool) {
 	switch req.Op {
 	case "probe_token":
@@ -296,11 +300,13 @@ func probe(ctx context.Context, call Caller, listen ListenFunc, refl []Reflector
 			logf("[punch] probe result from %s: %v %s (login: %v)", rf.Name, err, res.Reason, perr)
 			continue
 		}
-		if ua, err := net.ResolveUDPAddr(Network(family), res.Addr); err != nil || !inFamily(ua.IP, family) {
-			logf("[punch] probe result from %s: %s is not %s", rf.Name, res.Addr, family)
+		// a literal address only: nothing a reflector says is resolved
+		ap, err := netip.ParseAddrPort(res.Addr)
+		if err != nil || ap.Addr().Zone() != "" || ap.Port() == 0 || FamilyOf(ap.Addr()) != family {
+			logf("[punch] probe result from %s: %q is no %s address", rf.Name, res.Addr, family)
 			continue
 		}
-		mapped = append(mapped, hit{rf, res.Addr})
+		mapped = append(mapped, hit{rf, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()})
 	}
 	if len(mapped) == 0 {
 		return nil, port, ErrNoReflector

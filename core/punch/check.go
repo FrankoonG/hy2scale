@@ -1,12 +1,12 @@
 package punch
 
 import (
-	"bytes"
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -17,17 +17,17 @@ import (
 	"time"
 )
 
-// Check packets (protocol 3). Each one is a random-looking datagram of
-// random length: a random salt, then a MAC over the direction, the
-// destination address the sender sent it to and the salt, keyed from the
-// attempt's nonce. The nonce only travels in signalling, so a packet can be
-// neither read, forged nor moved to another destination by a party on the
-// UDP path, and the two directions never carry the same bytes. The first
-// byte has the QUIC long-header and fixed bits clear: a hy2 server owning
-// the socket drops it on arrival.
-//
-// Protocol 2 sent the fixed magic "\0h2sp\x02" and the nonce in clear, the
-// same in both directions; it is still spoken with older peers.
+// Check packets. Each one is a datagram of random bytes and random length:
+// a random salt, then a MAC over the direction, the destination address
+// the sender sent it to and the salt, keyed from the attempt's nonce. No
+// byte is fixed or constrained and lengths spread over a wide range: an
+// observer sees opaque datagrams. The nonce only travels in signalling, so
+// a packet can be neither read, forged nor moved to another destination by
+// a party on the UDP path, and the two directions never carry the same
+// bytes. A hy2 server owning the socket drops them (a QUIC-looking one is
+// of no connection or of an unknown version and under 1200 bytes); it must
+// not answer them with stateless resets (core/server.Config.
+// NoStatelessReset). Every packet is shorter than a QUIC Initial.
 
 // Check packet directions (part of the MAC).
 const (
@@ -39,41 +39,25 @@ const (
 const (
 	checkMAC    = 16
 	checkMinLen = 24
-	checkMaxLen = 56
+	checkMaxLen = 240
 )
-
-// legacyCheck is the check packet of the one-mapping protocol (no nonce).
-var legacyCheck = []byte{0, 'h', '2', 's', 'p'}
-
-// checkV2 is the check packet of protocol 2: the magic and the nonce.
-func checkV2(nonce []byte) []byte {
-	return append(append(append([]byte(nil), legacyCheck...), 2), nonce...)
-}
-
-func isCheckV2(b []byte, nonce []byte) bool {
-	return len(b) == len(legacyCheck)+1+len(nonce) && bytes.HasPrefix(b, legacyCheck) &&
-		b[len(legacyCheck)] == 2 && bytes.Equal(b[len(legacyCheck)+1:], nonce)
-}
 
 // CheckKey keys the check packets of one attempt.
 type CheckKey struct {
-	k      [32]byte
-	nonce  []byte
-	legacy bool // protocol 2: the magic and the nonce in clear
+	k [32]byte
 }
 
 // NewCheckKey is the key of the attempt marked by nonce (hex, as signalled).
-// legacy: the packets of protocol 2 (older peers).
-func NewCheckKey(nonce string, legacy bool) (*CheckKey, error) {
+func NewCheckKey(nonce string) (*CheckKey, error) {
 	nb, err := hex.DecodeString(nonce)
 	if err != nil || len(nb) < 16 {
 		return nil, errors.New("punch: bad nonce")
 	}
-	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 3", 32)
+	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 4", 32)
 	if err != nil {
 		return nil, err
 	}
-	return &CheckKey{k: [32]byte(k), nonce: nb, legacy: legacy}, nil
+	return &CheckKey{k: [32]byte(k)}, nil
 }
 
 func checkDst(a netip.AddrPort) netip.AddrPort {
@@ -90,29 +74,27 @@ func (k *CheckKey) mac(dir byte, dst netip.AddrPort, salt []byte) []byte {
 	return m.Sum(nil)[:checkMAC]
 }
 
+// randN is a uniform random number in [0, n).
+func randN(n int) int {
+	var b [8]byte
+	rand.Read(b[:])
+	return int(binary.BigEndian.Uint64(b[:]) % uint64(n))
+}
+
 // Packet is a check packet of dir sent to dst (a birthday spray's: the hard
 // side's IP with port 0, whichever port it goes to).
 func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
-	if k.legacy {
-		return checkV2(k.nonce)
-	}
-	var n [1]byte
-	rand.Read(n[:])
-	size := checkMinLen + int(n[0])%(checkMaxLen-checkMinLen+1)
+	size := checkMinLen + randN(checkMaxLen-checkMinLen+1)
 	pkt := make([]byte, size)
 	salt := pkt[:size-checkMAC]
 	rand.Read(salt)
-	salt[0] &^= 0xc0 // not QUIC (long-header and fixed bits clear)
 	copy(pkt[size-checkMAC:], k.mac(dir, checkDst(dst), salt))
 	return pkt
 }
 
 // Verify reports whether b is a check packet of dir sent to one of to.
 func (k *CheckKey) Verify(b []byte, dir byte, to []netip.AddrPort) bool {
-	if k.legacy {
-		return isCheckV2(b, k.nonce)
-	}
-	if len(b) < checkMinLen || len(b) > checkMaxLen || b[0]&0xc0 != 0 {
+	if len(b) < checkMinLen || len(b) > checkMaxLen {
 		return false
 	}
 	salt, sum := b[:len(b)-checkMAC], b[len(b)-checkMAC:]
@@ -141,21 +123,48 @@ func (k *CheckKey) packetsTo(dir byte, dst netip.AddrPort) Packets {
 // Fixed sends the same bytes to every destination.
 func Fixed(b []byte) Packets { return func(*net.UDPAddr) []byte { return b } }
 
-// Spray sends a packet from sock to every address in to every 100 ms for
-// window, or until stop closes.
+// Spray pacing: every sprayFastGap for sprayFast (the other side's packets
+// are on their way), then every spraySlowGap until the window ends.
+const (
+	sprayFast    = 3 * time.Second
+	sprayFastGap = 100 * time.Millisecond
+	spraySlowGap = time.Second
+)
+
+// jitter: d scaled by a random factor in [0.5, 1.5).
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	return d/2 + time.Duration(randN(int(d)))
+}
+
+// Spray sends a packet from sock to every address in to, about every
+// 100 ms for the first 3 s and about every second after (each gap and the
+// order of the destinations random), for window or until stop closes.
 func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Duration, stop <-chan struct{}) {
 	if len(to) == 0 {
 		return
 	}
-	t := time.NewTicker(100 * time.Millisecond)
-	defer t.Stop()
-	end := time.Now().Add(window)
+	start := time.Now()
+	end := start.Add(window)
+	order := slices.Clone(to)
 	for time.Now().Before(end) {
-		for _, a := range to {
+		for i := len(order) - 1; i > 0; i-- {
+			j := randN(i + 1)
+			order[i], order[j] = order[j], order[i]
+		}
+		for _, a := range order {
 			sock.WriteTo(pkt(a), a)
 		}
+		gap := sprayFastGap
+		if time.Since(start) >= sprayFast {
+			gap = spraySlowGap
+		}
+		t := time.NewTimer(jitter(gap))
 		select {
 		case <-stop:
+			t.Stop()
 			return
 		case <-t.C:
 		}
@@ -203,7 +212,7 @@ func Await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			buf := make([]byte, 128)
+			buf := make([]byte, 2048)
 			for ctx.Err() == nil {
 				s.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 				n, from, err := s.ReadFrom(buf)
@@ -251,12 +260,33 @@ func UsableAddr(a netip.AddrPort, allowLoopback bool) bool {
 	return a.Port() != 0 && ip.Zone() == "" && (ip.IsGlobalUnicast() || (allowLoopback && ip.IsLoopback()))
 }
 
+// Bounds of the candidates a side takes from the other, per family: public
+// IPs (MaxCandIPs), ports of one IP (MaxCandPorts: a sequential NAT's
+// predictions and its mappings), private addresses (maxHost, a side's own
+// host candidates). However a request is made up, the packets sent for it
+// reach few hosts.
+const (
+	MaxCandIPs   = 4
+	MaxCandPorts = PredictN + 4
+)
+
+// PrivateAddr: an address of a private network (RFC 1918, unique local,
+// the shared space of carrier-grade NATs): reached only from its own site.
+func PrivateAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsPrivate() || cgnat.Contains(ip)
+}
+
 // FilterCands keeps the usable candidates of families (ip:port literals,
 // never names: nothing is resolved), of a known kind, once each, at most
-// MaxCands.
+// MaxCands; per family at most MaxCandIPs public IPs, MaxCandPorts ports of
+// one IP and 8 private addresses.
 func FilterCands(in []Cand, families []string, allowLoopback bool) []Cand {
 	var out []Cand
 	seen := make(map[netip.AddrPort]bool)
+	ports := make(map[netip.Addr]int)
+	public := make(map[string]int)
+	private := make(map[string]int)
 	for _, c := range in {
 		if len(out) == MaxCands {
 			break
@@ -274,8 +304,96 @@ func FilterCands(in []Cand, families []string, allowLoopback bool) []Cand {
 		default:
 			continue
 		}
+		ip, fam := a.Addr(), FamilyOf(a.Addr())
+		switch {
+		case ports[ip] >= MaxCandPorts:
+			continue
+		case PrivateAddr(ip):
+			if private[fam] >= maxHost {
+				continue
+			}
+			private[fam]++
+		case ports[ip] == 0:
+			if public[fam] >= MaxCandIPs {
+				continue
+			}
+			public[fam]++
+		}
+		ports[ip]++
 		seen[a] = true
 		out = append(out, Cand{Addr: a.String(), Kind: c.Kind})
+	}
+	return out
+}
+
+// publicIPs: the IPs of cands of family that are not private, once each.
+func publicIPs(cands []Cand, family string) []netip.Addr {
+	var out []netip.Addr
+	for _, c := range cands {
+		if a, err := netip.ParseAddrPort(c.Addr); err == nil {
+			ip := a.Addr().Unmap()
+			if FamilyOf(ip) == family && !PrivateAddr(ip) && !slices.Contains(out, ip) {
+				out = append(out, ip)
+			}
+		}
+	}
+	return out
+}
+
+// sameSite keeps the other side's private candidates (filtered) of a
+// family only when both sides look to be on one site: they share a public
+// address, or this side knows none of its own in that family (a network
+// without reflectors). Packets for a request never go to the private
+// networks of a site the requester is not on.
+func sameSite(theirs []Cand, ours []*Gathered) []Cand {
+	keep := map[string]bool{}
+	for _, g := range ours {
+		mine := publicIPs(g.Cands, g.Family)
+		for _, m := range g.Mapped {
+			if a, err := netip.ParseAddrPort(m); err == nil && !PrivateAddr(a.Addr()) && !slices.Contains(mine, a.Addr().Unmap()) {
+				mine = append(mine, a.Addr().Unmap())
+			}
+		}
+		keep[g.Family] = len(mine) == 0
+		for _, ip := range publicIPs(theirs, g.Family) {
+			if slices.Contains(mine, ip) {
+				keep[g.Family] = true
+			}
+		}
+	}
+	var out []Cand
+	for _, c := range theirs {
+		if a, err := netip.ParseAddrPort(c.Addr); err == nil && PrivateAddr(a.Addr()) && !keep[FamilyOf(a.Addr())] {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// maxBirthdayPeers: the addresses a hard side's many sockets keep their
+// filters open towards.
+const maxBirthdayPeers = 2
+
+// birthdayPeers: the other (easy) side's addresses of family its spray
+// comes from: its mappings (srflx, map, manual) or a public host address;
+// at most maxBirthdayPeers. Never its predictions or private addresses.
+func birthdayPeers(theirs []Cand, family string) []*net.UDPAddr {
+	var out []*net.UDPAddr
+	for _, pass := range [][]string{{KindSrflx, KindMap}, {KindManual}, {KindHost}} {
+		for _, c := range theirs {
+			if len(out) == maxBirthdayPeers {
+				return out
+			}
+			a, err := netip.ParseAddrPort(c.Addr)
+			if err != nil || !slices.Contains(pass, c.Kind) || FamilyOf(a.Addr()) != family || PrivateAddr(a.Addr()) {
+				continue
+			}
+			ua := net.UDPAddrFromAddrPort(checkDst(a))
+			if !slices.ContainsFunc(out, func(x *net.UDPAddr) bool { return x.AddrPort() == ua.AddrPort() }) {
+				out = append(out, ua)
+			}
+		}
 	}
 	return out
 }

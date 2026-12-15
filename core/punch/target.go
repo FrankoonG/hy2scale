@@ -37,7 +37,9 @@ type Target struct {
 	Observed netip.Addr
 	// Gate bounds the requests served at once and their rate (nil: none);
 	// Source and Key name the request's source and requester for it ("" =
-	// unknown source; requester "" = req.From).
+	// unknown source; Key "" = the source alone). Key must be an identity
+	// the caller authenticated, never a name the request merely carries
+	// (req.From).
 	Gate        *Gate
 	Source, Key string
 	// CertSHA256: the SHA-256 (hex) of the certificate Serve's listener
@@ -56,13 +58,13 @@ func (t *Target) Handle(stream net.Conn) {
 	WriteReply(stream, t.Answer(req))
 }
 
-// maxLegacyMappings bounds the mappings of a one-mapping request.
-const maxLegacyMappings = 8
-
 // Answer answers one request (from a punch stream, or a signalling channel
 // of the caller's own).
 func (t *Target) Answer(req Msg) Reply {
 	if t.Reflect != nil {
+		if IsReflectOp(req.Op) && t.Gate != nil && !t.Gate.AdmitReflect(t.Source) {
+			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
+		}
 		if r, ok := t.Reflect.Serve(req); ok {
 			return r
 		}
@@ -78,23 +80,27 @@ func (t *Target) Answer(req Msg) Reply {
 	if req.CredsOnly && !t.Creds {
 		return Reply{Reason: ErrNoCreds.Error()}
 	}
+	// a malformed request takes nothing (no gate slot, no requester entry)
+	// (an initiator of an older protocol is told so: its check packets
+	// carried fixed bytes)
+	if req.V < Version {
+		return Reply{Reason: "bad_request", Why: "version"}
+	}
+	pr, ok := parseV2(req, t.AllowLoopback)
+	if !ok {
+		return Reply{Reason: "bad_request"}
+	}
 	release := func() {}
 	if t.Gate != nil {
-		key := t.Key
-		if key == "" {
-			key = t.Source + "|" + req.From
-		}
+		key := t.gateKey()
 		rel, ok := t.Gate.Admit(t.Source, key)
 		if !ok {
-			t.logf("[punch] request from %q (%s): over the limits", req.From, t.Source)
+			t.logf("[punch] request from %q (%s, %s): over the limits", req.From, t.Source, key)
 			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
 		}
 		release = rel
 	}
-	window := time.Duration(req.WindowMS) * time.Millisecond
-	if window <= 0 || window > 30*time.Second {
-		window = 5 * time.Second
-	}
+	window := Window(req.WindowMS)
 	base := t.Ctx
 	if base == nil {
 		base = context.Background()
@@ -105,13 +111,7 @@ func (t *Target) Answer(req Msg) Reply {
 	if t.ReflectorsFor != nil {
 		gt.Reflectors = t.ReflectorsFor(req)
 	}
-	var reply Reply
-	var finished <-chan struct{}
-	if req.V >= versionMagic {
-		reply, finished = t.answerV2(ctx, &gt, req, window)
-	} else {
-		reply, finished = t.answerLegacy(ctx, &gt, req, window)
-	}
+	reply, finished := t.answer(ctx, &gt, req, pr, window)
 	if finished == nil {
 		release()
 	} else {
@@ -135,33 +135,61 @@ func until(done <-chan struct{}, d time.Duration) <-chan struct{} {
 	return out
 }
 
-// answerV2 answers protocols 2 and 3 (candidates). finished closes when the
-// attempt's sockets and packets are done with (nil: nothing started).
-func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window time.Duration) (Reply, <-chan struct{}) {
-	v := min(req.V, Version)
+// Window is a request's check window (WindowMS): at least MinWindow, at
+// most 30 s (outside: the default 5 s).
+func Window(ms int) time.Duration {
+	w := time.Duration(ms) * time.Millisecond
+	switch {
+	case w <= 0 || w > 30*time.Second:
+		return 5 * time.Second
+	case w < MinWindow:
+		return MinWindow
+	}
+	return w
+}
+
+// MinWindow is the shortest check window a target serves.
+const MinWindow = time.Second
+
+// v2Request is a checked request.
+type v2Request struct {
+	fams   []string
+	theirs []Cand
+	key    *CheckKey
+}
+
+// parseV2 checks a request: a family with a usable candidate, a nonce.
+func parseV2(req Msg, allowLoopback bool) (v2Request, bool) {
+	var p v2Request
 	var fams []string
 	for _, f := range req.Families {
 		if (f == IPv4 || f == IPv6) && !contains(fams, f) {
 			fams = append(fams, f)
 		}
 	}
-	theirs := FilterCands(req.Cands, fams, gt.AllowLoopback)
-	fams = fams[:0:0]
+	p.theirs = FilterCands(req.Cands, fams, allowLoopback)
 	for _, f := range []string{IPv4, IPv6} {
-		if contains(req.Families, f) && len(candAddrs(theirs, f)) > 0 {
-			fams = append(fams, f)
+		if contains(fams, f) && len(candAddrs(p.theirs, f)) > 0 {
+			p.fams = append(p.fams, f)
 		}
 	}
-	key, err := NewCheckKey(req.Nonce, v < Version)
-	if len(fams) == 0 || err != nil {
-		return Reply{Reason: "bad_request"}, nil
+	key, err := NewCheckKey(req.Nonce)
+	if len(p.fams) == 0 || err != nil {
+		return p, false
 	}
+	p.key = key
+	return p, true
+}
+
+// answer answers a checked request. finished closes when the attempt's
+// sockets and packets are done with (nil: nothing started).
+func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request, window time.Duration) (Reply, <-chan struct{}) {
+	fams, theirs, key := pr.fams, pr.theirs, pr.key
 	gs := gt.GatherAll(ctx, fams)
 	var socks []net.PacketConn
 	var cands []Cand
 	var kept []*Gathered
 	var gErr error
-	legacyAddr := ""
 	sym, noRefl := false, true
 	for _, g := range gs {
 		if g.Symmetric && !g.Has(KindMap) {
@@ -183,9 +211,6 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 		kept = append(kept, g)
 		socks = append(socks, g.Sock)
 		cands = append(cands, g.Cands...)
-		if g.Family == req.Family && len(g.Mapped) > 0 {
-			legacyAddr = g.Mapped[0]
-		}
 	}
 	if len(kept) == 0 {
 		if gErr == nil {
@@ -194,11 +219,10 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 		gt.logf("[punch] request from %q: no candidates: %v", req.From, gErr)
 		return Reply{Reason: gErr.Error()}, nil
 	}
-	reply := Reply{OK: true, V: v, Cands: cands, Creds: t.Creds, Addr: legacyAddr,
-		Symmetric: sym, NoReflector: noRefl && !sym}
-	if v >= Version {
-		reply.CertSHA256 = t.CertSHA256
-	}
+	// their private addresses only when we look to be on their site
+	theirs = sameSite(theirs, kept)
+	reply := Reply{OK: true, V: Version, Cands: cands, Creds: t.Creds,
+		Symmetric: sym, NoReflector: noRefl && !sym, CertSHA256: t.CertSHA256}
 	for _, g := range kept {
 		if len(g.Mapped) > 0 {
 			nat := g.NAT
@@ -240,7 +264,7 @@ func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window tim
 		case req.NAT == nil || !req.NAT.Hard():
 			// we are hard, the initiator is not: many sockets of ours
 			for _, g := range kept {
-				if g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 && len(candAddrs(theirs, g.Family)) > 0 {
+				if g.NAT.Random() && !g.NAT.CGNAT && len(g.Mapped) > 0 && len(birthdayPeers(theirs, g.Family)) > 0 {
 					if ap, err := netip.ParseAddrPort(g.Mapped[0]); err == nil && t.admitBirthday(&releaseBirthday) {
 						hardFam = g
 						reply.Hard = &Hard{IP: ap.Addr().Unmap().String()}
@@ -302,11 +326,19 @@ func (t *Target) admitBirthday(release *func()) bool {
 	if t.Gate == nil {
 		return true
 	}
-	rel, ok := t.Gate.AdmitBirthday()
+	rel, ok := t.Gate.AdmitBirthday(t.gateKey())
 	if ok {
 		*release = rel
 	}
 	return ok
+}
+
+// gateKey: the requester as the gate knows it (Key, else the source).
+func (t *Target) gateKey() string {
+	if t.Key != "" {
+		return t.Key
+	}
+	return t.Source
 }
 
 // both closes when a and b have.
@@ -335,8 +367,8 @@ func (t *Target) hardListen(gt *Gatherer, g *Gathered, req Msg, hardIP string, t
 	hard := openHard(listen, Network(g.Family), bd.sockets())
 	gt.logf("[punch] %q: behind a hard NAT: %d sockets for the birthday method", req.From, len(hard))
 	stop := make(chan struct{})
-	to := candAddrs(theirs, g.Family)
-	go keepHard(hard, to, key.packets(DirToInitiator), dur, stop)
+	// only towards the easy side's mappings, never its other candidates
+	go keepHard(hard, birthdayPeers(theirs, g.Family), key.packets(DirToInitiator), dur, stop)
 	base := t.Ctx
 	if base == nil {
 		base = context.Background()
@@ -364,54 +396,6 @@ func (t *Target) hardListen(gt *Gatherer, g *Gathered, req Msg, hardIP string, t
 		Spray(sock, []*net.UDPAddr{from}, key.packets(DirToInitiator), 5*time.Second, done)
 	}()
 	return finished
-}
-
-// answerLegacy answers an initiator of the one-mapping protocol.
-func (t *Target) answerLegacy(ctx context.Context, gt *Gatherer, req Msg, window time.Duration) (Reply, <-chan struct{}) {
-	family := req.Family
-	if family == "" {
-		family = IPv4
-	}
-	if !ValidFamily(family) {
-		return Reply{Reason: "bad_request"}, nil
-	}
-	var cs []Cand
-	for _, m := range req.Mappings {
-		if len(cs) == maxLegacyMappings {
-			break
-		}
-		cs = append(cs, Cand{Addr: m, Kind: KindSrflx})
-	}
-	to := candAddrs(FilterCands(cs, []string{family}, gt.AllowLoopback), family)
-	if len(to) == 0 {
-		return Reply{Reason: "bad_request"}, nil
-	}
-	g, err := gt.Gather(ctx, family)
-	if err != nil {
-		gt.logf("[punch] request from %q: socket: %v", req.From, err)
-		return Reply{Reason: "bind"}, nil
-	}
-	switch {
-	case g.Symmetric:
-		g.Close()
-		return Reply{Reason: ErrSymmetric.Error()}, nil
-	case len(g.Mapped) == 0:
-		g.Close()
-		return Reply{Reason: ErrNoReflector.Error()}, nil
-	}
-	token := ""
-	if !req.CredsOnly {
-		token = RandToken()
-	}
-	done, err := t.Serve([]net.PacketConn{g.Sock}, token, req, window)
-	if err != nil {
-		g.Close()
-		return Reply{Reason: "server"}, nil
-	}
-	go Spray(g.Sock, to, Fixed(legacyCheck), window, done)
-	go func() { <-done; g.Release() }()
-	gt.logf("[punch] %q → us (one mapping): ours %s, theirs %v", req.From, g.Mapped[0], req.Mappings)
-	return Reply{OK: true, Addr: g.Mapped[0], Token: token, Creds: t.Creds}, until(done, window)
 }
 
 func contains(ss []string, s string) bool {

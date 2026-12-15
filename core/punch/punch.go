@@ -28,15 +28,11 @@
 //     filters are open). The initiator dials QUIC from that socket to that
 //     address.
 //
-// Check packets (check.go) are MACs keyed from the attempt's nonce, bound
-// to their direction and destination, random-looking and of random length;
-// their first byte is never a QUIC v1 one, so a hy2 server owning the
-// socket drops them on arrival. A side takes them only from the addresses
-// the other side signalled.
-//
-// Older peers (before candidates) speak one family and one mapping: an
-// initiator falls back to that when the target's answer has no candidates,
-// and a target answers an old request the old way.
+// Check packets (check.go) are random bytes of random length carrying a MAC
+// keyed from the attempt's nonce, bound to their direction and
+// destination. A side takes them only from the addresses the other side
+// signalled. Peers of older protocols are refused (their packets had fixed
+// bytes).
 package punch
 
 import (
@@ -119,12 +115,10 @@ type Msg struct {
 	Op         string   `json:"op"`                   // probe_token | probe_result | punch
 	Token      string   `json:"token,omitempty"`      // probe_result
 	From       string   `json:"from,omitempty"`       // punch: initiator's name
-	Mappings   []string `json:"mappings,omitempty"`   // punch: initiator's mappings in Family (old targets)
 	Reflectors []string `json:"reflectors,omitempty"` // punch: the target's reflectors
 	WindowMS   int      `json:"window_ms,omitempty"`
-	Family     string   `json:"family,omitempty"` // punch, old targets: "ipv4" (default) or "ipv6"
-	// V: the protocol version the initiator speaks (0 = one family, one
-	// mapping; 2 = candidates).
+	// V: the protocol version the initiator speaks (Version; a target
+	// refuses others).
 	V        int      `json:"v,omitempty"`
 	Families []string `json:"families,omitempty"` // v2: families the initiator punches
 	Cands    []Cand   `json:"cands,omitempty"`    // v2: the initiator's candidates
@@ -143,6 +137,11 @@ type Msg struct {
 	// a restricted access user's request (a token logs in as a full node),
 	// honoured by targets that publish proto.AttrPunchCreds.
 	CredsOnly bool `json:"creds_only,omitempty"`
+	// Requester: punch: who asked, set by the gateway that admitted a
+	// node-access user's request ("user:<name>@<gateway>"; whatever the
+	// user wrote is replaced). A target keys its limits on it when the
+	// request reaches it from a node; never taken from anyone else.
+	Requester string `json:"requester,omitempty"`
 }
 
 // Hard: a side behind a hard NAT taking part in the birthday method.
@@ -155,8 +154,7 @@ type Reply struct {
 	OK     bool   `json:"ok"`
 	Reason string `json:"reason,omitempty"`
 	Token  string `json:"token,omitempty"`
-	// Addr: probe_result: the address the reflector saw; punch: the
-	// target's mapping in the request's Family (old initiators).
+	// Addr: probe_result: the address the reflector saw.
 	Addr string `json:"addr,omitempty"`
 	// Creds: the target's listener also takes the initiator's own
 	// credentials instead of the token (1.4.0+).
@@ -184,13 +182,10 @@ type Reply struct {
 	CertSHA256 string `json:"cert_sha256,omitempty"`
 }
 
-// Version is the protocol version this package speaks: 3 = MAC'd check
-// packets (check.go). Protocol 2 (the magic and the nonce in clear) is
-// still spoken with older peers.
-const Version = 3
-
-// versionMagic is protocol 2.
-const versionMagic = 2
+// Version is the protocol version this package speaks: 4 = check packets
+// of random bytes and lengths (check.go). Older protocols (fixed magic
+// bytes, the nonce in clear, constrained first bytes) are not spoken.
+const Version = 4
 
 // Candidate kinds.
 const (

@@ -29,6 +29,7 @@ import (
 
 	hyclient "github.com/apernet/hysteria/core/v2/client"
 
+	coreclient "github.com/FrankoonG/hy2scale/core/client"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/punch"
 	"github.com/FrankoonG/hy2scale/core/punch/portmap"
@@ -180,7 +181,10 @@ type punchManager struct {
 }
 
 func newPunchManager(a *App) *punchManager {
-	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
+	// UPnP mappings carry a tag of this node (stable across restarts): a
+	// cleanup never removes another instance's on the same LAN address
+	tag := sha256.Sum256([]byte("hy2scale portmap " + a.store.Get().NodeID))
+	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog, Instance: hex.EncodeToString(tag[:4])}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
 	a.node.SetPunchHandler(m.serve)
 	a.node.SetReflectHandler(m.serveReflect)
 	return m
@@ -281,11 +285,24 @@ func (m *punchManager) gatherer(b addrBind, refl []punch.Reflector, timeout time
 
 // serve answers one StreamPunch request (reflector and target roles).
 func (m *punchManager) serve(stream net.Conn) {
+	defer stream.Close()
+	stream.SetDeadline(time.Now().Add(60 * time.Second))
+	req, rerr := punch.ReadMsg(stream)
+	if rerr != nil {
+		return
+	}
 	cfg := m.a.store.Get()
 	bind, err := punchBindFor(cfg.PunchBind)
-	// the requester as the stream shows it: the client of a direct stream,
-	// the previous hop of one relayed through the mesh
-	observed, source := streamSource(stream)
+	// the stream's address: the client of a direct stream, the previous hop
+	// of one relayed through the mesh
+	addr, source := streamSource(stream)
+	key, direct := PunchRequester(stream, m.a.node.PeerNameAt, req)
+	// the requester's own address only when the stream comes from it: the
+	// birthday spray never goes to a hop that merely relays
+	var observed netip.Addr
+	if direct {
+		observed = addr
+	}
 	certHash := ""
 	if c := m.a.serverCert.Load(); c != nil && len(c.Certificate) > 0 {
 		sum := sha256.Sum256(c.Certificate[0])
@@ -300,6 +317,7 @@ func (m *punchManager) serve(stream net.Conn) {
 		Observed:   observed,
 		Gate:       &m.gate,
 		Source:     source,
+		Key:        key,
 		CertSHA256: certHash,
 		Accept: func(req punch.Msg) string {
 			if !cfg.AcceptPunch {
@@ -327,7 +345,42 @@ func (m *punchManager) serve(stream net.Conn) {
 			return m.startPunchServer(socks, *c, token, req.From, window)
 		},
 	}
-	t.Handle(stream)
+	punch.WriteReply(stream, t.Answer(req))
+}
+
+// PunchRequester: the identity a punch request's limits key on, never a
+// name the request merely carries, and whether the stream comes from the
+// requester itself (not relayed by another node). A node-access client at
+// this node is its user; a request reaching here from a node is the user
+// its gateway stamped (core/server) or else that node's own (nodes hold
+// the mesh's password; their From is theirs); anything else is its source
+// address alone. peerAt names the inbound peer at a stream's address.
+func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.Msg) (key string, direct bool) {
+	clip := func(s string) string {
+		if len(s) > 160 {
+			return s[:160]
+		}
+		return s
+	}
+	if c, ok := stream.(interface{ AuditIdentity() (string, string) }); ok {
+		if _, user := c.AuditIdentity(); user != "" {
+			return "user:" + clip(user), true
+		}
+	}
+	hop := ""
+	if c, ok := stream.(interface{ PeerName() string }); ok {
+		hop = c.PeerName()
+	} else if ra := stream.RemoteAddr(); ra != nil && peerAt != nil {
+		hop = peerAt(ra.String())
+	}
+	switch {
+	case hop == "":
+		_, source := streamSource(stream)
+		return "src:" + source, false
+	case req.Requester != "":
+		return "req:" + clip(req.Requester), false
+	}
+	return "node:" + clip(req.From), req.From == hop
 }
 
 // streamSource: the address a stream comes from (its IP; invalid when it
@@ -442,7 +495,7 @@ func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certifi
 	}
 	var srvs []server
 	for _, sock := range socks {
-		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl)
+		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl, true)
 		if err != nil {
 			cancel()
 			for _, s := range srvs {
@@ -532,11 +585,32 @@ type punchDial struct {
 	res      *punch.Result
 }
 
-// punchTLS is the TLS check of a dial: for a punched route whose target
-// signalled its certificate, that certificate is pinned (the entry's own
-// insecure / CA settings are for its configured addresses); otherwise tls
-// is left as the entry sets it.
+// punchTLS is the TLS check of a dial: for a punched route, ApplyPunchPin;
+// nil for other addresses (tls as the entry sets it).
 type punchTLS func(tls *hyclient.TLSConfig)
+
+// ApplyPunchPin adds the punched route's pin to tls, set up from entry cl
+// as for its configured addresses. The pin (the certificate's SHA-256 its
+// target signalled) is a check on top: an insecure entry is held to the
+// pin alone, an entry verifying (its CA, else the system's) still verifies
+// chain and name, the name being the entry's SNI or its first configured
+// address's host (not the virtual punch address).
+func ApplyPunchPin(tls *hyclient.TLSConfig, cl ClientEntry, pin string) {
+	tls.VerifyPeerCertificate = pinCert(pin)
+	if tls.InsecureSkipVerify {
+		return
+	}
+	tls.ServerName = cl.SNI
+	if tls.ServerName != "" {
+		return
+	}
+	for _, a := range cl.AllAddrs() {
+		if !IsPunchAddr(a) {
+			tls.ServerName = coreclient.ServerName("", extractPrimaryAddr(a))
+			return
+		}
+	}
+}
 
 func (p punchTLS) apply(tls *hyclient.TLSConfig) {
 	if p != nil {
@@ -555,14 +629,14 @@ func (a *App) dialTarget(ctx context.Context, cl ClientEntry, dialAddr string) (
 	if err != nil {
 		return nil, nil, "", nil, nil, err
 	}
-	var pin punchTLS
-	if h := pd.res.CertSHA256; h != "" {
-		pin = func(tls *hyclient.TLSConfig) {
-			tls.InsecureSkipVerify = true // replaced by the pin
-			tls.RootCAs = nil
-			tls.VerifyPeerCertificate = pinCert(h)
-		}
+	// every target of the current protocol tells its certificate: without
+	// it the answer is not one to send this entry's password to
+	h := pd.res.CertSHA256
+	if h == "" {
+		pd.res.Close()
+		return nil, nil, "", nil, nil, a.punch.fail(dialAddr, cl.Advanced, errors.New("no_pin: the target told no certificate"))
 	}
+	pin := punchTLS(func(tls *hyclient.TLSConfig) { ApplyPunchPin(tls, cl, h) })
 	return pd.addr, pd.factory, pd.password, pin, func(up bool) {
 		if up {
 			a.punch.connected(dialAddr, pd.res)
@@ -772,17 +846,26 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 func (m *punchManager) watch(ctx context.Context) {
 	// permanent UPnP mappings an earlier run left (routers taking only
 	// permanent leases keep them when a run ends without deleting them)
-	if !m.a.store.Get().PunchNoPortMap {
-		go func() {
-			n, err := m.pm.CleanupStale(ctx)
-			if n > 0 {
-				log.Printf("[punch] removed %d stale permanent port mapping(s) of an earlier run", n)
+	// (and those a failed delete left behind since): at start, then every
+	// half hour
+	go func() {
+		for {
+			if !m.a.store.Get().PunchNoPortMap {
+				n, err := m.pm.CleanupStale(ctx)
+				if n > 0 {
+					log.Printf("[punch] removed %d stale permanent port mapping(s)", n)
+				}
+				if err != nil {
+					debugLog("[punch] stale port mappings: %v", err) // most routers have no UPnP
+				}
 			}
-			if err != nil {
-				debugLog("[punch] stale port mappings: %v", err) // most routers have no UPnP
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Minute):
 			}
-		}()
-	}
+		}
+	}()
 	for {
 		has := false
 		for _, c := range m.a.store.Get().Clients {
@@ -860,7 +943,12 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 	if err != nil {
 		return
 	}
-	r, ok := m.refl.Serve(req)
+	r, ok := punch.Reply{}, false
+	if _, source := streamSource(stream); !m.gate.AdmitReflect(source) {
+		r, ok = punch.Reply{Reason: punch.ErrRefused.Error(), Why: "busy"}, true
+	} else {
+		r, ok = m.refl.Serve(req)
+	}
 	if !ok {
 		r = punch.Reply{Reason: "bad_request"}
 	}

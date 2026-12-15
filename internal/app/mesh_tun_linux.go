@@ -26,14 +26,12 @@ import (
 // TUN, its routes with it, is gone first). Before anything is installed the
 // ranges are checked against the host: one overlapping an address or route
 // the host already has (other than this TUN's) is refused with a
-// *MeshRangeConflict and nothing is created. Routes and addresses are added,
-// never replaced: an existing one is never taken over.
-func openMeshTUN(name string, mtu int, v mesh.NetworkView) (*os.File, error) {
-	host, err := hostPrefixes(name)
-	if err != nil {
-		return nil, err
-	}
-	if err := MeshHostConflict(meshWantPrefixes(v), host); err != nil {
+// *MeshRangeConflict and nothing is created; so is one covering an address
+// the host depends on through any route, its default ones included
+// (protect: its resolvers, its peers, its default gateways). Routes and
+// addresses are added, never replaced: an existing one is never taken over.
+func openMeshTUN(name string, mtu int, v mesh.NetworkView, protect []netip.Prefix) (*os.File, error) {
+	if err := checkMeshHost(name, v, protect); err != nil {
 		return nil, err
 	}
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
@@ -74,9 +72,20 @@ func openMeshTUN(name string, mtu int, v mesh.NetworkView) (*os.File, error) {
 	return f, nil
 }
 
-// hostPrefixes: the host's interface addresses and the destinations of its
-// routes in every table (IPv4 and IPv6), default routes and the TUN own
-// left out.
+// checkMeshHost: a *MeshRangeConflict when the network's ranges overlap the
+// host's addresses, routes (the TUN name's own left out), default gateways
+// or protect.
+func checkMeshHost(name string, v mesh.NetworkView, protect []netip.Prefix) error {
+	host, err := hostPrefixes(name)
+	if err != nil {
+		return err
+	}
+	return MeshHostConflict(meshWantPrefixes(v), append(host, protect...))
+}
+
+// hostPrefixes: the host's interface addresses, the destinations of its
+// routes in every table (IPv4 and IPv6) and their default gateways (one
+// address each), default routes and the TUN own left out.
 func hostPrefixes(own string) ([]netip.Prefix, error) {
 	out := interfacePrefixes(own)
 	for _, family := range []string{"-4", "-6"} {
@@ -88,6 +97,9 @@ func hostPrefixes(own string) ([]netip.Prefix, error) {
 			return nil, fmt.Errorf("reading the host's routes: %v", err)
 		}
 		out = append(out, ParseIPRoutes(string(b), own)...)
+		for _, gw := range ParseDefaultGateways(string(b), own) {
+			out = append(out, netip.PrefixFrom(gw, gw.BitLen()))
+		}
 	}
 	return out, nil
 }

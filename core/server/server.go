@@ -66,6 +66,10 @@ type Config struct {
 	// BBRProfile: the BBR profile the server sends with to a client that
 	// asked for no Brutal rate ("" = standard).
 	BBRProfile string
+	// NoStatelessReset: never answer a packet of no connection with a
+	// stateless reset (a punched socket also takes the other side's check
+	// packets, random bytes: none may draw an answer).
+	NoStatelessReset bool
 }
 
 // New builds the server; ctx bounds the streams it serves.
@@ -85,6 +89,7 @@ func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyser
 			InitialConnectionReceiveWindow: 16777216,
 			MaxConnectionReceiveWindow:     16777216,
 			MaxIncomingStreams:             4096,
+			DisableStatelessReset:          cfg.NoStatelessReset,
 		},
 		Authenticator:    cfg.Auth,
 		Outbound:         ob,

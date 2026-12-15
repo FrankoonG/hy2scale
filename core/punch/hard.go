@@ -117,13 +117,13 @@ func keepHard(socks []net.PacketConn, to []*net.UDPAddr, pkt Packets, d time.Dur
 			select {
 			case <-stop:
 				return
-			case <-time.After(gap):
+			case <-time.After(jitter(gap)):
 			}
 		}
 		select {
 		case <-stop:
 			return
-		case <-time.After(10 * time.Second):
+		case <-time.After(jitter(10 * time.Second)):
 		}
 		if time.Now().After(end) {
 			return

@@ -137,6 +137,111 @@ func ParseIPRoutes(out, own string) []netip.Prefix {
 	return prefixes
 }
 
+// ParseDefaultGateways reads the gateways of the default routes ("default
+// via <ip>", any table) in `ip route show table all` output, routes through
+// dev own left out.
+func ParseDefaultGateways(out, own string) []netip.Addr {
+	var gws []netip.Addr
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && routeTypes[fields[0]] {
+			fields = fields[1:]
+		}
+		if len(fields) < 3 || fields[0] != "default" {
+			continue
+		}
+		if i := slices.Index(fields, "dev"); i >= 0 && i+1 < len(fields) && fields[i+1] == own {
+			continue
+		}
+		if i := slices.Index(fields, "via"); i >= 0 && i+1 < len(fields) {
+			if a, err := netip.ParseAddr(fields[i+1]); err == nil && !slices.Contains(gws, a.WithZone("")) {
+				gws = append(gws, a.WithZone(""))
+			}
+		}
+	}
+	return gws
+}
+
+// ParseResolvConf reads the nameservers of a resolv.conf.
+func ParseResolvConf(content string) []netip.Addr {
+	var out []netip.Addr
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "nameserver" {
+			if a, err := netip.ParseAddr(fields[1]); err == nil {
+				out = append(out, a.Unmap().WithZone(""))
+			}
+		}
+	}
+	return out
+}
+
+// AddrPrefixes: each address as a prefix of its own.
+func AddrPrefixes(addrs []netip.Addr) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(addrs))
+	for _, a := range addrs {
+		if a.IsValid() {
+			a = a.Unmap().WithZone("")
+			out = append(out, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	return out
+}
+
+// protectedPrefixes: addresses the host depends on whatever route reaches
+// them (a default one too): no member network may take them over. The
+// system's resolvers, and the addresses of the nodes it dials (their
+// literal IPs; host names resolved, at most 32).
+func (m *meshNode) protectedPrefixes(ctx context.Context) []netip.Prefix {
+	var addrs []netip.Addr
+	for _, f := range []string{"/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"} {
+		if b, err := os.ReadFile(f); err == nil {
+			addrs = append(addrs, ParseResolvConf(string(b))...)
+		}
+	}
+	var names []string
+	add := func(dial string) {
+		if dial == "" || IsPunchAddr(dial) {
+			return
+		}
+		host, _, err := net.SplitHostPort(extractPrimaryAddr(dial))
+		if err != nil {
+			return
+		}
+		if a, err := netip.ParseAddr(host); err == nil {
+			addrs = append(addrs, a)
+		} else if !slices.Contains(names, host) && len(names) < 32 {
+			names = append(names, host)
+		}
+	}
+	for _, c := range m.a.store.Get().Clients {
+		if c.Disabled {
+			continue
+		}
+		for _, d := range c.AllAddrs() {
+			add(d)
+		}
+		if v, ok := m.a.primaryDial.Load(c.Addr); ok {
+			s, _ := v.(string)
+			add(s)
+		}
+	}
+	if len(names) > 0 {
+		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		for _, n := range names {
+			if ips, err := net.DefaultResolver.LookupNetIP(rctx, "ip", n); err == nil {
+				addrs = append(addrs, ips...)
+			}
+		}
+		cancel()
+	}
+	return AddrPrefixes(addrs)
+}
+
+// meshRecheck: how often a running data plane checks the host again (a
+// VPN coming up, a new route, another resolver).
+const meshRecheck = time.Minute
+
 // interfacePrefixes: the prefixes of the host's interface addresses, the
 // interface own left out.
 func interfacePrefixes(own string) []netip.Prefix {
@@ -429,7 +534,8 @@ func (m *meshNode) run(ctx context.Context, link *mesh.PacketLink, v mesh.Networ
 		case <-ctx.Done():
 		}
 	}()
-	tun, err := openMeshTUN(m.tunName(v.ID), link.MTU(), v)
+	name := m.tunName(v.ID)
+	tun, err := openMeshTUN(name, link.MTU(), v, m.protectedPrefixes(ctx))
 	var conflict *MeshRangeConflict
 	if errors.As(err, &conflict) {
 		// the network's range would take over the host's own: nothing is
@@ -451,6 +557,27 @@ func (m *meshNode) run(ctx context.Context, link *mesh.PacketLink, v mesh.Networ
 	go func() {
 		<-ctx.Done()
 		tun.Close()
+	}()
+	// the host changes under a running network: what it would now refuse
+	// stops it (its TUN and routes go; the next start refuses it until the
+	// conflict is gone)
+	go func() {
+		t := time.NewTicker(meshRecheck)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			var c *MeshRangeConflict
+			if err := checkMeshHost(name, v, m.protectedPrefixes(ctx)); errors.As(err, &c) {
+				m.setRefused(v.ID, c.Error())
+				log.Printf("[mesh] %s: %v: data plane stopped (TUN and routes removed)", v.Name, c)
+				cancel()
+				return
+			}
+		}
 	}()
 	go func() {
 		defer cancel()

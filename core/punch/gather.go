@@ -232,9 +232,9 @@ func filtering(ctx context.Context, call Caller, sock net.PacketConn, h hit, tim
 	if err != nil || !rep.OK {
 		return FilterUnknown
 	}
-	// an older reflector answers without a version and sends protocol 2's
-	key, err := NewCheckKey(nonce, rep.V < Version)
-	if err != nil {
+	// an older reflector (another kind of check packet) tells nothing
+	key, err := NewCheckKey(nonce)
+	if err != nil || rep.V < Version {
 		return FilterUnknown
 	}
 	if _, _, err := Await(ctx, []net.PacketConn{sock}, Expect{Key: key, Dir: DirProbeBack, To: []netip.AddrPort{mapped}}, time.Second); err == nil {
