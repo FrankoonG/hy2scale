@@ -130,9 +130,11 @@ func (hub *laneHub) noteCorrespondent(topic, from string) {
 	}
 }
 
-// publish sends data on topic; to, when the lane can address it, names the
-// one correspondent it is for.
-func (hub *laneHub) publish(ctx context.Context, topic, to string, data []byte) error {
+// publish sends the frame seal makes on topic; to, when the lane can address
+// it, names the one correspondent it is for. seal is given the binding of
+// the lane key the frame goes out under (empty on a lane that does not bind
+// frames).
+func (hub *laneHub) publish(ctx context.Context, topic, to string, seal func(binding string) ([]byte, error)) error {
 	hub.mu.Lock()
 	conn := hub.conn
 	_, watching := slices.BinarySearch(hub.watched, topic)
@@ -146,6 +148,13 @@ func (hub *laneHub) publish(ctx context.Context, topic, to string, data []byte) 
 		if err := hub.waitWatching(ctx, topic); err != nil {
 			return err
 		}
+	}
+	if sealer, ok := conn.(LaneSealer); ok {
+		return sealer.PublishSealed(ctx, topic, to, seal)
+	}
+	data, err := seal("")
+	if err != nil {
+		return err
 	}
 	if replier, ok := conn.(LaneReplier); ok && to != "" {
 		return replier.PublishTo(ctx, topic, to, data)

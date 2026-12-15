@@ -22,6 +22,7 @@ type publicTransport struct {
 	wanted    map[string]time.Time    // relays a network would choose, when last
 	stop      context.CancelFunc
 	directory atomic.Pointer[DHTDirectory]
+	replay    publicReplay // frames accepted lately, by every room of the device
 }
 
 // SetPublicLanes sets the device policy and the factories for live lanes.

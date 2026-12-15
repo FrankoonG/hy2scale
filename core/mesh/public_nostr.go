@@ -884,6 +884,12 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if len(data) > NostrPayloadLimit {
 		return ErrNostrFrameLimit
 	}
+	return conn.PublishSealed(ctx, topic, to, func(string) ([]byte, error) { return data, nil })
+}
+
+// PublishSealed: as PublishTo, the frame sealed for its author's key (the
+// binding is the author's hex key, as receivers see it on the event).
+func (conn *nostrConn) PublishSealed(ctx context.Context, topic, to string, seal func(binding string) ([]byte, error)) error {
 	if !nostrValidTopic(topic) {
 		return errors.New("invalid nostr topic")
 	}
@@ -913,6 +919,13 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	var peer [32]byte
 	if to != "" && known && nostrDecodeHex(peer[:], to) && peer != clientKey {
 		author, authorKey, recipient = topicSecret, topicKey, peer
+	}
+	data, err := seal(hex.EncodeToString(authorKey[:]))
+	if err != nil {
+		return err
+	}
+	if len(data) > NostrPayloadLimit {
+		return ErrNostrFrameLimit
 	}
 	return conn.sendEvent(ctx, author, authorKey, recipient, []byte(base64.StdEncoding.EncodeToString(data)))
 }
@@ -1215,7 +1228,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		return
 	}
 	select {
-	case conn.inbox <- LaneMessage{Topic: role.topic, Data: data, From: from}:
+	case conn.inbox <- LaneMessage{Topic: role.topic, Data: data, From: from, Binding: hex.EncodeToString(author[:])}:
 	default:
 	}
 }
