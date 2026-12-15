@@ -49,7 +49,7 @@ const (
 	directProbeIdleMax  = 15500 * time.Millisecond
 	directProbeRecover  = time.Second                        // a degraded path the steering wants back
 	directRecoverStep   = 10 * time.Second                   // its pace doubles every step
-	directRecoverForget = 30 * time.Second                   // sound this long: the next episode starts fast again
+	directRecoverForget = 5 * time.Minute                    // sound this long: the next episode starts fast again (a path flipping between degraded and sound keeps its back-off)
 	directControlSize   = 63                                 // the path's own control datagrams: 63 or 64 bytes
 	directSeenTTL       = 2*directProbeIdleMax + time.Second // an idle path counts as seen this long after an answer
 	directProbeStandby  = 15 * time.Second
@@ -165,7 +165,9 @@ func (path *directPath) intervalLocked(now time.Time) time.Duration {
 	}
 	switch {
 	case path.ack.IsZero() || now.Sub(path.data) < directDataRecent || now.Sub(path.received) < directDataRecent ||
-		now.Sub(path.wanted) < directDataRecent:
+		now.Sub(path.wanted) < directDataRecent && path.recoverFrom.IsZero():
+		// (a path recently degraded is not probed fast because a write wanted
+		// it: its back-off lasts until it has been sound a while)
 		return directProbeData
 	case path.health.degraded && now.Sub(path.picked) < directPickRecent && path.recoveryLocked(now) < directProbeIdle:
 		// degraded and wanted back: probed often enough to judge its
