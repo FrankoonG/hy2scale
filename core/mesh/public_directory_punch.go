@@ -149,19 +149,10 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 	var server sync.WaitGroup
 	if listener {
 		server.Go(func() {
-			for ctx.Err() == nil {
-				connection, err := direct.listener.Accept(ctx)
-				if err != nil {
-					return
-				}
-				handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
-				stream, err := direct.openLobbyStream(handshake, connection, true)
-				cancel()
-				if err == nil {
-					manager.syncMemberPlane(ctx, current, wire, wire.RoomID, stream, roomID, true)
-				}
-				_ = connection.CloseWithError(0, "")
-			}
+			direct.serve(ctx, func(room *directoryLobbyStream) {
+				defer room.Close()
+				manager.syncMemberPlane(ctx, current, wire, wire.RoomID, room, roomID, true)
+			})
 		})
 		defer func() {
 			cancel()

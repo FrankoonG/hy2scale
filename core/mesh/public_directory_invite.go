@@ -268,13 +268,10 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 }
 
 func (manager *Manager) serveDirectoryInvite(ctx context.Context, current *network, direct *directoryDirect, scope RendezvousScope) {
-	for ctx.Err() == nil {
-		connection, err := direct.listener.Accept(ctx)
-		if err != nil {
-			return
-		}
-		manager.useDirectoryInvite(ctx, current, direct, connection, scope, true)
-	}
+	direct.serve(ctx, func(room *directoryLobbyStream) {
+		defer room.Close()
+		manager.syncLobby(ctx, current, room, scope)
+	})
 }
 
 func (manager *Manager) useDirectoryInvite(ctx context.Context, current *network, direct *directoryDirect, connection *quic.Conn, scope RendezvousScope, accept bool) {
