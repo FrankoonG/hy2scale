@@ -28,7 +28,7 @@
 //     filters are open). The initiator dials QUIC from that socket to that
 //     address.
 //
-// Check packets (check.go) have the shape of QUIC short-header packets and
+// Check packets (check.go) have the shape of QUIC v1 Initial packets and
 // carry a MAC keyed from the attempt's nonce, bound to their direction and
 // destination: the initiator's checks are answered by the target, the
 // initiator tells it to go and dials. A side takes them only from the
@@ -187,10 +187,10 @@ type Reply struct {
 	CertSHA256 string `json:"cert_sha256,omitempty"`
 }
 
-// Version is the protocol version this package speaks: 5 = check packets
-// shaped as QUIC short-header packets, answered by the target, the
-// initiator's go (check.go). Older protocols are not spoken.
-const Version = 5
+// Version is the protocol version this package speaks: 6 = check packets
+// shaped as QUIC v1 Initials, answered by the target, the initiator's go
+// (check.go). Older protocols are not spoken.
+const Version = 6
 
 // Candidate kinds.
 const (
