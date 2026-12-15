@@ -9,7 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"slices"
+	"math/big"
+	mathrand "math/rand/v2"
 	"sync"
 	"time"
 
@@ -22,32 +23,53 @@ import (
 // the scope secret), and a room watches the next topic a few minutes before
 // its period starts and the previous one a few minutes after, so no device
 // switches all its topics at a common instant and a room survives a period
-// change (same tag, same sessions). Frames are padded to a few size buckets.
-// Every received frame is authenticated (AES-GCM) before anything else: only
-// authentic frames count against the room's rate limit; the others are
-// reported to the hub, which marks a flooded relay jammed.
+// change (same tag, same sessions). A sealed frame is padded by a random
+// length. Every received frame is authenticated (AES-GCM) before anything
+// else; only authentic frames from another device count against the room's
+// rate limit. Topic names are valid secp256k1 x-coordinates (they stand in
+// for public keys on Nostr; an MQTT lane maps them to ordinary topic paths).
 const (
 	publicHeader    = 16 + 16 + 8 + 2
 	publicFrameMax  = 3072
+	publicFrameMin  = publicHeader + 28 + 2 // the smallest frame (a two-byte body)
 	publicBodyLimit = publicFrameMax - 28 - publicHeader
 	publicFreshness = time.Minute
 	publicPeriod    = time.Hour
 	publicOverlap   = 3 * time.Minute
 )
 
-// publicFrameSizes are the sizes a sealed frame is padded to.
-var publicFrameSizes = [...]int{256, 512, 1024, 2048, publicFrameMax}
-
+// publicFrameSize: the sealed size of a frame carrying body bytes: a random
+// padding up to a quarter of the frame (no fixed sizes on a broker; a Nostr
+// event pads it again, to a NIP-44 length).
 func publicFrameSize(body int) int {
-	for _, size := range publicFrameSizes {
-		if body+publicHeader+28 <= size {
-			return size
-		}
-	}
-	return 0
+	size := body + publicHeader + 28
+	return min(size+mathrand.N(16+size/4), publicFrameMax)
 }
 
-func publicFrameSizeValid(size int) bool { return slices.Contains(publicFrameSizes[:], size) }
+func publicFrameSizeValid(size int) bool {
+	return size >= publicFrameMin && size <= publicFrameMax
+}
+
+// secp256k1's field prime; a topic name is an x-coordinate on the curve
+// y² = x³ + 7.
+var secp256k1P, _ = new(big.Int).SetString("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f", 16)
+
+// publicTopicName lifts material to a valid x-only public key: hashed again
+// until x < p and x³ + 7 is a square mod p (two tries on average).
+func publicTopicName(material [32]byte) string {
+	exponent := new(big.Int).Rsh(new(big.Int).Sub(secp256k1P, big.NewInt(1)), 1)
+	for {
+		x := new(big.Int).SetBytes(material[:])
+		if x.Cmp(secp256k1P) < 0 {
+			value := new(big.Int).Exp(x, big.NewInt(3), secp256k1P)
+			value.Add(value, big.NewInt(7)).Mod(value, secp256k1P)
+			if value.Sign() == 0 || new(big.Int).Exp(value, exponent, secp256k1P).Cmp(big.NewInt(1)) == 0 {
+				return hex.EncodeToString(material[:])
+			}
+		}
+		material = sha256.Sum256(material[:])
+	}
+}
 
 func publicLaneMaterial(scope RendezvousScope, period int64, label string) [32]byte {
 	mac := hmac.New(sha256.New, scope.Secret[:])
@@ -102,7 +124,7 @@ func newPublicKey(scope RendezvousScope, period int64) (publicPeriodKey, error) 
 	if err != nil {
 		return publicPeriodKey{}, err
 	}
-	return publicPeriodKey{topic: hex.EncodeToString(name[:]), aead: aead}, nil
+	return publicPeriodKey{topic: publicTopicName(name), aead: aead}, nil
 }
 
 type publicLobby struct {
@@ -249,7 +271,8 @@ func (room *publicLobby) lobbyPacing() lobbyPacing { return publicLobbyPacing }
 
 func isLobbyFrame(body []byte) bool {
 	return SessionFrameType(body) != 0 || (len(body) == sessionHeader+sessionMACSize && body[0] == SessionVersion &&
-		(body[1] == lobbyBeacon || body[1] == lobbyRetainedBeacon))
+		(body[1] == lobbyBeacon || body[1] == lobbyRetainedBeacon)) ||
+		len(body) > sessionHeader+sessionMACSize && body[0] == SessionVersion && body[1] == lobbyNotice
 }
 
 func (room *publicLobby) accepts(body []byte) bool {
@@ -295,9 +318,20 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 	return room.hub.publish(ctx, key.topic, sealed)
 }
 
-func (room *publicLobby) noteFrame(authentic bool) {
-	if room.hub != nil {
-		room.hub.noteFrame(authentic)
+// priority: how much the room's topics matter when a relay caps the topics
+// of a connection (0 first): the data room, the epoch lobby and a join in
+// progress, then pair mailboxes, the lobbies of issued invites, retained
+// lobbies.
+func (room *publicLobby) priority() int {
+	switch {
+	case room.scope.Historical:
+		return 3
+	case room.scope.Invite != (MembershipHash{}) && room.scope.Peer == "":
+		return 2
+	case room.scope.Mailbox:
+		return 1
+	default:
+		return 0
 	}
 }
 
@@ -342,7 +376,6 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		}
 		wire := message.Data
 		if !publicFrameSizeValid(len(wire)) {
-			room.noteFrame(false)
 			continue
 		}
 		now := time.Now()
@@ -354,16 +387,16 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			continue
 		}
 		plain, period, ok := room.open(message.Topic, wire, now)
-		room.noteFrame(ok)
 		if !ok {
 			continue
 		}
-		// authentic: only now does it count against the room's limit
-		if !room.limit.Allow() {
+		sender, dest := Tag(plain[:16]), Tag(plain[16:32])
+		// authentic and from another device (a relay echoes this device's
+		// own frames): only now does it count against the room's limit
+		if sender == room.tag || sender == (Tag{}) || dest != (Tag{}) && dest != room.tag || !room.limit.Allow() {
 			clear(plain)
 			continue
 		}
-		sender, dest := Tag(plain[:16]), Tag(plain[16:32])
 		stamp := time.Unix(int64(binary.BigEndian.Uint64(plain[32:40])), 0)
 		length := int(binary.BigEndian.Uint16(plain[40:42]))
 		if stamped := publicPeriodAt(room.scope, stamp); stamped < period-1 || stamped > period+1 {

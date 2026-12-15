@@ -16,7 +16,7 @@ import (
 const (
 	nostrInfoLimit   = 64 << 10
 	nostrInfoTimeout = 2 * time.Second
-	nostrInfoTTL     = time.Minute
+	nostrInfoTTL     = 12 * time.Hour // relay limits change rarely: not probed before every connection
 )
 
 var ErrNostrRelayLimit = errors.New("nostr relay advertised a limit")
@@ -145,7 +145,6 @@ func (info *nostrInfo) fetch(ctx context.Context) (nostrLimits, error) {
 		return nostrLimits{}, err
 	}
 	request.Header.Set("Accept", "application/nostr+json")
-	setBrowserHeaders(request.Header)
 	response, err := nostrInfoClient.Do(request)
 	if err != nil {
 		return nostrLimits{}, err

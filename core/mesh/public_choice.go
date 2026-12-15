@@ -1,9 +1,12 @@
 package mesh
 
 import (
+	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,27 +14,32 @@ import (
 )
 
 // Choosing public rendezvous services. Members of a network must meet on the
-// same relay, while different networks should not all crowd the first relays
-// of the list. A network ranks the active relays by a keyed hash of its id,
-// so its members rank them alike and other networks differently, and takes
-// the first ones of each kind that are not down; a relay unreachable for a
-// minute is skipped, so members facing the same outage move on to the same
-// next relay; a relay whose topics are flooded is left the same way. Every
-// scope of the network is carried on those relays (one connection each, see
-// public_hub.go). Members also announce the relays they use (signed, in
-// presence) and invites carry the issuer's: a hinted relay is joined too when
-// this device knows its host (lists of different versions, a relay disabled on
-// one side). The relays of the invite this device joined with are joined
-// whatever their host (the user chose that invite), and stay so while members
-// keep announcing them; a member cannot add a host this device does not know.
+// same relay, and a device should keep few connections: every device ranks
+// the active relays the same way (a fixed keyed hash of kind and address, so
+// list order does not matter) and takes the first ones of each kind that are
+// not down, for all its networks. A relay failing for a minute is down: it is
+// skipped (members facing the same outage move on to the same next relay) and
+// probed again after 2-5 minutes, and at once when some relay connects again
+// after failures (the network came back); when every relay of a kind is down,
+// the best ranked are used anyway. Every scope is carried on the chosen
+// relays (one connection each, see public_hub.go). Members also announce the
+// relays they use (signed, in presence) and invites carry the issuer's: an
+// announced relay is joined too when it is exactly one this device lists (a
+// list of another version, a relay disabled on one side). The relays of the
+// invite this device joined with are joined whatever their host (the user
+// chose that invite), and stay so while members keep announcing them.
 const (
 	publicNostrSlots = 2
 	publicMQTTSlots  = 1
 	publicHintSlots  = 2                // relays joined because members use them
-	publicDownAfter  = time.Minute      // failing this long without a success: skipped
+	publicDownAfter  = time.Minute      // failing this long without a success: down
 	publicHintTTL    = 30 * time.Minute // a member's announced relay is kept this long
 	maxPublicHints   = 8                // per network
 	maxLaneAnnounce  = 4                // relays announced in presence and invites
+
+	publicProbeFirst = 2 * time.Minute // a down relay is probed after this (plus jitter)
+	publicProbeMax   = 5 * time.Minute
+	publicProbeSoon  = 20 * time.Second // after the network came back
 )
 
 type laneHint struct {
@@ -166,13 +174,18 @@ func (catalog *PublicCatalog) hintEndpoint(kind PublicKind, address string, anyH
 			return endpoint, endpoint.Enabled && !endpoint.Denied
 		}
 	}
+	if !anyHost {
+		// a member may only point at a relay this device lists, exactly
+		// (not another port or path on a listed host)
+		return PublicEndpoint{}, false
+	}
 	digest := sha256.Sum256([]byte(publicKey(kind, address)))
 	endpoint := catalog.describe(PublicEndpoint{ID: fmt.Sprintf("hint-%x", digest[:12]), Kind: kind, Address: address, Status: "allowed", Enabled: true})
 	host := publicEndpointHost(endpoint)
 	if !publicHintHostOK(host) || !endpoint.Enabled || endpoint.Denied {
 		return PublicEndpoint{}, false
 	}
-	usable, known := false, false
+	usable := false
 	for _, listed := range endpoints {
 		if listed.Kind != kind {
 			continue
@@ -180,40 +193,120 @@ func (catalog *PublicCatalog) hintEndpoint(kind PublicKind, address string, anyH
 		if publicEndpointHost(listed) == host && (catalog.locked(listed) || listed.Status == "needs_permission") {
 			return PublicEndpoint{}, false
 		}
-		if catalog.locked(listed) {
-			continue
-		}
-		usable = true
-		known = known || listed.Enabled && publicEndpointHost(listed) == host
+		usable = usable || !catalog.locked(listed)
 	}
 	// a kind none of whose endpoints may be used here (all locked) is never
 	// reached through a hint
-	if !usable || !known && !anyHost {
+	if !usable {
 		return PublicEndpoint{}, false
 	}
 	return endpoint, true
 }
 
-// noteLaneResult records a connection attempt to a relay: failures since the
-// last success mark it down after publicDownAfter.
-func (public *publicTransport) noteLaneResult(id string, ok bool, now time.Time) {
+// laneFailure: a relay failing since since; once down (failing for
+// publicDownAfter) it is probed at retryAt.
+type laneFailure struct {
+	endpoint PublicEndpoint
+	since    time.Time
+	retryAt  time.Time
+	backoff  time.Duration
+	probing  bool
+}
+
+func probeDelay(backoff time.Duration) time.Duration {
+	return backoff + mathrand.N(backoff/2)
+}
+
+// noteLaneResult records a connection to a relay. A success clears the relay
+// and, when others are down, has them probed soon: the network came back.
+func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, now time.Time) {
 	public.mu.Lock()
 	defer public.mu.Unlock()
 	if public.failing == nil {
-		public.failing = make(map[string]time.Time)
+		public.failing = make(map[string]*laneFailure)
 	}
+	failure := public.failing[endpoint.ID]
 	if ok {
-		delete(public.failing, id)
-	} else if _, already := public.failing[id]; !already {
-		public.failing[id] = now
+		delete(public.failing, endpoint.ID)
+		for _, other := range public.failing {
+			if !other.probing && now.Sub(other.since) >= publicDownAfter {
+				other.retryAt = now.Add(mathrand.N(publicProbeSoon))
+			}
+		}
+		return
+	}
+	if failure == nil {
+		public.failing[endpoint.ID] = &laneFailure{endpoint: endpoint, since: now}
+		return
+	}
+	failure.endpoint = endpoint
+	if now.Sub(failure.since) >= publicDownAfter && failure.retryAt.IsZero() {
+		failure.backoff = publicProbeFirst
+		failure.retryAt = now.Add(probeDelay(failure.backoff))
 	}
 }
 
+// down: failing for publicDownAfter, not probed back yet.
 func (public *publicTransport) down(id string, now time.Time) bool {
 	public.mu.Lock()
 	defer public.mu.Unlock()
-	since, failing := public.failing[id]
-	return failing && now.Sub(since) >= publicDownAfter
+	failure := public.failing[id]
+	return failure != nil && now.Sub(failure.since) >= publicDownAfter
+}
+
+// probeDown probes the down relays due for it (run every few seconds): a
+// connection and a subscription on a throwaway topic. Rooms stay where they
+// are meanwhile; a relay that answers is chosen again.
+func (public *publicTransport) probeDown(now time.Time) {
+	public.mu.Lock()
+	var due []*laneFailure
+	for _, failure := range public.failing {
+		if now.Sub(failure.since) < publicDownAfter || failure.probing {
+			continue
+		}
+		if failure.retryAt.IsZero() {
+			failure.backoff = publicProbeFirst
+			failure.retryAt = failure.since.Add(publicDownAfter).Add(probeDelay(failure.backoff))
+		}
+		if !now.Before(failure.retryAt) {
+			failure.probing = true
+			due = append(due, failure)
+		}
+	}
+	public.mu.Unlock()
+	for _, failure := range due {
+		go public.probe(failure)
+	}
+}
+
+func (public *publicTransport) probe(failure *laneFailure) {
+	endpoint := failure.endpoint
+	err := func() error {
+		lane, err := public.laneFor(endpoint)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(public.ctx, hubOpenTimeout)
+		defer cancel()
+		conn, err := ConnectLane(ctx, lane)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		var topic [32]byte
+		rand.Read(topic[:])
+		return conn.Watch(ctx, []string{publicTopicName(topic)})
+	}()
+	now := time.Now()
+	if err == nil {
+		public.noteLaneResult(endpoint, true, now)
+		return
+	}
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	failure.probing = false
+	failure.backoff = min(2*failure.backoff, publicProbeMax)
+	failure.retryAt = now.Add(probeDelay(failure.backoff))
 }
 
 // rankLanes orders relays for scope: by HMAC(scope secret, kind, address).
@@ -237,21 +330,26 @@ func rankLanes(endpoints []PublicEndpoint, scope RendezvousScope) []PublicEndpoi
 }
 
 // chooseLanes picks the relays scope uses now: the first ranked ones of each
-// kind that are neither down nor jammed (a jammed one only when nothing else
-// is left), then those members announced.
+// kind that are not down (the first ranked down ones when all of a kind are
+// down), then those members announced.
 func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []laneHint, scope RendezvousScope, now time.Time) []PublicEndpoint {
 	var chosen []PublicEndpoint
 	taken := map[string]bool{}
 	slots := map[PublicKind]int{PublicNostr: publicNostrSlots, PublicMQTT: publicMQTTSlots}
+	any := map[PublicKind]bool{}
 	ranked := rankLanes(active, scope)
 	for pass := range 2 {
 		for _, endpoint := range ranked {
-			if slots[endpoint.Kind] == 0 || taken[endpoint.ID] || public.down(endpoint.ID, now) || public.isJammed(endpoint.ID, now) != (pass == 1) {
+			if slots[endpoint.Kind] == 0 || taken[endpoint.ID] || pass == 1 && any[endpoint.Kind] ||
+				pass == 0 && public.down(endpoint.ID, now) {
 				continue
 			}
 			slots[endpoint.Kind]--
 			chosen = append(chosen, endpoint)
 			taken[endpoint.ID] = true
+			if pass == 0 {
+				any[endpoint.Kind] = true
+			}
 		}
 	}
 	return public.withHints(chosen, hints, now)
@@ -271,7 +369,7 @@ func (public *publicTransport) withHints(chosen []PublicEndpoint, hints []laneHi
 			continue
 		}
 		endpoint, ok := public.catalog.hintEndpoint(hint.kind, hint.address, hint.from == "")
-		if !ok || public.down(endpoint.ID, now) || public.isJammed(endpoint.ID, now) {
+		if !ok || public.down(endpoint.ID, now) {
 			continue
 		}
 		taken[key] = true
