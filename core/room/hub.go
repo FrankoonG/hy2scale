@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -117,7 +118,8 @@ type Hub struct {
 	mu      sync.Mutex
 	rooms   map[ID]*hubRoom
 	owners  map[string]*owner
-	members int // memberships in all rooms
+	groups  map[string]*owner // IPv6 /48s
+	members int               // memberships in all rooms
 	// queued: bytes the hub holds for every member together (each payload
 	// once)
 	queued atomic.Int64
@@ -129,7 +131,31 @@ type Hub struct {
 type owner struct {
 	members int          // memberships (under Hub.mu)
 	usage   atomic.Int64 // bytes waiting for its members
+	// group: the owners of one IPv6 /48 together (nil: none); its budgets
+	// are twice an owner's
+	group *owner
+	name  string // its key in Hub.owners / Hub.groups
 }
+
+// groupOf: the /48 an IPv6 owner ("ip:<prefix>/64") belongs to ("" = no
+// group: IPv4 addresses, users).
+func groupOf(owner string) string {
+	s, ok := strings.CutPrefix(owner, "ip:")
+	if !ok {
+		return ""
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil || !p.Addr().Is6() {
+		return ""
+	}
+	g, _ := p.Addr().Prefix(48)
+	return "ip:" + g.String()
+}
+
+// memberFloor: what may wait for a member that keeps up (its queue at
+// most this) whatever its owner's members hold: an owner's slow members
+// never starve its others.
+const memberFloor = 64 << 10
 
 type hubRoom struct {
 	members map[Tag]*member
@@ -169,7 +195,7 @@ type outFrame struct {
 
 // NewHub makes an empty hub.
 func NewHub(l Limits) *Hub {
-	return &Hub{lim: l.withDefaults(), rooms: map[ID]*hubRoom{}, owners: map[string]*owner{}}
+	return &Hub{lim: l.withDefaults(), rooms: map[ID]*hubRoom{}, owners: map[string]*owner{}, groups: map[string]*owner{}}
 }
 
 // Stats: rooms and members now, bytes queued for them, frames forwarded
@@ -236,12 +262,20 @@ func (h *Hub) Serve(ctx context.Context, c net.Conn) {
 
 // ServeAs is Serve with the stream's owner given by the caller.
 func (h *Hub) ServeAs(ctx context.Context, c net.Conn, owner string) {
+	h.ServeWith(ctx, c, func(JoinRequest) string { return owner })
+}
+
+// ServeWith is Serve with the stream's owner given by the caller from its
+// join request (a gateway's stamp, JoinRequest.Owner, taken only when the
+// caller knows the stream comes from that gateway).
+func (h *Hub) ServeWith(ctx context.Context, c net.Conn, ownerOf func(JoinRequest) string) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	var req JoinRequest
 	if err := proto.ReadJSON(c, &req); err != nil {
 		return
 	}
+	owner := ownerOf(req)
 	id, err := ParseID(req.Room)
 	if err != nil || req.V < 1 {
 		proto.WriteJSON(c, JoinReply{Reason: ReasonBadRequest, V: Version})
@@ -288,7 +322,9 @@ func (h *Hub) join(id ID, m *member) ([]Tag, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	o := h.owners[m.owner]
-	if o != nil && o.members >= h.lim.OwnerRooms || h.members >= h.lim.TotalMembers {
+	gname := groupOf(m.owner)
+	g := h.groups[gname]
+	if o != nil && o.members >= h.lim.OwnerRooms || g != nil && g.members >= 2*h.lim.OwnerRooms || h.members >= h.lim.TotalMembers {
 		return nil, ReasonLimit
 	}
 	r := h.rooms[id]
@@ -297,7 +333,10 @@ func (h *Hub) join(id ID, m *member) ([]Tag, string) {
 		if o != nil {
 			held = o.members
 		}
-		if len(h.rooms) >= h.lim.Rooms || len(h.rooms) >= h.lim.Rooms/2 && held >= max(h.lim.OwnerRooms/8, 1) {
+		// past half the rooms only owners with few memberships open new
+		// ones, past three quarters only owners with none
+		if len(h.rooms) >= h.lim.Rooms || len(h.rooms) >= h.lim.Rooms/2 && held >= max(h.lim.OwnerRooms/8, 1) ||
+			len(h.rooms) >= h.lim.Rooms*3/4 && held > 0 {
 			return nil, ReasonLimit
 		}
 		r = &hubRoom{members: map[Tag]*member{}, owners: map[string]int{}}
@@ -309,9 +348,16 @@ func (h *Hub) join(id ID, m *member) ([]Tag, string) {
 		}
 		return nil, ReasonFull
 	}
+	if gname != "" && g == nil {
+		g = &owner{name: gname}
+		h.groups[gname] = g
+	}
 	if o == nil {
-		o = &owner{}
+		o = &owner{name: m.owner, group: g}
 		h.owners[m.owner] = o
+	}
+	if o.group != nil {
+		o.group.members++
 	}
 	m.own = o
 	for r.members[m.tag] != nil {
@@ -343,6 +389,11 @@ func (h *Hub) leave(id ID, m *member) {
 		delete(r.owners, m.owner)
 	}
 	if o := h.owners[m.owner]; o != nil {
+		if g := o.group; g != nil {
+			if g.members--; g.members <= 0 && h.groups[g.name] == g {
+				delete(h.groups, g.name)
+			}
+		}
 		if o.members--; o.members <= 0 {
 			delete(h.owners, m.owner) // its frames still queued keep o until written
 		}
@@ -388,24 +439,32 @@ func (h *Hub) ownerFloor() int64 { return int64(h.lim.Queue / 4) }
 // waiting, whoever sent it); to the hub, the entry and its payload when it
 // is the first entry holding it. ok = false (nothing counted): over o's
 // budget, or over the hub's memory and past o's floor.
-func (h *Hub) charge(o *owner, f outFrame) bool {
+func (h *Hub) charge(m *member, f outFrame) bool {
+	o := m.own
 	pl := f.pl
 	first := pl.refs.Add(1) == 1
 	n := int64(frameOverhead)
 	if first {
 		n += int64(len(pl.b))
 	}
-	mine := o.usage.Load() + int64(frameCost(f))
+	cost := int64(frameCost(f))
+	keepsUp := int64(m.queued)+cost <= memberFloor
+	mine := o.usage.Load() + cost
+	ownerOK := keepsUp || mine <= int64(h.lim.OwnerMemory) && (o.group == nil || o.group.usage.Load()+cost <= 2*int64(h.lim.OwnerMemory))
 	total := h.queued.Load() + n
-	if mine > int64(h.lim.OwnerMemory) ||
-		total > int64(h.lim.Memory) && (mine > h.ownerFloor() || total > int64(h.lim.Memory+h.lim.Memory/4)) {
+	globalOK := total <= int64(h.lim.Memory) ||
+		(keepsUp || mine <= h.ownerFloor()) && total <= int64(h.lim.Memory+h.lim.Memory/4)
+	if !ownerOK || !globalOK {
 		if pl.refs.Add(-1) == 0 && !first {
 			// the entries holding it left meanwhile: its bytes go
 			h.queued.Add(-int64(len(pl.b)))
 		}
 		return false
 	}
-	o.usage.Add(int64(frameCost(f)))
+	o.usage.Add(cost)
+	if o.group != nil {
+		o.group.usage.Add(cost)
+	}
 	h.queued.Add(n)
 	return true
 }
@@ -421,6 +480,9 @@ func (h *Hub) discharge(o *owner, f outFrame) {
 		return
 	}
 	o.usage.Add(-int64(frameCost(f)))
+	if o.group != nil {
+		o.group.usage.Add(-int64(frameCost(f)))
+	}
 	n := int64(frameOverhead)
 	if f.pl.refs.Add(-1) == 0 {
 		n += int64(len(f.pl.b))
@@ -455,7 +517,7 @@ func (m *member) push(h *Hub, f outFrame) {
 	ok := m.queued+cost <= h.lim.Queue
 	if ok {
 		if f.kind == KindData {
-			ok = h.charge(m.own, f)
+			ok = h.charge(m, f)
 		} else if ok = h.queued.Load()+frameOverhead <= int64(h.lim.Memory+h.lim.Memory/4); ok {
 			h.queued.Add(frameOverhead)
 		}

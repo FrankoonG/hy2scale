@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,7 +60,8 @@ var serviceTypes = []string{
 
 // igd is a gateway's WAN connection services, best first.
 type igd struct {
-	desc     string // the description of our mappings
+	desc     string   // the description of our mappings
+	old      []string // this install's earlier descriptions
 	gw       netip.Addr
 	src      netip.Addr
 	services []igdService
@@ -443,7 +445,7 @@ func (g *igd) stale(ctx context.Context, hc *http.Client, s *igdService, src net
 		desc := f["NewPortMappingDescription"]
 		if err != nil || perr != nil || port == 0 || client.Unmap() != src || !strings.EqualFold(f["NewProtocol"], "UDP") ||
 			strings.TrimSpace(f["NewLeaseDuration"]) != "0" || f["NewRemoteHost"] != "" ||
-			(desc != g.description() && desc != mappingDesc && desc != legacyDesc) || held(uint16(port)) {
+			(desc != g.description() && !slices.Contains(g.old, desc) && desc != mappingDesc && desc != legacyDesc) || held(uint16(port)) {
 			continue
 		}
 		out = append(out, uint16(port))
@@ -451,8 +453,8 @@ func (g *igd) stale(ctx context.Context, hc *http.Client, s *igdService, src net
 	return out, nil
 }
 
-// description: our mappings' description (mappingDesc, with this run's
-// owner's tag when it has one).
+// description: our mappings' description (Options.Description, else
+// mappingDesc).
 func (g *igd) description() string {
 	if g.desc == "" {
 		return mappingDesc

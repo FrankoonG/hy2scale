@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,7 +188,7 @@ func newPunchManager(a *App) *punchManager {
 	// UPnP mappings carry a tag of this install (random, kept across
 	// restarts; nothing a router shows ties it to the node): a cleanup never
 	// removes another instance's on the same LAN address
-	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog, Instance: PortmapTag(a.dataDir)}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
+	m := &punchManager{a: a, pm: portmap.New(portmapOptions(a.dataDir)), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
 	a.node.SetPunchHandler(m.serve)
 	a.node.SetReflectHandler(m.serveReflect)
 	return m
@@ -354,13 +355,14 @@ func (m *punchManager) serve(stream net.Conn) {
 	punch.WriteReply(stream, t.Answer(req))
 }
 
-// PunchRequester: the identity a punch request's limits key on, never a
-// name the request merely carries, and whether the stream comes from the
-// requester itself (not relayed by another node). A node-access client at
-// this node is its user; a request reaching here from a node is the user
-// its gateway stamped (core/server) or else that node's own (nodes hold
-// the mesh's password; their From is theirs); anything else is its source
-// address alone. peerAt names the inbound peer at a stream's address.
+// PunchRequester: the identity a punch request's limits key on, from this
+// node's own view of the stream, never from the request's body alone, and
+// whether the stream comes from the requester itself (not relayed). A
+// node-access client at this node is its user; a request from a mesh peer
+// is that peer ("node:<peer>"), or the user its stamp names when the peer
+// is the gateway that stamped it ("user:<name>@<peer>"); anything else is
+// its source address alone. peerAt names the inbound peer at a stream's
+// address.
 func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.Msg) (key string, direct bool) {
 	clip := func(s string) string {
 		if len(s) > 160 {
@@ -383,10 +385,10 @@ func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.
 	case hop == "":
 		_, source := streamSource(stream)
 		return "src:" + source, false
-	case req.Requester != "":
+	case req.Requester != "" && relay.StampGateway(req.Requester) == hop:
 		return "req:" + clip(req.Requester), false
 	}
-	return "node:" + clip(req.From), req.From == hop
+	return "node:" + clip(hop), req.From == hop && req.Requester == ""
 }
 
 // streamSource: the address a stream comes from (its IP; invalid when it
@@ -972,26 +974,51 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 	punch.WriteReply(stream, r)
 }
 
-// PortmapTag: this install's tag for its router port mappings: 4 random
-// bytes in hex, kept in <data>/portmap.tag (a new one per run without a
-// data directory).
-func PortmapTag(dataDir string) string {
-	path := ""
+// portmapOptions: the router port mapping client of this install.
+func portmapOptions(dataDir string) portmap.Options {
+	desc, old := PortmapDescription(dataDir)
+	return portmap.Options{Logf: debugLog, Description: desc, OldDescriptions: old}
+}
+
+// PortmapDescription: this install's description for its UPnP mappings, a
+// random word-like name (nothing fixed in it), kept in
+// <data>/portmap.desc (a new one per run without a data directory); old:
+// the description an earlier version of this install used.
+func PortmapDescription(dataDir string) (desc string, old []string) {
 	if dataDir != "" {
-		path = filepath.Join(dataDir, "portmap.tag")
-		if b, err := os.ReadFile(path); err == nil {
+		if b, err := os.ReadFile(filepath.Join(dataDir, "portmap.tag")); err == nil {
 			if s := strings.TrimSpace(string(b)); len(s) == 8 {
-				if _, err := hex.DecodeString(s); err == nil {
-					return s
-				}
+				old = append(old, "udp-portmap "+s)
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(dataDir, "portmap.desc")); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" && len(s) <= 32 {
+				return s, old
 			}
 		}
 	}
-	var b [4]byte
-	rand.Read(b[:])
-	tag := hex.EncodeToString(b[:])
-	if path != "" {
-		os.WriteFile(path, []byte(tag+"\n"), 0o600)
+	desc = randomName()
+	if dataDir != "" {
+		os.WriteFile(filepath.Join(dataDir, "portmap.desc"), []byte(desc+"\n"), 0o600)
 	}
-	return tag
+	return desc, old
+}
+
+// randomName: two to four random syllables, sometimes a number after.
+func randomName() string {
+	const cons, vows = "bdfgklmnprstvz", "aeiou"
+	n := func(max int) int {
+		var b [1]byte
+		rand.Read(b[:])
+		return int(b[0]) % max
+	}
+	var s strings.Builder
+	for i := 2 + n(3); i > 0; i-- {
+		s.WriteByte(cons[n(len(cons))])
+		s.WriteByte(vows[n(len(vows))])
+	}
+	if n(3) == 0 {
+		s.WriteString(" " + strconv.Itoa(2+n(98)))
+	}
+	return s.String()
 }

@@ -267,7 +267,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 			if g := famOf(a); g != nil {
 				targetHard = a
 				expect.Answers = append(expect.Answers, netip.AddrPortFrom(a, 0))
-				go SprayRandom(g.Sock, a.AsSlice(), key.shortTo(DirToTarget, netip.AddrPortFrom(a, 0)), in.Birthday.rate(), dur, stop)
+				go SprayRandom(g.Sock, a.AsSlice(), key.packetsTo(DirToTarget, netip.AddrPortFrom(a, 0)), in.Birthday.rate(), dur, stop)
 				window = max(window, dur+2*time.Second)
 				in.logf("[punch] the target is behind a hard NAT: spraying %s", a)
 			}
@@ -284,7 +284,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 				hard = openHard(listen, Network(g.Family), in.Birthday.sockets())
 				hardFam = g
 				expect.To = append(expect.To, netip.AddrPortFrom(a, 0))
-				go keepHard(hard, birthdayPeers(theirs, g.Family), key.short(DirToTarget), dur, stop)
+				go keepHard(hard, birthdayPeers(theirs, g.Family), key.packets(DirToTarget), dur, stop)
 				window = max(window, dur+2*time.Second)
 				in.logf("[punch] behind a hard NAT: %d sockets for the birthday method", len(hard))
 			}

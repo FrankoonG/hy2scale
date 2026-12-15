@@ -184,6 +184,14 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 // openStream wraps the stream with QStream, which handles Close() properly
 func (c *clientImpl) openStream() (*utils.QStream, error) {
 	stream, err := c.conn.OpenStream()
+	var limit quic.StreamLimitReachedError
+	if errors.As(err, &limit) {
+		// hy2scale: the peer's concurrent stream limit (stock servers: 1024)
+		// is reached: wait a while for a stream to close instead of failing
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		stream, err = c.conn.OpenStreamSync(ctx)
+		cancel()
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,8 @@ package punch
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
@@ -17,22 +19,28 @@ import (
 	"time"
 )
 
-// Check packets have the shape of QUIC 1-RTT (short header) packets: the
-// first byte has the header form bit clear and the fixed bit set (the other
-// bits as header protection leaves them: random), then a connection ID
-// fixed for the attempt and its direction, then random bytes and a MAC over
-// the direction, the address the packet is bound to and every byte before
-// the MAC, keyed from the attempt's nonce. The nonce only travels in
-// signalling, so a packet can be neither read, forged nor moved to another
-// destination by a party on the UDP path, and the two directions never
-// carry the same bytes.
+// Check packets have the shape of QUIC v1 Initial packets, as a client and
+// a server exchange them when a connection starts: long header, version 1,
+// the client's with an 8-byte destination connection ID and no source one,
+// the server's with no destination ID and a 4-byte source one (the lengths
+// quic-go's client and server use), a 2-byte
+// packet number counting up per destination, padded to the size quic-go
+// gives its Initials (1252 bytes over IPv4, 1232 over IPv6), protected
+// with the Initial keys their connection ID gives (RFC 9001 §5: whoever
+// decrypts one sees PING and PADDING, a client probing a path). The
+// connection ID is a MAC over the direction and the address the packet is
+// bound to, keyed from the attempt's nonce: different for every
+// destination, readable and forgeable by nobody without the nonce (which
+// only travels in signalling). Nothing on the punched flow is short-header
+// before its connection's Initial, and nothing is mirrored or sized from
+// another packet.
 //
-// The exchange is a challenge and response, like QUIC's path validation:
-// the initiator sends checks (padded like path challenges) and the target
-// answers each with one of the same size from the socket it came to; the
-// target sends a few short ones of its own first, to open its NAT for the
-// initiator. The initiator stops at the first answer, tells the target to
-// go and dials; nothing more is sent on the punched flow.
+// The exchange is a challenge and response: the initiator sends checks
+// (its "Initials") paced as QUIC paces a probe; the target answers each
+// from the socket it came to, and a little later than the initiator's
+// first checks (never first on the flow) sends a few of its own to its
+// best candidates to open its NAT. The initiator stops at the first
+// answer, tells the target to go and dials; nothing more is sent.
 
 // Check packet directions (part of the MAC).
 const (
@@ -43,20 +51,20 @@ const (
 )
 
 const (
-	checkMAC    = 16
-	checkCID    = 8
-	checkMinLen = 1 + checkCID + 8 + checkMAC
-	checkMaxLen = 1252
-	// sizes: checks and go are padded like QUIC path challenges; the
-	// target's own and the birthday method's are short
-	checkPadMin   = 1200
-	checkShortMin = 40
-	checkShortMax = 160
+	checkCID       = 8 // the initiator's (client) destination ID
+	checkServerCID = 4 // the target's (server) source ID
+	// the datagram sizes quic-go pads its Initials to
+	checkSize4  = 1252
+	checkSize6  = 1232
+	checkMinLen = 1200
+	checkMaxLen = checkSize4
 )
 
 // CheckKey keys the check packets of one attempt.
 type CheckKey struct {
-	k [32]byte
+	k  [32]byte
+	mu sync.Mutex
+	pn map[string]uint16 // packet numbers by direction and destination
 }
 
 // NewCheckKey is the key of the attempt marked by nonce (hex, as signalled).
@@ -65,39 +73,33 @@ func NewCheckKey(nonce string) (*CheckKey, error) {
 	if err != nil || len(nb) < 16 {
 		return nil, errors.New("punch: bad nonce")
 	}
-	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 5", 32)
+	k, err := hkdf.Key(sha256.New, nb, nil, "hy2scale punch check 6", 32)
 	if err != nil {
 		return nil, err
 	}
-	return &CheckKey{k: [32]byte(k)}, nil
+	return &CheckKey{k: [32]byte(k), pn: map[string]uint16{}}, nil
 }
 
 func checkDst(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().Unmap().WithZone(""), a.Port())
 }
 
-func (k *CheckKey) mac(dir byte, dst netip.AddrPort, body []byte) []byte {
+// cid: the connection ID of dir's packets bound to dst.
+func (k *CheckKey) cid(dir byte, dst netip.AddrPort) []byte {
+	dst = checkDst(dst)
 	m := hmac.New(sha256.New, k.k[:])
 	ip := dst.Addr().As16()
 	m.Write([]byte{dir})
 	m.Write(ip[:])
 	m.Write([]byte{byte(dst.Port() >> 8), byte(dst.Port())})
-	m.Write(body)
-	return m.Sum(nil)[:checkMAC]
+	if toTarget(dir) {
+		return m.Sum(nil)[:checkCID]
+	}
+	return m.Sum(nil)[:checkServerCID]
 }
 
-// cid: the connection ID of the attempt's packets towards one side.
-func (k *CheckKey) cid(dir byte) []byte {
-	toTarget := dir == DirToTarget || dir == DirGo
-	m := hmac.New(sha256.New, k.k[:])
-	m.Write([]byte("cid"))
-	if toTarget {
-		m.Write([]byte{1})
-	} else {
-		m.Write([]byte{2})
-	}
-	return m.Sum(nil)[:checkCID]
-}
+// toTarget: dir's packets go from the initiator (client-shaped).
+func toTarget(dir byte) bool { return dir == DirToTarget || dir == DirGo }
 
 // randN is a uniform random number in [0, n).
 func randN(n int) int {
@@ -106,40 +108,89 @@ func randN(n int) int {
 	return int(binary.BigEndian.Uint64(b[:]) % uint64(n))
 }
 
-// randSize: a size in [lo, hi].
-func randSize(lo, hi int) int { return lo + randN(hi-lo+1) }
+// QUIC v1 Initial protection (RFC 9001 §5.2).
+var quicV1Salt = []byte{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
+	0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
 
-// PacketSized is a check packet of dir bound to dst (a birthday spray's:
-// the hard side's IP with port 0, whichever port it goes to) of size bytes
-// (within the packets' bounds).
-func (k *CheckKey) PacketSized(dir byte, dst netip.AddrPort, size int) []byte {
-	size = min(max(size, checkMinLen), checkMaxLen)
-	pkt := make([]byte, size)
-	rand.Read(pkt[:size-checkMAC])
-	pkt[0] = 0x40 | pkt[0]&0x3f // short header, fixed bit
-	copy(pkt[1:1+checkCID], k.cid(dir))
-	copy(pkt[size-checkMAC:], k.mac(dir, checkDst(dst), pkt[:size-checkMAC]))
+func quicLabel(secret []byte, label string, n int) []byte {
+	full := "tls13 " + label
+	info := binary.BigEndian.AppendUint16(nil, uint16(n))
+	info = append(append(append(info, byte(len(full))), full...), 0)
+	out, _ := hkdf.Expand(sha256.New, secret, string(info), n)
+	return out
+}
+
+// initialSeal protects an Initial packet: hdr ends with its 2-byte packet
+// number pn; payload is its frames.
+func initialSeal(cid []byte, client bool, hdr []byte, pn uint16, payload []byte) []byte {
+	prk, _ := hkdf.Extract(sha256.New, cid, quicV1Salt)
+	label := "server in"
+	if client {
+		label = "client in"
+	}
+	secret := quicLabel(prk, label, 32)
+	block, _ := aes.NewCipher(quicLabel(secret, "quic key", 16))
+	aead, _ := cipher.NewGCM(block)
+	iv := quicLabel(secret, "quic iv", 12)
+	iv[10] ^= byte(pn >> 8)
+	iv[11] ^= byte(pn)
+	pkt := aead.Seal(hdr, iv, payload, hdr)
+	hp, _ := aes.NewCipher(quicLabel(secret, "quic hp", 16))
+	pnOff := len(hdr) - 2
+	mask := make([]byte, 16)
+	hp.Encrypt(mask, pkt[pnOff+4:pnOff+20])
+	pkt[0] ^= mask[0] & 0x0f
+	pkt[pnOff] ^= mask[1]
+	pkt[pnOff+1] ^= mask[2]
 	return pkt
 }
 
-// Packet is a check packet of dir bound to dst, sized as its direction's
-// packets are: checks and go padded, the others short.
+// Packet is a check packet of dir bound to dst (a birthday spray's: the
+// hard side's IP with port 0, whichever port it goes to).
 func (k *CheckKey) Packet(dir byte, dst netip.AddrPort) []byte {
-	if dir == DirToTarget || dir == DirGo {
-		return k.PacketSized(dir, dst, randSize(checkPadMin, checkMaxLen))
+	dst = checkDst(dst)
+	size := checkSize4
+	if !dst.Addr().Is4() {
+		size = checkSize6
 	}
-	return k.PacketSized(dir, dst, randSize(checkShortMin, checkShortMax))
+	id := k.cid(dir, dst)
+	k.mu.Lock()
+	slot := string(append([]byte{dir}, dst.String()...))
+	pn := k.pn[slot]
+	k.pn[slot] = pn + 1
+	k.mu.Unlock()
+	hdr := []byte{0xc1, 0, 0, 0, 1} // Initial, 2-byte packet number; version 1
+	if toTarget(dir) {
+		hdr = append(append(append(hdr, checkCID), id...), 0)
+	} else {
+		hdr = append(append(append(hdr, 0), checkServerCID), id...)
+	}
+	hdr = append(hdr, 0) // no token
+	n := size - len(hdr) - 2 - 2 - 16
+	length := n + 2 + 16
+	hdr = append(hdr, 0x40|byte(length>>8), byte(length), byte(pn>>8), byte(pn))
+	payload := make([]byte, n)
+	payload[0] = 0x01 // PING; PADDING after
+	return initialSeal(id, toTarget(dir), hdr, pn, payload)
 }
 
 // match returns the address of to that b, a check packet of dir, is bound
 // to (ok = false: none, or not a check packet of this attempt).
 func (k *CheckKey) match(b []byte, dir byte, to []netip.AddrPort) (netip.AddrPort, bool) {
-	if len(b) < checkMinLen || len(b) > checkMaxLen || b[0]&0xc0 != 0x40 || !hmac.Equal(b[1:1+checkCID], k.cid(dir)) {
+	if len(b) < checkMinLen || len(b) > checkMaxLen || b[0]&0xf0 != 0xc0 || binary.BigEndian.Uint32(b[1:5]) != 1 {
 		return netip.AddrPort{}, false
 	}
-	body, sum := b[:len(b)-checkMAC], b[len(b)-checkMAC:]
+	var id []byte
+	switch {
+	case toTarget(dir) && b[5] == checkCID && b[6+checkCID] == 0:
+		id = b[6 : 6+checkCID]
+	case !toTarget(dir) && b[5] == 0 && b[6] == checkServerCID:
+		id = b[7 : 7+checkServerCID]
+	default:
+		return netip.AddrPort{}, false
+	}
 	for _, dst := range to {
-		if hmac.Equal(sum, k.mac(dir, checkDst(dst), body)) {
+		if hmac.Equal(id, k.cid(dir, dst)) {
 			return checkDst(dst), true
 		}
 	}
@@ -164,19 +215,6 @@ func (k *CheckKey) packets(dir byte) Packets {
 // spray: the hard side's IP, port 0).
 func (k *CheckKey) packetsTo(dir byte, dst netip.AddrPort) Packets {
 	return func(*net.UDPAddr) []byte { return k.Packet(dir, dst) }
-}
-
-// short: k's packets of dir, short, to each destination as addressed (the
-// birthday method's many sockets).
-func (k *CheckKey) short(dir byte) Packets {
-	return func(dst *net.UDPAddr) []byte {
-		return k.PacketSized(dir, dst.AddrPort(), randSize(checkShortMin, checkShortMax))
-	}
-}
-
-// shortTo: k's short packets of dir, all bound to dst (a birthday spray).
-func (k *CheckKey) shortTo(dir byte, dst netip.AddrPort) Packets {
-	return func(*net.UDPAddr) []byte { return k.PacketSized(dir, dst, randSize(checkShortMin, checkShortMax)) }
 }
 
 // Fixed sends the same bytes to every destination.
@@ -226,12 +264,16 @@ func Spray(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, window time.Dura
 	}
 }
 
-// opening is the target's own packets towards the initiator's candidates:
-// a few short ones in its first second (its NAT then lets the initiator's
-// checks in); the rest of the exchange is answers.
+// opening is the target's own packets towards the initiator's best
+// candidates (openingDests): three, after the initiator's first checks are
+// on their way (the target is never first on the flow), at about 0.3, 0.7
+// and 1.5 s; its NAT then lets the initiator's checks in. The rest of the
+// exchange is answers.
 func opening(sock net.PacketConn, to []*net.UDPAddr, pkt Packets, stop <-chan struct{}) {
-	for _, at := range []time.Duration{0, 150 * time.Millisecond, 400 * time.Millisecond, 900 * time.Millisecond} {
-		t := time.NewTimer(jitter(at))
+	last := time.Duration(0)
+	for _, at := range []time.Duration{300 * time.Millisecond, 700 * time.Millisecond, 1500 * time.Millisecond} {
+		at, last = jitter(at-last), at
+		t := time.NewTimer(at)
 		select {
 		case <-stop:
 			t.Stop()
@@ -392,12 +434,12 @@ func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []
 					// checks, an answer is never more than a check
 					if time.Since(last) >= 20*time.Millisecond {
 						last = time.Now()
-						s.WriteTo(key.PacketSized(DirResponse, dst, n), ua)
+						s.WriteTo(key.Packet(DirResponse, dst), ua)
 					}
 					continue
 				}
 				_, isGo := key.match(b, DirGo, to)
-				initial := n >= checkPadMin && b[0]&0xc0 == 0xc0
+				initial := n >= checkMinLen && b[0]&0xc0 == 0xc0
 				if isGo || checked[ap] || initial {
 					won <- i
 					cancel()
@@ -621,4 +663,25 @@ func kindOf(cands []Cand, addr *net.UDPAddr) string {
 		}
 	}
 	return ""
+}
+
+// maxOpening: the destinations the target's own packets go to.
+const maxOpening = 4
+
+// openingDests: the initiator's candidates of family the target's own
+// packets go to: its mappings (srflx, map), manual ones, then host ones,
+// at most maxOpening (its NAT opens towards the address its checks come
+// from: one of its mappings).
+func openingDests(theirs []Cand, family string) []*net.UDPAddr {
+	var out []*net.UDPAddr
+	for _, kinds := range [][]string{{KindSrflx, KindMap}, {KindManual}, {KindHost, KindPredict}} {
+		for _, c := range theirs {
+			a, err := netip.ParseAddrPort(c.Addr)
+			if len(out) == maxOpening || err != nil || !slices.Contains(kinds, c.Kind) || FamilyOf(a.Addr()) != family {
+				continue
+			}
+			out = append(out, net.UDPAddrFromAddrPort(checkDst(a)))
+		}
+	}
+	return out
 }

@@ -2082,7 +2082,8 @@ func (n *Node) dialAndStream(ctx context.Context, peerName string, client hyclie
 		var wrapped net.Conn = stream
 		if addr == StreamAPI && n.apiStreamWrap != nil {
 			wrapped = n.apiStreamWrap(stream, "system")
-		} else if strings.HasPrefix(addr, proto.ViaPrefix) || strings.HasPrefix(addr, proto.StreamMsess) || addr == StreamPunch {
+		} else if strings.HasPrefix(addr, proto.ViaPrefix) || strings.HasPrefix(addr, proto.StreamMsess) || addr == StreamPunch ||
+			addr == proto.StreamRoom || addr == proto.StreamReflect {
 			// audit / policy source of its flows; the punch target's limits
 			// key on the peer
 			wrapped = &NamedConn{Conn: stream, Peer: peerName}

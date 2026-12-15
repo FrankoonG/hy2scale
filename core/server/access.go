@@ -110,6 +110,10 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 		}
 		return o.relayPipe(fwd, peerAddr, ""), nil // control stream: not metered
 	}
+	if _, t, _ := proto.ParseVia(fwd); t == proto.StreamRoom {
+		// the hub further away counts the room against this user
+		return acc.Meter(authID, peerAddr, o.stampRoom(o.relayPipeAs(fwd, peerAddr, "", user), user)), nil
+	}
 	return acc.Meter(authID, peerAddr, o.relayPipeAs(fwd, peerAddr, "", user)), nil
 }
 
@@ -334,6 +338,31 @@ func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn
 		}
 		out, _ := json.Marshal(m)
 		if _, err := up.Write(append(out, '\n')); err != nil {
+			return
+		}
+		go func() { io.Copy(up, c1); up.Close() }()
+		io.Copy(c1, up)
+	}()
+	return c2
+}
+
+// stampRoom hands a user's room stream on (up: the stream through the mesh)
+// with its join request naming the user as the room's owner
+// (room.JoinRequest.Owner: user:<name>@<this node>, whatever the user wrote
+// replaced), then copies both ways.
+func (o *outbound) stampRoom(up net.Conn, user string) net.Conn {
+	c1, c2 := net.Pipe()
+	go func() {
+		defer c1.Close()
+		defer up.Close()
+		c1.SetReadDeadline(time.Now().Add(15 * time.Second))
+		var req room.JoinRequest
+		if proto.ReadJSON(c1, &req) != nil {
+			return
+		}
+		c1.SetReadDeadline(time.Time{})
+		req.Owner = "user:" + user + "@" + o.n.Name()
+		if proto.WriteJSON(up, req) != nil {
 			return
 		}
 		go func() { io.Copy(up, c1); up.Close() }()
