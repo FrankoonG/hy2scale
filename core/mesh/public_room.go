@@ -316,7 +316,9 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 		return room.direct.Send(ctx, sealed)
 	}
 	via := ""
-	if to != (Tag{}) {
+	// a retained lobby's answer goes to the topic, not as a reply to the
+	// beaconer's own key: the other members must see it was answered
+	if to != (Tag{}) && !room.scope.Historical {
 		room.mu.Lock()
 		via = room.from[to]
 		room.mu.Unlock()

@@ -303,11 +303,18 @@ type nostrConn struct {
 	retryDelay     time.Duration
 }
 
+// nostrSub: a group of topics, asked for in two subscriptions: id for the
+// topics' keys, clientID for this connection's client keys.
 type nostrSub struct {
-	id     string
-	topics []string
-	open   bool
+	id       string
+	clientID string
+	topics   []string
+	open     bool
 }
+
+func (sub *nostrSub) ids() []string { return []string{sub.id, sub.clientID} }
+
+func (sub *nostrSub) has(id string) bool { return id != "" && (sub.id == id || sub.clientID == id) }
 
 func (conn *nostrConn) finish(err error) {
 	conn.once.Do(func() {
@@ -397,25 +404,25 @@ func (conn *nostrConn) clientKeyLocked(topic string) ([32]byte, [32]byte, error)
 	return secret, public, nil
 }
 
-// subKeysLocked: the "p" values of a subscription's topics, each topic's key
-// then this connection's client key for it.
-func (conn *nostrConn) subKeysLocked(topics []string) ([]string, error) {
-	var keys []string
+// subKeysLocked: the "p" values of a subscription group's topics: the
+// topics' keys (the bunker side), and this connection's client keys for them
+// (the client side), asked for in two subscriptions, never in one filter.
+func (conn *nostrConn) subKeysLocked(topics []string) (topicKeys, clientKeys []string, err error) {
 	for _, topic := range topics {
 		_, topicKey, err := nostrTopicKey(conn.lane.crypto, topic)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		_, clientKey, err := conn.clientKeyLocked(topic)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		topicHex, clientHex := hex.EncodeToString(topicKey[:]), hex.EncodeToString(clientKey[:])
 		conn.keys[topicHex] = nostrKeyRole{topic: topic}
 		conn.keys[clientHex] = nostrKeyRole{topic: topic, client: true}
-		keys = append(keys, topicHex, clientHex)
+		topicKeys, clientKeys = append(topicKeys, topicHex), append(clientKeys, clientHex)
 	}
-	return keys, nil
+	return topicKeys, clientKeys, nil
 }
 
 // Watch subscribes to topics, given most important first. Topics a relay
@@ -438,7 +445,8 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 			valid = append(valid, topic)
 		}
 	}
-	slots := conn.nostrSlots()
+	// a group of topics takes two subscriptions (topic keys, client keys)
+	slots := max(1, conn.nostrSlots()/2)
 	valid = valid[:min(len(valid), slots*nostrSlotTopics)]
 	ctx, cancel := context.WithTimeout(ctx, nostrTimeout)
 	defer cancel()
@@ -475,13 +483,13 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 	}
 	type change struct {
 		frames [][]byte
-		wait   chan error
+		waits  map[string]chan error
 		sub    *nostrSub
 	}
 	// the keys subscribed to are those of the topics now carried
 	clear(conn.keys)
 	for _, sub := range conn.subs {
-		if _, err := conn.subKeysLocked(sub.topics); err != nil {
+		if _, _, err := conn.subKeysLocked(sub.topics); err != nil {
 			conn.mu.Unlock()
 			return err
 		}
@@ -498,8 +506,10 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 		var frames [][]byte
 		if sub.open {
 			// a go-nostr subscription is never changed: closed, and a new one
-			if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", sub.id}); err == nil {
-				frames = append(frames, frame)
+			for _, id := range sub.ids() {
+				if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", id}); err == nil {
+					frames = append(frames, frame)
+				}
 			}
 			sub.open = false
 		}
@@ -509,37 +519,49 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 			}
 			continue
 		}
-		sub.id = nostrSubID()
-		if nostrExceeds(len(sub.id), conn.limits.SubID) {
+		sub.id, sub.clientID = nostrSubID(), nostrSubID()
+		if nostrExceeds(len(sub.id), conn.limits.SubID) || nostrExceeds(len(sub.clientID), conn.limits.SubID) {
 			conn.mu.Unlock()
 			return nostrLimitError("max_subid_length")
 		}
-		keys, err := conn.subKeysLocked(sub.topics)
+		topicKeys, clientKeys, err := conn.subKeysLocked(sub.topics)
 		if err != nil {
 			conn.mu.Unlock()
 			return err
 		}
-		frame, err := nostrOutboundFrame(conn.limits, nostrRequest(sub.id, keys))
+		topicFrame, err := nostrOutboundFrame(conn.limits, nostrRequest(sub.id, topicKeys))
 		for err != nil && len(sub.topics) > 1 {
 			// a relay with a small message limit carries fewer topics
 			sub.topics = sub.topics[:len(sub.topics)-1]
-			keys = keys[:len(keys)-2]
-			frame, err = nostrOutboundFrame(conn.limits, nostrRequest(sub.id, keys))
+			topicKeys, clientKeys = topicKeys[:len(sub.topics)], clientKeys[:len(sub.topics)]
+			topicFrame, err = nostrOutboundFrame(conn.limits, nostrRequest(sub.id, topicKeys))
 		}
 		if err != nil {
 			conn.mu.Unlock()
 			return err
 		}
-		wait := make(chan error, 1)
-		conn.pending[sub.id] = wait
-		changes = append(changes, change{append(frames, frame), wait, sub})
+		clientFrame, err := nostrOutboundFrame(conn.limits, nostrRequest(sub.clientID, clientKeys))
+		if err != nil {
+			conn.mu.Unlock()
+			return err
+		}
+		// the topic keys' subscription is waited on; the client keys' one
+		// follows it unwaited (as go-nostr subscribes), a CLOSED for it
+		// handled as for any open subscription
+		waits := map[string]chan error{sub.id: make(chan error, 1)}
+		for id, wait := range waits {
+			conn.pending[id] = wait
+		}
+		changes = append(changes, change{append(frames, topicFrame, clientFrame), waits, sub})
 	}
 	conn.mu.Unlock()
 	defer func() {
 		conn.mu.Lock()
 		for _, item := range changes {
-			if item.wait != nil && conn.pending[item.sub.id] == item.wait {
-				delete(conn.pending, item.sub.id)
+			for id, wait := range item.waits {
+				if conn.pending[id] == wait {
+					delete(conn.pending, id)
+				}
 			}
 		}
 		conn.mu.Unlock()
@@ -556,26 +578,40 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 	var refused error
 	held := false
 	for _, item := range changes {
-		if item.wait == nil {
+		if len(item.waits) == 0 {
 			continue
 		}
-		select {
-		case err := <-item.wait:
-			conn.mu.Lock()
-			if err != nil {
-				refused = err
-				conn.dropSubLocked(item.sub)
-			} else {
-				item.sub.open = true
-				held = true
+		var failed error
+		for _, wait := range item.waits {
+			select {
+			case err := <-wait:
+				if err != nil {
+					failed = err
+				}
+			case <-conn.done:
+				return conn.failure()
+			case <-ctx.Done():
+				conn.finish(ctx.Err())
+				return ctx.Err()
 			}
-			conn.mu.Unlock()
-		case <-conn.done:
-			return conn.failure()
-		case <-ctx.Done():
-			conn.finish(ctx.Err())
-			return ctx.Err()
 		}
+		conn.mu.Lock()
+		if failed != nil {
+			// a group stands with both its subscriptions or not at all
+			refused = failed
+			for _, id := range item.sub.ids() {
+				if conn.pending[id] == nil {
+					if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", id}); err == nil {
+						defer conn.write(ctx, frame)
+					}
+				}
+			}
+			conn.dropSubLocked(item.sub)
+		} else {
+			item.sub.open = true
+			held = true
+		}
+		conn.mu.Unlock()
 	}
 	if refused != nil {
 		conn.scheduleResubscribe(refused)
@@ -858,7 +894,7 @@ func (conn *nostrConn) settle(sub string, err error) {
 func (conn *nostrConn) ours(sub string) bool {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
-	return slices.ContainsFunc(conn.subs, func(item *nostrSub) bool { return item.id == sub && item.id != "" })
+	return slices.ContainsFunc(conn.subs, func(item *nostrSub) bool { return item.has(sub) })
 }
 
 func (conn *nostrConn) read(ctx context.Context) {
@@ -911,7 +947,7 @@ func (conn *nostrConn) read(ctx context.Context) {
 				waiting := conn.pending[sub] != nil
 				if !waiting {
 					for _, item := range conn.subs {
-						if item.id == sub {
+						if item.has(sub) {
 							conn.dropSubLocked(item)
 						}
 					}
