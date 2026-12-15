@@ -87,7 +87,7 @@ func newRelay(ctx context.Context, manager *Manager, current *network, wireID Id
 	packets := newRelayPacketConn(ctx, stream, [32]byte(key))
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}
 	transport := &quic.Transport{Conn: packets, StatelessResetKey: statelessResetKey(current.key, "room/"+wireID.RoomID.String())}
-	listener, err := transport.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{relayALPN}, ClientAuth: tls.RequireAnyClientCert}, quicRelayConfig())
+	listener, err := transport.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{relayALPN}, ClientAuth: tls.RequireAnyClientCert}, quicListenConfig())
 	if err != nil {
 		packets.Close()
 		transport.Close()
@@ -108,6 +108,16 @@ const (
 
 func quicRelayConfig() *quic.Config {
 	return &quic.Config{InitialPacketSize: 1200, DisablePathMTUDiscovery: true, MaxIncomingStreams: memberStreamLimit, MaxIncomingUniStreams: -1, MaxIdleTimeout: 45 * time.Second, KeepAlivePeriod: 15 * time.Second, EnableDatagrams: true}
+}
+
+// quicListenConfig: the accepting side sends no keepalives of its own; the
+// dialling side's (every 15 s, acknowledged) keep the connection and its
+// NAT mappings up, as with a QUIC client and server, at half the idle
+// packets of both sides sending them.
+func quicListenConfig() *quic.Config {
+	config := quicRelayConfig()
+	config.KeepAlivePeriod = 0
+	return config
 }
 
 func (plane *relay) close() {
