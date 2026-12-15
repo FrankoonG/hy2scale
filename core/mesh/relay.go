@@ -204,7 +204,7 @@ func (plane *relay) validPeer(device DeviceID, tag Tag) bool {
 
 func (plane *relay) validPeerLocked(device DeviceID, tag Tag) bool {
 	live := plane.presence[device]
-	return tag != (Tag{}) && plane.packets.ctx.Err() == nil && plane.current.memberLocked(device) && live.tag == tag && time.Since(live.seen) < onlineTTL
+	return tag != (Tag{}) && plane.packets.ctx.Err() == nil && plane.current.memberLocked(device) && live.tag == tag && time.Since(live.seen) < plane.presenceTTL()
 }
 
 // closeRemoved closes, until ctx ends, the room connections (served and
@@ -547,4 +547,14 @@ func openFlowStream(ctx context.Context, stream *quic.Stream, kind byte, source,
 	}
 	stream.SetDeadline(time.Time{})
 	return flow, nil
+}
+
+// presenceTTL: how old a member's last presence on this plane may be for it
+// to count as present: a node room's presences are sparse (sync.go); a
+// public plane keeps the shorter onlineTTL (its own presence pacing).
+func (plane *relay) presenceTTL() time.Duration {
+	if plane.public {
+		return onlineTTL
+	}
+	return presenceTTL
 }

@@ -239,7 +239,7 @@ func containsRoom(targets []RoomTarget, id string) bool {
 
 func (current *network) needsRoomLocked(node string) bool {
 	for _, other := range current.announced {
-		if time.Since(time.UnixMilli(other.time)) >= onlineTTL || !slices.Contains(other.nodes, node) {
+		if time.Since(time.UnixMilli(other.time)) >= presenceTTL || !slices.Contains(other.nodes, node) {
 			continue
 		}
 		if !slices.ContainsFunc(other.nodes, func(id string) bool {
