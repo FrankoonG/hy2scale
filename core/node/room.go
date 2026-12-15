@@ -87,7 +87,7 @@ func (n *Node) ServeRoomMesh(ctx context.Context, stream net.Conn) {
 	hop := n.StreamPeer(stream)
 	n.hub().ServeWith(ctx, stream, func(req room.JoinRequest) string {
 		if hop != "" && req.Owner != "" && StampGateway(req.Owner) == hop {
-			return req.Owner
+			return "via:" + req.Owner // never one of this node's own users
 		}
 		return room.Owner(stream)
 	})
