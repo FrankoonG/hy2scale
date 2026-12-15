@@ -245,15 +245,24 @@ func (link *memberLink) refreshCongestion(device DeviceID) {
 	link.current.mu.Lock()
 	setting := link.current.pairs[device].sendSetting()
 	link.current.mu.Unlock()
+	link.mu.Lock()
+	conns := slices.Clone(link.conns[device])
+	link.mu.Unlock()
 	link.steer.mu.Lock()
 	chosen := ""
 	if dest := link.steer.dests[device]; dest != nil {
 		chosen = dest.chosen
 	}
+	// the packets each connection sends from now on are counted under its
+	// route (member_stall.go)
+	for _, conn := range conns {
+		route := conn.route
+		if route == "" {
+			route = chosen
+		}
+		conn.loss.Tag.Store(link.steer.routeIDLocked(route))
+	}
 	link.steer.mu.Unlock()
-	link.mu.Lock()
-	conns := slices.Clone(link.conns[device])
-	link.mu.Unlock()
 	for _, conn := range conns {
 		if conn.conn.Context().Err() != nil {
 			continue
