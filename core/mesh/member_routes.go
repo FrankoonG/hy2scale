@@ -1077,18 +1077,74 @@ func (link *memberLink) planLocked(device DeviceID, now time.Time) steerPlan {
 	link.steer.mu.Lock()
 	dest := link.steer.destLocked(device)
 	answering := map[string]bool{}
-	sound := false
+	answered := map[string]time.Time{}
+	freshest := time.Time{}
 	for _, route := range plan.routes {
 		ok, _ := link.routeUsableLocked(device, route, dest.routes[route.id], now, true)
 		answering[route.id] = ok
 		plan.usable[route.id] = ok && !link.routeDegradedLocked(device, route, dest.routes[route.id])
+		// (the direct route is judged by its own path's fast probes)
+		if ok && route.kind != RouteDirect && slices.Contains(plan.order, route.id) {
+			answered[route.id] = link.lastAnswerSteerLocked(device, route, dest.routes[route.id])
+			if answered[route.id].After(freshest) {
+				freshest = answered[route.id]
+			}
+		}
+	}
+	// in use (probed every second): a route that missed its last two
+	// answers while another answered within the last one carries nothing
+	// for now (a line blacked out by turns would otherwise hold the
+	// connection on whichever route went quiet last)
+	if now.Sub(dest.written) < probeActive && now.Sub(freshest) < probeFast+probeFast/2 {
+		for id, at := range answered {
+			if now.Sub(at) > 2*probeFast+probeFast/2 {
+				plan.usable[id] = false
+			}
+		}
+	}
+	sound := false
+	for _, route := range plan.routes {
 		sound = sound || plan.usable[route.id] && slices.Contains(plan.order, route.id)
 	}
 	if !sound {
-		plan.usable = answering // every answering route is degraded: the least bad still carries
+		// every answering route is degraded: the one that answered last
+		// carries (by configured order a route blacked out by turns would be
+		// taken back while it is out, and the connection would starve)
+		best, bestAt := "", time.Time{}
+		for _, route := range plan.routes {
+			if !answering[route.id] || !slices.Contains(plan.order, route.id) {
+				continue
+			}
+			at := link.lastAnswerSteerLocked(device, route, dest.routes[route.id])
+			if best == "" || at.After(bestAt) {
+				best, bestAt = route.id, at
+			}
+		}
+		plan.usable = map[string]bool{}
+		if best != "" {
+			plan.usable[best] = true
+		}
 	}
 	link.steer.mu.Unlock()
 	return plan
+}
+
+// lastAnswerSteerLocked: when route last answered a probe (the direct
+// route: its path's last answer; steer.mu held).
+func (link *memberLink) lastAnswerSteerLocked(device DeviceID, route linkRoute, st *routeState) time.Time {
+	if route.kind == RouteDirect {
+		path, _, _ := link.direct(device)
+		if path == nil {
+			return time.Time{}
+		}
+		path.mu.Lock()
+		defer path.mu.Unlock()
+		return path.ack
+	}
+	if st == nil {
+		return time.Time{}
+	}
+	return st.ack
 }
 
 func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
@@ -1170,7 +1226,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 		if !first[index] {
 			// a route probed before: at a random moment of the next tick, so
 			// no line shows the steering's beat
-			time.AfterFunc(time.Duration(randomBelow(int(steerEvery))), func() { link.sendProbe(device, route) })
+			time.AfterFunc(durationBetween(0, steerEvery), func() { link.sendProbe(device, route) })
 			continue
 		}
 		link.sendProbe(device, route)

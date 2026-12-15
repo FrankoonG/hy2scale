@@ -13,16 +13,31 @@ import (
 // not tell one kind of frame from another. Every frame the members send in a
 // node room is sealed with a random nonce after its one-byte kind; the kind
 // is masked with a key derived from the network's frame key, sampled at the
-// nonce, and every frame but a member-link one (padded inside already) takes
-// a few random bytes after its seal, their count masked as its last byte.
-// Members operating the room see the kinds (they hold the key); member-link
+// nonce. Every frame but a member-link one and a full room QUIC packet is
+// padded up to one of a few fixed lengths (roomBuckets; past the last, to a
+// multiple of roomBucketStep), the padding's length masked in its last two
+// bytes: added random bytes would leave a device's variable fields (its
+// addresses, rooms) readable in its frames' smallest length. Members
+// operating the room see the kinds (they hold the key); member-link
 // envelopes are masked again per pair (lineMasked).
 const (
 	roomMaskSample = 16
-	roomPadMin     = 2
-	roomPadMax     = 255
 	roomPadBelow   = 1000 // room QUIC frames this long or longer are not padded
+	roomBucketStep = 512
 )
+
+var roomBuckets = []int{384, 768, 1280}
+
+// roomPadded: the padding for a frame of n bytes (with its 2-byte trailer).
+func roomPadded(n int) int {
+	total := n + 2
+	for _, bucket := range roomBuckets {
+		if total <= bucket {
+			return bucket - total
+		}
+	}
+	return (total+roomBucketStep-1)/roomBucketStep*roomBucketStep - total
+}
 
 type maskedRoomStream struct {
 	MemberStream
@@ -54,17 +69,17 @@ func (stream *maskedRoomStream) Send(ctx context.Context, to Tag, body []byte) e
 	pad := 0
 	if body[0] != linkFrame && !(body[0] == relayPacket && len(body) >= roomPadBelow) {
 		// a room QUIC packet at full size keeps its one length; presences
-		// and the other control frames take a random length
-		pad = randomBetween(roomPadMin, roomPadMax)
+		// and the other control frames take a bucket's length
+		pad = roomPadded(len(body))
 	}
-	out := make([]byte, len(body), len(body)+pad+1)
+	out := make([]byte, len(body), len(body)+pad+2)
 	copy(out, body)
 	ks := stream.keystream(out)
 	out[0] ^= ks[0]
 	if body[0] != linkFrame {
-		tail := make([]byte, pad+1)
+		tail := make([]byte, pad+2)
 		rand.Read(tail[:pad])
-		tail[pad] = byte(pad) ^ ks[1]
+		tail[pad], tail[pad+1] = byte(pad>>8)^ks[1], byte(pad)^ks[2]
 		out = append(out, tail...)
 	}
 	return stream.MemberStream.Send(ctx, to, out)
@@ -83,11 +98,14 @@ func (stream *maskedRoomStream) Receive(ctx context.Context) (Frame, error) {
 		ks := stream.keystream(body)
 		body[0] ^= ks[0]
 		if body[0] != linkFrame {
-			pad := int(body[len(body)-1] ^ ks[1])
-			if pad != 0 && (pad < roomPadMin || pad > roomPadMax) || len(body) < roomMaskSample+1+pad+1 {
+			if len(body) < roomMaskSample+1+2 {
 				continue
 			}
-			body = body[:len(body)-1-pad]
+			pad := int(body[len(body)-2]^ks[1])<<8 | int(body[len(body)-1]^ks[2])
+			if len(body) < roomMaskSample+1+pad+2 {
+				continue
+			}
+			body = body[:len(body)-2-pad]
 		}
 		frame.Body = body
 		return frame, nil
