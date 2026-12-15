@@ -112,12 +112,26 @@ func countedController(cc qcongestion.CongestionControl, counter *LossCounter) q
 }
 
 func (c *counted) OnPacketSent(sentTime monotime.Time, bytesInFlight qcongestion.ByteCount, packetNumber qcongestion.PacketNumber, bytes qcongestion.ByteCount, isRetransmittable bool) {
-	c.counter.sent(packetNumber)
+	// only a packet that is acknowledged can be declared lost: one carrying
+	// acknowledgements alone counts neither way
+	if isRetransmittable {
+		c.counter.sent(packetNumber)
+	}
 	c.CongestionControl.OnPacketSent(sentTime, bytesInFlight, packetNumber, bytes, isRetransmittable)
 }
 
 func (c *counted) OnCongestionEvent(number qcongestion.PacketNumber, lostBytes qcongestion.ByteCount, priorInFlight qcongestion.ByteCount) {
-	c.counter.lost(number)
+	// quic signals ECN congestion this way too, with no bytes lost: no
+	// packet was lost
+	if lostBytes > 0 {
+		c.counter.lost(number)
+	}
+	c.CongestionControl.OnCongestionEvent(number, lostBytes, priorInFlight)
+}
+
+// OnCongestionEvent: a controller with the Ex form hears of each lost packet
+// twice, once here and once in OnCongestionEventEx's list: counted there only.
+func (c *countedEx) OnCongestionEvent(number qcongestion.PacketNumber, lostBytes qcongestion.ByteCount, priorInFlight qcongestion.ByteCount) {
 	c.CongestionControl.OnCongestionEvent(number, lostBytes, priorInFlight)
 }
 
