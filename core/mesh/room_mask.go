@@ -7,6 +7,7 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"sync"
 	"time"
 )
 
@@ -54,7 +55,7 @@ func roomPadded(kind byte, n int) int {
 type maskedRoomStream struct {
 	MemberStream
 	mask   cipher.Block
-	pieces map[Tag]map[[4]byte]*roomPieces // fragments being joined (Receive only)
+	pieces fragmentJoiner
 }
 
 func newMaskedRoomStream(stream MemberStream, id Identity) MemberStream {
@@ -138,6 +139,9 @@ func (stream *maskedRoomStream) Receive(ctx context.Context) (Frame, error) {
 	for {
 		frame, err := stream.MemberStream.Receive(ctx)
 		if err != nil || frame.Left {
+			if err == nil {
+				stream.pieces.forget(frame.Sender)
+			}
 			return frame, err
 		}
 		body := frame.Body
@@ -181,60 +185,141 @@ const (
 	roomFrameMax      = 1536
 	roomFragmentHead  = 1 + roomMaskSample + 7
 	roomFragmentPiece = roomFrameMax - 2 - roomFragmentHead
-	roomFragmentMax   = 8                // pieces of one frame
-	roomFragmentKept  = 4                // frames being joined per sender
-	roomFragmentAge   = 10 * time.Second // a frame not joined by then is dropped
+	roomFragmentMax   = 8 // pieces of one frame
+)
+
+// Pieces being joined, over every sender of one stream: a sender's are
+// dropped when it leaves or after fragmentAge, at most fragmentKept frames
+// per sender and fragmentHeld bytes in all (past it, the sender holding the
+// most loses its oldest frame).
+const (
+	fragmentKept = 2
+	fragmentHeld = 64 << 10
+	fragmentAge  = 10 * time.Second
 )
 
 type roomPieces struct {
 	parts [][]byte
 	got   int
+	size  int
 	kind  byte
 	at    time.Time
+}
+
+type fragmentJoiner struct {
+	mu      sync.Mutex
+	senders map[Tag]map[[4]byte]*roomPieces
+	held    int
+}
+
+// forget drops what sender left half joined.
+func (joiner *fragmentJoiner) forget(sender Tag) {
+	joiner.mu.Lock()
+	defer joiner.mu.Unlock()
+	for id := range joiner.senders[sender] {
+		joiner.dropLocked(sender, id)
+	}
+}
+
+func (joiner *fragmentJoiner) dropLocked(sender Tag, id [4]byte) {
+	frames := joiner.senders[sender]
+	if joining := frames[id]; joining != nil {
+		joiner.held -= joining.size
+		delete(frames, id)
+	}
+	if len(frames) == 0 {
+		delete(joiner.senders, sender)
+	}
+}
+
+// heldBy: the bytes sender holds, and its oldest frame.
+func (joiner *fragmentJoiner) heldByLocked(sender Tag) (size int, oldest [4]byte) {
+	var at time.Time
+	for id, joining := range joiner.senders[sender] {
+		size += joining.size
+		if at.IsZero() || joining.at.Before(at) {
+			at, oldest = joining.at, id
+		}
+	}
+	return size, oldest
+}
+
+// join takes piece index of count of frame id from sender; the pieces in
+// order once all are there.
+func (joiner *fragmentJoiner) join(sender Tag, id [4]byte, index, count, most int, kind byte, piece []byte, now time.Time) [][]byte {
+	if count < 2 || count > most || index >= count {
+		return nil
+	}
+	joiner.mu.Lock()
+	defer joiner.mu.Unlock()
+	for from, frames := range joiner.senders {
+		for key, old := range frames {
+			if now.Sub(old.at) > fragmentAge {
+				joiner.dropLocked(from, key)
+			}
+		}
+	}
+	joining := joiner.senders[sender][id]
+	if joining == nil {
+		if len(joiner.senders[sender]) >= fragmentKept {
+			return nil
+		}
+		joining = &roomPieces{parts: make([][]byte, count), kind: kind, at: now}
+	} else if len(joining.parts) != count || joining.kind != kind || joining.parts[index] != nil {
+		return nil
+	}
+	for joiner.held+len(piece) > fragmentHeld {
+		var most Tag
+		largest := 0
+		for from := range joiner.senders {
+			if size, _ := joiner.heldByLocked(from); size > largest {
+				most, largest = from, size
+			}
+		}
+		if largest == 0 {
+			return nil
+		}
+		_, oldest := joiner.heldByLocked(most)
+		if most == sender && oldest == id {
+			joiner.dropLocked(sender, id)
+			return nil
+		}
+		joiner.dropLocked(most, oldest)
+	}
+	if joiner.senders == nil {
+		joiner.senders = make(map[Tag]map[[4]byte]*roomPieces)
+	}
+	if joiner.senders[sender] == nil {
+		joiner.senders[sender] = make(map[[4]byte]*roomPieces)
+	}
+	joiner.senders[sender][id] = joining
+	joining.parts[index] = append([]byte(nil), piece...)
+	joining.size += len(piece)
+	joiner.held += len(piece)
+	joining.got++
+	if joining.got < count {
+		return nil
+	}
+	joiner.dropLocked(sender, id)
+	return joining.parts
+}
+
+// held: the bytes held in all (tests).
+func (joiner *fragmentJoiner) heldBytes() int {
+	joiner.mu.Lock()
+	defer joiner.mu.Unlock()
+	return joiner.held
 }
 
 // reassemble takes one fragment from sender; the whole frame once complete.
 func (stream *maskedRoomStream) reassemble(sender Tag, fragment []byte, now time.Time) []byte {
 	head := fragment[1+roomMaskSample:]
-	id, index, count, kind := [4]byte(head[:4]), int(head[4]), int(head[5]), head[6]
-	if count < 2 || count > roomFragmentMax || index >= count {
+	parts := stream.pieces.join(sender, [4]byte(head[:4]), int(head[4]), int(head[5]), roomFragmentMax, head[6], fragment[roomFragmentHead:], now)
+	if parts == nil {
 		return nil
 	}
-	if stream.pieces == nil {
-		stream.pieces = make(map[Tag]map[[4]byte]*roomPieces)
-	}
-	frames := stream.pieces[sender]
-	if frames == nil {
-		frames = make(map[[4]byte]*roomPieces)
-		stream.pieces[sender] = frames
-	}
-	for key, old := range frames {
-		if now.Sub(old.at) > roomFragmentAge {
-			delete(frames, key)
-		}
-	}
-	joining := frames[id]
-	if joining == nil {
-		if len(frames) >= roomFragmentKept {
-			return nil
-		}
-		joining = &roomPieces{parts: make([][]byte, count), kind: kind, at: now}
-		frames[id] = joining
-	}
-	if len(joining.parts) != count || joining.kind != kind || joining.parts[index] != nil {
-		return nil
-	}
-	joining.parts[index] = append([]byte(nil), fragment[roomFragmentHead:]...)
-	joining.got++
-	if joining.got < count {
-		return nil
-	}
-	delete(frames, id)
-	if len(frames) == 0 {
-		delete(stream.pieces, sender)
-	}
-	whole := []byte{kind}
-	for _, part := range joining.parts {
+	whole := []byte{head[6]}
+	for _, part := range parts {
 		whole = append(whole, part...)
 	}
 	return whole
@@ -244,27 +329,34 @@ func (stream *maskedRoomStream) reassemble(sender Tag, fragment []byte, now time
 // start with a version and a kind byte. A lobby frame becomes [salt 8]
 // [record, its first bytes masked][padding][padding length 2, masked], under
 // a key from the rendezvous secret (only its participants hold it), padded
-// to 384 or 1536 bytes or a multiple of 1536 (every device's handshake
-// records take the same lengths).
+// to 384 or 1536 bytes; a longer record is sent in pieces of 1536 bytes,
+// each [lobbyFragment][id 4][index][count][piece] in place of the record (a
+// record's version byte is never lobbyFragment): every device's handshake
+// records take the same lengths as everything else.
 const (
-	lobbyMaskSalt  = 8
-	lobbyMaskCover = 14
+	lobbyMaskSalt      = 8
+	lobbyMaskCover     = 14
+	lobbyFragment      = 0xf0
+	lobbyFragmentHead  = 7
+	lobbyFragmentPiece = roomFrameMax - lobbyMaskSalt - 2 - lobbyFragmentHead
+	lobbyFragmentMax   = (MemoryRoomMaxFrameSize + lobbyFragmentPiece - 1) / lobbyFragmentPiece
 )
 
-// lobbyPadded: the padding for a lobby frame of n bytes with its salt and
-// trailer.
+// lobbyPadded: the padding for a lobby frame of n bytes (at most
+// roomFrameMax) with its salt and trailer.
 func lobbyPadded(n int) int {
 	for _, bucket := range memberBuckets {
 		if n <= bucket {
 			return bucket - n
 		}
 	}
-	return (n+roomFrameMax-1)/roomFrameMax*roomFrameMax - n
+	return 0
 }
 
 type maskedLobbyStream struct {
 	MemberStream
-	mask cipher.Block
+	mask   cipher.Block
+	pieces fragmentJoiner
 }
 
 func newMaskedLobbyStream(stream MemberStream, scope RendezvousScope) MemberStream {
@@ -287,6 +379,27 @@ func (stream *maskedLobbyStream) keystream(salt []byte) [16]byte {
 }
 
 func (stream *maskedLobbyStream) Send(ctx context.Context, to Tag, body []byte) error {
+	if len(body) == 0 || lobbyMaskSalt+len(body)+2 <= roomFrameMax {
+		return stream.sendOne(ctx, to, body)
+	}
+	count := (len(body) + lobbyFragmentPiece - 1) / lobbyFragmentPiece
+	if count > lobbyFragmentMax {
+		return ErrRoomFrameTooLarge
+	}
+	id := make([]byte, 4)
+	rand.Read(id)
+	for index := range count {
+		piece := body[index*lobbyFragmentPiece : min(len(body), (index+1)*lobbyFragmentPiece)]
+		fragment := append([]byte{lobbyFragment}, id...)
+		fragment = append(fragment, byte(index), byte(count))
+		if err := stream.sendOne(ctx, to, append(fragment, piece...)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (stream *maskedLobbyStream) sendOne(ctx context.Context, to Tag, body []byte) error {
 	pad := lobbyPadded(lobbyMaskSalt + len(body) + 2)
 	out := make([]byte, lobbyMaskSalt+len(body)+pad+2)
 	rand.Read(out[:lobbyMaskSalt])
@@ -304,6 +417,9 @@ func (stream *maskedLobbyStream) Receive(ctx context.Context) (Frame, error) {
 	for {
 		frame, err := stream.MemberStream.Receive(ctx)
 		if err != nil || frame.Left {
+			if err == nil {
+				stream.pieces.forget(frame.Sender)
+			}
 			return frame, err
 		}
 		body := frame.Body
@@ -321,6 +437,19 @@ func (stream *maskedLobbyStream) Receive(ctx context.Context) (Frame, error) {
 		body = body[lobbyMaskSalt : len(body)-2-pad]
 		for index := range min(len(body), lobbyMaskCover) {
 			body[index] ^= ks[index]
+		}
+		if len(body) > 0 && body[0] == lobbyFragment {
+			if len(body) <= lobbyFragmentHead || frame.Sender == (Tag{}) {
+				continue
+			}
+			parts := stream.pieces.join(frame.Sender, [4]byte(body[1:5]), int(body[5]), int(body[6]), lobbyFragmentMax, 0, body[lobbyFragmentHead:], time.Now())
+			if parts == nil {
+				continue
+			}
+			body = nil
+			for _, part := range parts {
+				body = append(body, part...)
+			}
 		}
 		frame.Body = body
 		return frame, nil
