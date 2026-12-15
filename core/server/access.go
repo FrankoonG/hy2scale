@@ -15,6 +15,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/exit"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/punch"
 	"github.com/FrankoonG/hy2scale/core/room"
 	hyserver "github.com/apernet/hysteria/core/v2/server"
 )
@@ -307,12 +308,13 @@ func refuseChannel(addr string) net.Conn {
 }
 
 // stampPunch hands a user's punch stream on (up: the stream to the target)
-// with its request (core/punch.Msg) naming the user ("requester":
+// with its request (core/punch.Msg) naming the user (Requester:
 // user:<name>@<this node>, whatever the user wrote replaced) and, for a
-// restricted user, creds_only set; other fields pass unchanged. Then it
-// copies both ways.
+// restricted user, CredsOnly set. The request is decoded strictly into the
+// struct and the struct re-encoded, so no key the user wrote can stand
+// beside the stamped fields. Then it copies both ways.
 func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn {
-	requester, _ := json.Marshal("user:" + user + "@" + o.n.Name())
+	requester := "user:" + user + "@" + o.n.Name()
 	c1, c2 := net.Pipe()
 	go func() {
 		defer c1.Close()
@@ -322,13 +324,13 @@ func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn
 		if err != nil {
 			return
 		}
-		var m map[string]json.RawMessage
-		if json.Unmarshal(line, &m) != nil {
+		var m punch.Msg
+		if punch.DecodeStrict(line, &m) != nil {
 			return
 		}
-		m["requester"] = requester
+		m.Requester = requester
 		if credsOnly {
-			m["creds_only"] = json.RawMessage("true")
+			m.CredsOnly = true
 		}
 		out, _ := json.Marshal(m)
 		if _, err := up.Write(append(out, '\n')); err != nil {

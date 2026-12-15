@@ -149,12 +149,17 @@ func userFields(u UserConfig) map[string]json.RawMessage {
 	return out
 }
 
-// setUserFields writes vals (synced fields only) into u.
+// setUserFields writes vals (synced fields only) into u. Keys other than the
+// exact synced field names are ignored: decoding the merged map would match
+// any spelling encoding/json folds onto a field (case, U+017F).
 func setUserFields(u *UserConfig, vals map[string]json.RawMessage) error {
 	b, _ := json.Marshal(*u)
 	var m map[string]json.RawMessage
 	json.Unmarshal(b, &m)
 	for f, v := range vals {
+		if !isSharedField(f) {
+			continue
+		}
 		if string(v) == "null" || len(v) == 0 {
 			delete(m, f)
 		} else {

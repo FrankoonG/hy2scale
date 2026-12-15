@@ -53,7 +53,7 @@ func Exchange(ctx context.Context, conn net.Conn, req Msg) (Reply, error) {
 		return Reply{}, err
 	}
 	var r Reply
-	if err := json.Unmarshal(line, &r); err != nil {
+	if err := DecodeStrict(line, &r); err != nil {
 		return Reply{}, err
 	}
 	return r, nil
@@ -66,7 +66,7 @@ func ReadMsg(stream net.Conn) (Msg, error) {
 		return Msg{}, err
 	}
 	var m Msg
-	err = json.Unmarshal(line, &m)
+	err = DecodeStrict(line, &m)
 	return m, err
 }
 
