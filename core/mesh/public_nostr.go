@@ -284,11 +284,11 @@ type nostrConn struct {
 	wanted         []string // the last Watch, for resubscribing
 	subs           []*nostrSub
 	acks           map[string]chan error
-	clients        map[string][2][32]byte           // topic -> this connection's client key (secret, public)
-	keys           map[string]nostrKeyRole          // subscribed "p" -> role
-	conversations  map[[64]byte][32]byte            // (our key, their key) -> NIP-44 key
-	correspondents map[string]map[string]time.Time  // topic -> client keys seen -> when
-	pending        map[string]chan error            // REQs waiting for EOSE, by subscription
+	clients        map[string][2][32]byte          // topic -> this connection's client key (secret, public)
+	keys           map[string]nostrKeyRole         // subscribed "p" -> role
+	conversations  map[[64]byte][32]byte           // (our key, their key) -> NIP-44 key
+	correspondents map[string]map[string]time.Time // topic -> client keys seen -> when
+	pending        map[string]chan error           // REQs waiting for EOSE, by subscription
 	retry          *time.Timer
 	retryDelay     time.Duration
 }
