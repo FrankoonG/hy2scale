@@ -254,7 +254,7 @@ func (path *directPath) run(release func()) {
 		interval := path.intervalLocked(now)
 		if interval == directProbeIdle {
 			if path.idleGap == 0 {
-				path.idleGap = time.Duration(randomBetween(int(directProbeIdle), int(directProbeIdleMax)))
+				path.idleGap = durationBetween(directProbeIdle, directProbeIdleMax)
 			}
 			interval = path.idleGap
 		}
@@ -283,7 +283,7 @@ func (path *directPath) run(release func()) {
 		case <-readDone:
 			return
 		case <-tick.C:
-			tick.Reset(time.Duration(randomBetween(int(directProbeData)*3/5, int(directProbeData)*7/5)))
+			tick.Reset(durationBetween(directProbeData*3/5, directProbeData*7/5))
 		}
 	}
 }
