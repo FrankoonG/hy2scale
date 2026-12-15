@@ -26,7 +26,7 @@ const (
 	punchReply         = 2
 	punchHeaderSize    = 1 + 16 + 8
 	punchMaxFrame      = 4096
-	punchMaxCandidates = 48
+	punchMaxCandidates = punch.MaxCands
 	punchMaxActive     = 8
 	punchFreshness     = 2 * onlineTTL
 	punchRetry         = 12 * time.Second
@@ -130,7 +130,7 @@ func (plane *relay) punchDevice(tag Tag) DeviceID {
 }
 
 func (plane *relay) punchGatherer(call punch.Caller) punch.Gatherer {
-	gatherer := punch.Gatherer{Call: call, Timeout: 2 * time.Second}
+	gatherer := punch.Gatherer{Call: call, Timeout: 2 * time.Second, AllowLoopback: plane.punchListener() != nil}
 	if listen := plane.punchListener(); listen != nil {
 		gatherer.Listen = func(network string, _ net.IP, _ int) (net.PacketConn, error) {
 			if network != "udp4" {
@@ -244,6 +244,7 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 	local := plane.packets.stream.Tag()
 	var attempt [16]byte
 	var nats [2]*punch.NAT // this side's and the target's, as the punch learnt them
+	var targetHard string  // the target's hard address, as it signalled it
 	call := func(ctx context.Context, path []string, req punch.Msg, timeout time.Duration) (punch.Reply, error) {
 		id, ok := punchToken(req.Nonce)
 		if !ok || req.Op != "punch" || len(path) != 1 || path[0] != device {
@@ -266,6 +267,9 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 		select {
 		case reply := <-pending.reply:
 			nats = [2]*punch.NAT{req.NAT, reply.NAT}
+			if reply.Hard != nil {
+				targetHard = reply.Hard.IP
+			}
 			return reply, nil
 		case <-ctx.Done():
 			return punch.Reply{}, ctx.Err()
@@ -286,7 +290,8 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 	}
 	succeeded = true
 	token, ok := punchToken(result.Token)
-	if !ok || ctx.Err() != nil || !plane.validPeer(device, tag) || !usablePunchAddr(result.Addr.AddrPort(), plane.punchListener() != nil) {
+	if !ok || ctx.Err() != nil || !plane.validPeer(device, tag) || !usablePunchAddr(result.Addr.AddrPort(), plane.punchListener() != nil) ||
+		!signalledAddr(result.Addr.AddrPort().Addr(), result.Theirs, targetHard) {
 		result.Close()
 		return
 	}
@@ -397,8 +402,15 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 	// the birthday method when the initiator offers it, allowed here and
 	// within this device's limits (the attempt runs on after the answer)
 	birthday := req.Birthday && !plane.manager.directSettings().NoBirthday && plane.manager.birthday.take(device, time.Now())
+	// the initiator's addresses: its direct path is taken only from these
+	hard := ""
+	if req.Hard != nil {
+		hard = req.Hard.IP
+	}
+	allowed := signalledIPs(req.Cands, hard)
 	target := punch.Target{
 		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(nil), Birthday: punch.Birthday{Disable: !birthday},
+		Observed: plane.hardObserved(device, hard),
 		Serve: func(sockets []net.PacketConn, token string, _ punch.Msg, _ time.Duration) (<-chan struct{}, error) {
 			secret, ok := punchToken(token)
 			if !ok || plane.packets.ctx.Err() != nil || !plane.validPeer(device, tag) {
@@ -411,7 +423,7 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 			}
 			listeners := make([]<-chan struct{}, 0, len(sockets))
 			for _, socket := range sockets {
-				listeners = append(listeners, link.listenDirect(plane, device, local, tag, socket, key))
+				listeners = append(listeners, link.listenDirect(plane, device, local, tag, socket, key, allowed))
 			}
 			done := make(chan struct{})
 			go func() {
@@ -473,35 +485,40 @@ func punchToken(value string) (token [16]byte, ok bool) {
 }
 
 func usablePunchAddr(address netip.AddrPort, allowLoopback bool) bool {
-	ip := address.Addr().Unmap()
-	return address.Port() != 0 && ip.Zone() == "" && (ip.IsGlobalUnicast() || (allowLoopback && ip.IsLoopback()))
+	return punch.UsableAddr(address, allowLoopback)
 }
 
+// punchCandidates: the usable candidates of families (core/punch's filter:
+// at most punchMaxCandidates literal addresses, nothing resolved).
 func (plane *relay) punchCandidates(input []punch.Cand, families []string) []punch.Cand {
-	allowLoopback := plane.punchListener() != nil
-	var candidates []punch.Cand
-	seen := make(map[netip.AddrPort]bool)
-	for _, candidate := range input {
-		if len(candidates) == punchMaxCandidates {
-			break
+	return punch.FilterCands(input, families, plane.punchListener() != nil)
+}
+
+// signalledIPs: the IPs of a side's signalled candidates and its hard
+// address (when it names one).
+func signalledIPs(candidates []punch.Cand, hard string) []netip.Addr {
+	var out []netip.Addr
+	add := func(ip netip.Addr) {
+		ip = ip.Unmap().WithZone("")
+		if ip.IsValid() && !slices.Contains(out, ip) {
+			out = append(out, ip)
 		}
-		address, err := netip.ParseAddrPort(candidate.Addr)
-		if err != nil || !usablePunchAddr(address, allowLoopback) || !slices.Contains(families, punch.FamilyOf(address.Addr())) {
-			continue
-		}
-		address = netip.AddrPortFrom(address.Addr().Unmap(), address.Port())
-		if seen[address] {
-			continue
-		}
-		switch candidate.Kind {
-		case punch.KindHost, punch.KindSrflx, punch.KindMap, punch.KindManual, punch.KindPredict:
-		default:
-			continue
-		}
-		seen[address] = true
-		candidates = append(candidates, punch.Cand{Addr: address.String(), Kind: candidate.Kind})
 	}
-	return candidates
+	for _, candidate := range candidates {
+		if address, err := netip.ParseAddrPort(candidate.Addr); err == nil {
+			add(address.Addr())
+		}
+	}
+	if ip, err := netip.ParseAddr(hard); err == nil {
+		add(ip)
+	}
+	return out
+}
+
+// signalledAddr: ip is one the other side signalled (a candidate's, or its
+// hard address); a punched path is adopted only towards one.
+func signalledAddr(ip netip.Addr, candidates []punch.Cand, hard string) bool {
+	return slices.Contains(signalledIPs(candidates, hard), ip.Unmap().WithZone(""))
 }
 
 // hardAddrUsable: ip, a hard side's address for the birthday method (the
@@ -511,4 +528,24 @@ func (plane *relay) punchCandidates(input []punch.Cand, families []string) []pun
 func (plane *relay) hardAddrUsable(ip string) bool {
 	address, err := netip.ParseAddr(ip)
 	return err == nil && usablePunchAddr(netip.AddrPortFrom(address, 1), plane.punchListener() != nil)
+}
+
+// hardObserved: the address the target's birthday spray may go to for
+// device's hard claim. A device that announced its public addresses (signed)
+// is held to them: a claim of another address gets no spray. Without an
+// announcement the claim stands, bounded by the birthday gate.
+func (plane *relay) hardObserved(device DeviceID, hard string) netip.Addr {
+	claim, err := netip.ParseAddr(hard)
+	if err != nil || !plane.hardAddrUsable(hard) {
+		return netip.Addr{}
+	}
+	claim = claim.Unmap().WithZone("")
+	current := plane.current
+	current.mu.Lock()
+	known, ok := current.public[device]
+	current.mu.Unlock()
+	if ok && (known.v4.IsValid() || known.v6.IsValid()) && claim != known.v4 && claim != known.v6 {
+		return netip.Addr{}
+	}
+	return claim
 }
