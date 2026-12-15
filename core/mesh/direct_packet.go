@@ -42,8 +42,12 @@ const (
 // failure moves traffic to the standby within about a second; the chosen but
 // idle path less; a standby path only often enough to keep its NAT mapping.
 const (
-	directProbeData    = 250 * time.Millisecond
-	directProbeIdle    = time.Second
+	directProbeData = 250 * time.Millisecond
+	// idle (chosen, no data): every directProbeIdle to directProbeIdleMax,
+	// sparse like a QUIC connection's keepalives
+	directProbeIdle    = 4 * time.Second
+	directProbeIdleMax = 8 * time.Second
+	directSeenTTL      = 2*directProbeIdleMax + time.Second // an idle path counts as seen this long after an answer
 	directProbeStandby = 15 * time.Second
 	directDataRecent   = 2 * time.Second  // data written within: the data cadence
 	directPickRecent   = 20 * time.Second // chosen within: the idle cadence, else standby
@@ -59,6 +63,7 @@ const (
 // its AEAD; plane and roomTag are the room whose own QUIC and member-help
 // frames may also use it, rebound to a newer room when that one is gone.
 type directPath struct {
+	idleGap     time.Duration // the next idle probe's gap (mu)
 	link        *memberLink
 	device      DeviceID
 	local, tag  Tag
@@ -201,7 +206,7 @@ func (path *directPath) verifiedLocked(now time.Time) bool {
 	// cadence within its period; a standby's slow answers are too old
 	limit := max(time.Second, 3*path.latency)
 	if path.intervalLocked(now) == directProbeIdle {
-		limit = max(2500*time.Millisecond, 3*path.latency)
+		limit = max(2*directProbeIdleMax+time.Second, 3*path.latency)
 	}
 	return now.Sub(path.ack) < limit
 }
@@ -245,7 +250,15 @@ func (path *directPath) run(release func()) {
 		ack, remote, public := path.ack, path.remote, path.public
 		lost := !ack.IsZero() && !path.aliveLocked(now)
 		var probe []byte
-		if remote != nil && now.Sub(path.sent) >= path.intervalLocked(now) {
+		interval := path.intervalLocked(now)
+		if interval == directProbeIdle {
+			if path.idleGap == 0 {
+				path.idleGap = time.Duration(randomBetween(int(directProbeIdle), int(directProbeIdleMax)))
+			}
+			interval = path.idleGap
+		}
+		if remote != nil && now.Sub(path.sent) >= interval {
+			path.idleGap = 0
 			slot := &path.probes[path.next]
 			path.next = (path.next + 1) % directNonces
 			if !slot.at.IsZero() && !path.ack.IsZero() {
@@ -279,35 +292,18 @@ func directAAD(sender, recipient Tag) []byte {
 }
 
 // write sends one packet of kind: [kind][data][padding][padding length 2],
-// sealed. Its size tells nothing: a member-link envelope comes padded
-// already, a room QUIC packet or control frame takes a few random bytes,
-// and the path's own probes, answers, challenges, proofs and retirements a
-// size drawn like a data packet's (member_shape.go).
-//
-// A control packet this host fails to send at its drawn size (a local write
-// error: an MTU or a socket refusing large datagrams) is sent again small at
-// once: nothing left the host, so no observer saw the size, and a path whose
-// large writes fail locally keeps answering its small probes (its data
-// falls back per packet, writeData) instead of being taken for dead.
+// sealed. Data (member-link envelopes, room QUIC packets) and control frames
+// go as they are, like a QUIC connection's; the path's own probes, answers,
+// challenges, proofs and retirements take a small, acknowledgement-like size
+// (member_shape.go).
 func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
 	pad := 0
-	control := false
 	switch kind {
-	case directData:
-	case directRoom, directControl:
-		pad = randomBetween(0, dataPadMax)
-	case directAck, directRetireAck:
-		pad = answerSize(max(len(data), 1)) - len(data)
+	case directData, directRoom, directControl:
 	default:
-		pad, control = dataLikeSize(max(len(data), 1))-len(data), true
+		pad = smallSize(max(len(data), 1)) - len(data)
 	}
-	err := path.writePadded(remote, kind, data, pad)
-	if err != nil && control {
-		if small := answerSize(max(len(data), 1)) - len(data); small < pad {
-			err = path.writePadded(remote, kind, data, small)
-		}
-	}
-	return err
+	return path.writePadded(remote, kind, data, pad)
 }
 
 func (path *directPath) writePadded(remote net.Addr, kind byte, data []byte, pad int) error {
@@ -710,7 +706,9 @@ func (link *memberLink) directSeen(device DeviceID) bool {
 	defer link.mu.Unlock()
 	for _, path := range link.paths[device] {
 		path.mu.Lock()
-		seen := path.remote != nil && !path.ack.IsZero() && time.Since(path.ack) < onlineTTL
+		// an idle path is probed every directProbeIdle-directProbeIdleMax:
+		// seen while one of its last two answers is in
+		seen := path.remote != nil && !path.ack.IsZero() && time.Since(path.ack) < max(onlineTTL, directSeenTTL)
 		path.mu.Unlock()
 		if seen {
 			return true

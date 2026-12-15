@@ -78,9 +78,16 @@ const (
 	probeLostAck  = 3                // probes unanswered: the route is down (after probeLostTime)
 	probeLostTime = 3 * time.Second
 	probeFresh    = 5 * time.Second // a relayed route is usable while acknowledged this recently
-	steerEvery    = 250 * time.Millisecond
-	destIdle      = 30 * time.Second // a destination neither written nor watched this long is not steered
-	bestRelays    = 3
+	// a destination written or watched this recently is in use: its routes
+	// are probed at probeFast; otherwise every probeIdleMin-probeIdleMax and
+	// a relayed route is usable on an answer probeIdleFresh old
+	probeActive    = 3 * time.Second
+	probeIdleMin   = 5 * time.Second
+	probeIdleMax   = 10 * time.Second
+	probeIdleFresh = 25 * time.Second
+	steerEvery     = 250 * time.Millisecond
+	destIdle       = 30 * time.Second // a destination neither written nor watched this long is not steered
+	bestRelays     = 3
 )
 
 // unnamedRoom stands for a room without a node id (a MemoryRoom) in route
@@ -125,7 +132,16 @@ type routeState struct {
 	refused   bool // a relay answered that it refuses (budget, relay off)
 	firstSeen time.Time
 	health    healthTrack
-	stall     stallTrack // end to end (member_stall.go)
+	stall     stallTrack    // end to end (member_stall.go)
+	idleGap   time.Duration // the next idle probe's gap
+	fresh     time.Duration // usable on an answer this old (0: probeFresh)
+}
+
+func (st *routeState) freshFor() time.Duration {
+	if st.fresh == 0 {
+		return probeFresh
+	}
+	return st.fresh
 }
 
 type destState struct {
@@ -137,9 +153,9 @@ type destState struct {
 	written  time.Time
 	watched  time.Time
 	// the connections' QUIC counters at the last sample (member_stall.go)
-	stallSent, stallLost map[*linkConn]uint64
-	stallChosen          string
-	stallSince           time.Time
+	stallCounts map[*linkConn]stallCounters
+	stallChosen string
+	stallSince  time.Time
 }
 
 type pendingProbe struct {
@@ -343,10 +359,7 @@ func (link *memberLink) probeBody(peer DeviceID, kind byte, head []byte, pad int
 // probeEnvelope: a probe (sized like a data envelope) or answer (like an
 // acknowledgement) of kind for peer with head (nil without a key).
 func (link *memberLink) probeEnvelope(peer DeviceID, kind byte, head []byte) []byte {
-	size := dataLikeSize(1 + probeSize)
-	if kind == envAck {
-		size = answerSize(1 + probeSize)
-	}
+	size := smallSize(1 + probeSize)
 	body := link.probeBody(peer, kind, head, size-1-probeSize)
 	if body == nil {
 		return nil
@@ -362,7 +375,7 @@ func (link *memberLink) refusalEnvelope(origin, final DeviceID) []byte {
 	if !ok {
 		return nil
 	}
-	size := dataLikeSize(1 + 32 + probeMAC)
+	size := smallSize(1 + 32 + probeMAC)
 	body := make([]byte, size-1-probeMAC, size-1)
 	copy(body, encodeDevice(final))
 	rand.Read(body[32:])
@@ -995,7 +1008,7 @@ func (link *memberLink) routeUsableLocked(device DeviceID, route linkRoute, st *
 		if st == nil || st.ack.IsZero() {
 			return false, ReasonProbing
 		}
-		if now.Sub(st.ack) >= probeFresh {
+		if now.Sub(st.ack) >= st.freshFor() {
 			if st.refused {
 				return false, ReasonRelayBudget
 			}
@@ -1086,7 +1099,9 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 	}
 	dest.tier = pathorder.Tier(plan.order, plan.pref, usable)
 	// probes: direct paths probe themselves; rooms and the chosen, earlier
-	// and best member relays often, the other member relays seldom
+	// and best member relays often while the destination is in use (seldom
+	// when idle), the other member relays seldom
+	active := now.Sub(dest.written) < probeActive || now.Sub(dest.watched) < probeActive
 	ci := slices.Index(plan.order, dest.chosen)
 	var relayed []string
 	for _, route := range plan.routes {
@@ -1120,7 +1135,18 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 			interval = probeSlow
 		}
 		st := dest.state(route.id)
+		if interval == probeFast && !active {
+			// idle: sparse, like a connection's keepalives; a route stays
+			// usable on an older answer meanwhile
+			if st.idleGap == 0 {
+				st.idleGap = time.Duration(randomBetween(int(probeIdleMin), int(probeIdleMax)))
+			}
+			interval, st.fresh = st.idleGap, probeIdleFresh
+		} else if now.Sub(st.ack) < probeFresh {
+			st.fresh = 0 // in use and answering at the fast pace again
+		}
 		if now.Sub(st.sent) >= interval {
+			st.idleGap = 0
 			if !st.sent.IsZero() && st.ack.Before(st.sent) {
 				st.missed++
 				if !st.refused {

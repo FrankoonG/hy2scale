@@ -70,8 +70,12 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 				mapped = agreedMappings(observed)
 			}
 		}
-		for _, text := range mapped {
-			if addr, err := netip.ParseAddrPort(text); err == nil {
+		// remembered as this device's own (an exit refuses it) only when a
+		// STUN server reported it and another observer agreed: members
+		// reflecting alone could otherwise make the exit refuse any address
+		// or push its real one out
+		if len(mapped) != 0 {
+			if addr, err := netip.ParseAddrPort(mapped[0]); err == nil && stunConfirmed(observed, addr.Addr()) {
 				plane.manager.noteOwnPublic(addr.Addr())
 			}
 		}
@@ -221,4 +225,18 @@ func resolvePublicSTUN(ctx context.Context, address string, ipv4 bool) (netip.Ad
 		return netip.AddrPort{}, errors.New("reflector address unavailable")
 	}
 	return netip.AddrPortFrom(ips[0], uint16(port)), nil
+}
+
+// stunConfirmed: ip was observed by a STUN server and by at least one other
+// independent observer.
+func stunConfirmed(observed []mappingObservation, ip netip.Addr) bool {
+	sources, stun := map[string]bool{}, false
+	for _, item := range observed {
+		if item.addr.Addr().Unmap() != ip.Unmap() {
+			continue
+		}
+		sources[item.source] = true
+		stun = stun || strings.HasPrefix(item.source, "stun/")
+	}
+	return stun && len(sources) >= 2
 }
