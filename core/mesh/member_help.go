@@ -58,16 +58,17 @@ func (stream *memberHelpStream) check(plane *relay) {
 		if active == nil {
 			// no direct path came of it: asked again later, later each time
 			current.mu.Lock()
-			current.noteHelpFailedLocked(stream.route.peer, time.Now())
+			current.noteHelpFailedLocked(stream.route, time.Now())
 			current.mu.Unlock()
 		}
 		stream.stop()
 	}
 }
 
-// Member help that brought no direct path is asked again for the same peer
-// after helpRetryFirst, doubling up to helpRetryMax: a pair that cannot
-// punch does not keep a help stream (and its punching pace) going for good.
+// Member help that brought no direct path is asked again of the same helper
+// for the same peer after helpRetryFirst, doubling up to helpRetryMax: a
+// pair that cannot punch does not keep a help stream (and its punching pace)
+// going for good, and a helper that does not help holds back only itself.
 const (
 	memberHelpLife = 15 * time.Second // a help stream lasts this long without a direct path
 	helpRetryFirst = 30 * time.Second
@@ -79,24 +80,29 @@ type helpRetry struct {
 	failures int
 }
 
-func (current *network) noteHelpFailedLocked(peer DeviceID, now time.Time) {
+func (current *network) noteHelpFailedLocked(route memberHelpRoute, now time.Time) {
 	if current.helpRetry == nil {
-		current.helpRetry = make(map[DeviceID]helpRetry)
+		current.helpRetry = make(map[memberHelpRoute]helpRetry)
 	}
-	retry := current.helpRetry[peer]
+	retry := current.helpRetry[route]
 	if now.Sub(retry.until) > helpRetryMax {
 		retry.failures = 0
 	}
 	retry.until = now.Add(min(helpRetryMax, helpRetryFirst<<min(retry.failures, 8)))
 	retry.failures++
-	current.helpRetry[peer] = retry
+	current.helpRetry[route] = retry
 	if len(current.helpRetry) > 2*MaxMembers {
-		for known := range current.helpRetry {
-			if !current.memberLocked(known) {
+		for known, old := range current.helpRetry {
+			if now.Sub(old.until) > helpRetryMax || !current.memberLocked(known.peer) || !current.memberLocked(known.helper) {
 				delete(current.helpRetry, known)
 			}
 		}
 	}
+}
+
+// helpHeldLocked: help along route failed lately; not asked again yet.
+func (current *network) helpHeldLocked(route memberHelpRoute, now time.Time) bool {
+	return now.Before(current.helpRetry[route].until)
 }
 
 func (stream *memberHelpStream) Close() error {
@@ -289,14 +295,13 @@ func (plane *relay) requestMemberHelp() {
 	var routes []memberHelpRoute
 	now := time.Now()
 	for peer := range current.membership.State().Members {
-		if peer <= current.device || !current.memberLocked(peer) || current.memberHelpPresentLocked(peer) ||
-			now.Before(current.helpRetry[peer].until) {
+		if peer <= current.device || !current.memberLocked(peer) || current.memberHelpPresentLocked(peer) {
 			continue
 		}
 		for helper, live := range plane.presence {
 			if helper != current.device && helper != peer && plane.memberHelpPeerLocked(helper, live.tag) {
 				route := memberHelpRoute{helper: helper, peer: peer}
-				if current.helpRoutes[route] == nil {
+				if current.helpRoutes[route] == nil && !current.helpHeldLocked(route, now) {
 					routes = append(routes, route)
 				}
 			}

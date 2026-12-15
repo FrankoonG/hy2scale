@@ -105,7 +105,7 @@ type network struct {
 	laneHints                           map[string]laneHint // relays members announced
 	lanesInUse                          []string            // public relays this device uses for the network
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
-	helpRetry                           map[DeviceID]helpRetry // member help that failed, by peer (member_help.go)
+	helpRetry                           map[memberHelpRoute]helpRetry // member help that failed, by helper and peer (member_help.go)
 	packetLink                          *PacketLink
 	rangeConflict                       string
 	joinOfferedSettings                 *MembershipSettings
