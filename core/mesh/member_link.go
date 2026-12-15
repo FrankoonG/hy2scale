@@ -77,6 +77,7 @@ type memberLink struct {
 	waiting     chan struct{}
 	steer       steering
 	hops        map[DeviceID]*hopSender // terminated hops by next member (member_relay_terminate.go; mu)
+	assembly    hopAssemblies           // terminated hops being joined, by sending member
 }
 
 // linkLocked returns the network's member link, starting it on first use.
@@ -654,14 +655,13 @@ func (link *memberLink) sendDatagram(ctx context.Context, device DeviceID, packe
 // hops (member_relay_terminate.go).
 func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID) {
 	valid := func() bool { return link.peerOnlineLocked(device) }
-	var hops hopAssembler
 	for {
 		packet, err := connection.ReceiveDatagram(connection.Context())
 		if err != nil {
 			return
 		}
 		if len(packet) != 0 && packet[0] == hopDatagram {
-			if env := hops.add(packet, time.Now()); len(env) != 0 && (env[0] == envForward || env[0] == envForwarded) {
+			if env := link.assembly.add(device, packet, time.Now()); len(env) != 0 && (env[0] == envForward || env[0] == envForwarded) {
 				link.receiveEnvelope(linkLine{link: link, hop: device}, device, env)
 			}
 			continue

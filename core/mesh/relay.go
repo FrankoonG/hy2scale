@@ -372,7 +372,7 @@ func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, 
 	current.mu.Unlock()
 	// an exit reaches neither its host nor the host's networks unless
 	// allowed (exit.go ExitTargetAllowed)
-	if !allowed || (isExit && (manager.Covers(target.Addr()) || !ExitTargetAllowed(target.Addr(), exitLAN))) {
+	if !allowed || (isExit && (manager.Covers(target.Addr()) || !manager.exitTargetAllowed(target.Addr(), exitLAN))) {
 		wire.Write([]byte{0})
 		return
 	}

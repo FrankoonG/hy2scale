@@ -74,7 +74,9 @@ type Manager struct {
 	profile           atomic.Pointer[string] // this device's outbound BBR profile (Config.BBRProfile)
 	relayMode         atomic.Pointer[string] // Config.MemberRelay
 	pairPersist       atomic.Pointer[func(string, DeviceID, PairCongestion)]
-	publicSelf        atomic.Pointer[[2]netip.Addr] // this device's public IPv4, IPv6 (SetPublicAddrs)
+	pairSaves         pairSaves                                // when members' records were stored (congestion.go)
+	publicSelf        atomic.Pointer[[2]netip.Addr]            // this device's public IPv4, IPv6 (SetPublicAddrs)
+	exitHost          atomic.Pointer[func() (ExitHost, error)] // SetExitHost
 	birthday          birthdayGate
 	rangeTxnMu        sync.Mutex
 	rangeMu           sync.Mutex
@@ -122,7 +124,7 @@ type network struct {
 	clock                               Stamp
 	records                             map[DeviceID]Record
 	announced                           map[DeviceID]roomAnnouncement
-	public                              map[DeviceID]publicAddrs // members' announced public addresses
+	public                              map[DeviceID]publicAddrs    // members' announced public addresses
 	pairs                               map[DeviceID]PairCongestion // congestion records with members (congestion.go)
 	caps                                map[DeviceID]memberCaps     // capabilities members announced
 	revision                            uint64
@@ -246,7 +248,10 @@ func (manager *Manager) Apply(cfg Config) error {
 		current.cfg.Code, current.cfg.Members, current.cfg.Membership = "", nil, MembershipConfig{}
 		manager.deriveMembershipLocked(current)
 		for _, record := range config.Members {
-			if current.memberLocked(record.Device) && !slices.Contains(current.membershipState.Forgotten, record.Device) && current.id.VerifyRecord(record, now) {
+			// this device's own record is kept whatever the clock says
+			// (members.go verifyRecord); its stamps then lead the clock
+			if current.memberLocked(record.Device) && !slices.Contains(current.membershipState.Forgotten, record.Device) &&
+				current.id.verifyRecord(record, now, record.Device != device) {
 				current.mergeLocked(record)
 			}
 		}
