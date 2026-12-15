@@ -247,7 +247,10 @@ func (manager *Manager) Apply(cfg Config) error {
 		current.cfg.Code, current.cfg.Members, current.cfg.Membership = "", nil, MembershipConfig{}
 		manager.deriveMembershipLocked(current)
 		for _, record := range config.Members {
-			if current.memberLocked(record.Device) && !slices.Contains(current.membershipState.Forgotten, record.Device) && current.id.VerifyRecord(record, now) {
+			// this device's own record is kept whatever the clock says
+			// (members.go verifyRecord); its stamps then lead the clock
+			if current.memberLocked(record.Device) && !slices.Contains(current.membershipState.Forgotten, record.Device) &&
+				current.id.verifyRecord(record, now, record.Device != device) {
 				current.mergeLocked(record)
 			}
 		}

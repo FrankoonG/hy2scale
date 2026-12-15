@@ -157,7 +157,10 @@ func (current *network) acceptRecordLocked(record CongestionRecord, now time.Tim
 	default:
 		return false
 	}
-	if record.Time > now.Add(congestionSkew).UnixMilli() || !record.valid(current.id.RoomID.String()) {
+	// the clock bounds a member's records only: this device's own were
+	// signed here (a router without a clock may boot before the time it
+	// signed them at)
+	if !own && record.Time > now.Add(congestionSkew).UnixMilli() || !record.valid(current.id.RoomID.String()) {
 		return false
 	}
 	pair := current.pairs[peer]
