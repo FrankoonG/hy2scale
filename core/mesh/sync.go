@@ -53,7 +53,11 @@ type memberBusy struct {
 
 const (
 	publicBusyHold = 10 * time.Second
-	// a member busy for publicPunchActive is not heard again until it has
+	// the others follow a member's busy presence this long per round (a
+	// helper's part is quick; the pair itself punches on at its own pace for
+	// publicPunchActive)
+	publicBusyFollow = time.Minute
+	// a member busy for publicBusyFollow is not heard again until it has
 	// been quiet this long (a member cannot keep everyone fast)
 	publicBusyRest = 30 * time.Minute
 )
@@ -79,7 +83,7 @@ func (plane *relay) noteBusy(device DeviceID, now time.Time) bool {
 		member.since = now // a new round of punching
 	}
 	member.last = now
-	if now.Sub(member.since) >= publicPunchActive {
+	if now.Sub(member.since) >= publicBusyFollow {
 		return false
 	}
 	fresh := !now.Before(member.until)
@@ -190,11 +194,15 @@ func (plane *relay) keepDirectsChecked(ctx context.Context) {
 	}
 }
 
-// publicPresenceDelay: fast while this device punches (busy) or another
-// member asked for fresh presence, else slow.
-func (plane *relay) publicPresenceDelay(busy bool, now time.Time) time.Duration {
-	if busy || plane.othersBusy(now) {
+// publicPresenceDelay: fast while a member has no direct path (busy: this
+// device's, or another member's asking for fresh presence), every 8-12 s
+// while this device only punches a standby path (standby), else slow.
+func (plane *relay) publicPresenceDelay(busy, standby bool, now time.Time) time.Duration {
+	switch {
+	case busy || plane.othersBusy(now):
 		return 2*time.Second + rand.N(time.Second)
+	case standby:
+		return 8*time.Second + rand.N(4*time.Second)
 	}
 	return publicPresenceIdle + rand.N(30*time.Second)
 }
@@ -490,7 +498,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		if public {
 			// a member-help stream exists only to get two members a direct
 			// path: it keeps the punching pace while it lasts
-			delay = plane.publicPresenceDelay(punchingHere || plane.assisted, time.Now())
+			delay = plane.publicPresenceDelay(busy || plane.assisted, punchingHere, time.Now())
 		}
 		// between presences on a public plane, member help is still asked
 		// for (and an assisted stream checked) at its own pace; a relay
@@ -517,8 +525,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 					break
 				}
 				lastCheck = now
-				punchingNow, _ := plane.publicPunching(punching, now)
-				if !now.Before(deadline) || public && delay > memberHelpCheck && (punchingNow || plane.othersBusy(now)) {
+				// a member with no direct path wakes the pace at once; a standby
+				// path being punched, a pace slower than the standby one
+				punchingNow, noPath := plane.publicPunching(punching, now)
+				if !now.Before(deadline) || public && delay > memberHelpCheck && (noPath || plane.othersBusy(now) || punchingNow && delay > 12*time.Second) {
 					// due, or a path is now wanted (one was retired or lost)
 					waiting = false
 				} else if assisted, ok := stream.(*memberHelpStream); ok {
