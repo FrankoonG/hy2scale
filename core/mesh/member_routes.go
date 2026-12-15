@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/congestion"
 	"github.com/FrankoonG/hy2scale/core/pathorder"
 )
 
@@ -154,6 +155,7 @@ type destState struct {
 	watched  time.Time
 	// the connections' QUIC counters at the last sample (member_stall.go)
 	stallCounts map[*linkConn]stallCounters
+	stallTags   map[*linkConn]map[uint32]congestion.TagCount
 	stallChosen string
 	stallSince  time.Time
 }
@@ -178,6 +180,9 @@ type steering struct {
 	seen     map[DeviceID]map[[16]byte]time.Time // relayed probes' nonces by sender (replay window)
 	refusals map[[2]DeviceID]time.Time           // as a relay: last refusal sent per (origin, destination)
 	forgotAt time.Time                           // last forgetLocked
+	// routes by the tag their packets carry in the loss counters
+	routeIDs   map[string]uint32
+	routeNames []string
 }
 
 type pairState struct {
