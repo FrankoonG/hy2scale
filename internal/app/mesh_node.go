@@ -61,6 +61,8 @@ func (e *MeshRangeConflict) Error() string {
 
 // MeshHostConflict: the first of want overlapping a host prefix (an
 // address's or a route's), as a *MeshRangeConflict; nil when none does.
+// Default routes, and the halves a VPN uses in their place (0.0.0.0/1 and
+// 128.0.0.0/1, ::/1 and 8000::/1), are not the host's own ranges.
 func MeshHostConflict(want, host []netip.Prefix) error {
 	for _, w := range want {
 		if !w.IsValid() {
@@ -68,7 +70,7 @@ func MeshHostConflict(want, host []netip.Prefix) error {
 		}
 		w = w.Masked()
 		for _, h := range host {
-			if h.IsValid() && h.Bits() > 0 && h.Addr().Is4() == w.Addr().Is4() && h.Overlaps(w) {
+			if h.IsValid() && h.Bits() > 1 && h.Addr().Is4() == w.Addr().Is4() && h.Overlaps(w) {
 				return &MeshRangeConflict{Range: w, Host: h.Masked()}
 			}
 		}
