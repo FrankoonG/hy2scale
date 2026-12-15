@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/url"
 	"slices"
 	"strconv"
@@ -321,6 +323,7 @@ type nostrConn struct {
 	correspondents map[string]map[string]time.Time // topic -> client keys seen -> when
 	pending        map[string]chan error           // REQs waiting for EOSE, by subscription
 	retry          *time.Timer
+	replied        map[string]time.Time // topic/client key -> last NIP-46 reply
 	uselessFrom    time.Time
 	uselessBytes   int
 	retryDelay     time.Duration
@@ -911,11 +914,17 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if to != "" && known && nostrDecodeHex(peer[:], to) && peer != clientKey {
 		author, authorKey, recipient = topicSecret, topicKey, peer
 	}
+	return conn.sendEvent(ctx, author, authorKey, recipient, []byte(base64.StdEncoding.EncodeToString(data)))
+}
+
+// sendEvent publishes a kind-24133 event from author to recipient, its
+// content plaintext encrypted with NIP-44, and waits for the relay's OK.
+func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipient [32]byte, plaintext []byte) error {
 	conversation, _, ok := conn.conversation(author, recipient, true)
 	if !ok {
 		return errNostrKey
 	}
-	content, err := NIP44Encrypt([]byte(base64.StdEncoding.EncodeToString(data)), conversation)
+	content, err := NIP44Encrypt(plaintext, conversation)
 	if err != nil {
 		return err
 	}
@@ -1238,7 +1247,68 @@ func (conn *nostrConn) NoteCorrespondent(topic, from string) {
 	if len(seen) >= 256 {
 		clear(seen)
 	}
-	seen[from] = time.Now()
+	_, known := seen[from]
+	now := time.Now()
+	seen[from] = now
+	if conn.replyDueLocked(topic, from, !known, now) {
+		time.AfterFunc(200*time.Millisecond+mathrand.N(1300*time.Millisecond), func() { conn.reply(topic, from) })
+	}
+}
+
+// NIP-46 replies. A bunker answers every request; one that never does is a
+// pattern of its own. So a member's request gets the topic key's reply now
+// and then: its first request (a new client key), then about one in eight,
+// at most one per correspondent every nostrReplyGap, from the one device
+// whose own client key ranks first for that requester (by a hash) among the
+// client keys the room authenticated on the topic lately. Only members the
+// room authenticated are answered (an outsider cannot make devices publish).
+const (
+	nostrReplyGap    = 30 * time.Second
+	nostrReplyRecent = 5 * time.Minute
+)
+
+func (conn *nostrConn) replyDueLocked(topic, from string, first bool, now time.Time) bool {
+	key := topic + "/" + from
+	if now.Sub(conn.replied[key]) < nostrReplyGap || !first && mathrand.N(8) != 0 {
+		return false
+	}
+	own, ok := conn.clients[topic]
+	if !ok {
+		return false
+	}
+	rank := func(client string) [32]byte {
+		return sha256.Sum256([]byte(domain + "nip46-reply/" + client + "/" + from))
+	}
+	mine := rank(hex.EncodeToString(own[1][:]))
+	for client, seen := range conn.correspondents[topic] {
+		if client != from && now.Sub(seen) < nostrReplyRecent {
+			if other := rank(client); bytes.Compare(other[:], mine[:]) < 0 {
+				return false
+			}
+		}
+	}
+	if conn.replied == nil || len(conn.replied) >= 1024 {
+		conn.replied = make(map[string]time.Time)
+	}
+	conn.replied[key] = now
+	return true
+}
+
+// reply: the topic key's answer to client key to, a NIP-46 response.
+func (conn *nostrConn) reply(topic, to string) {
+	var peer [32]byte
+	if conn.failure() != nil || !nostrDecodeHex(peer[:], to) {
+		return
+	}
+	topicSecret, topicKey, err := nostrTopicKey(conn.lane.crypto, topic)
+	if err != nil {
+		return
+	}
+	id := make([]byte, 4+mathrand.N(13))
+	rand.Read(id)
+	ctx, cancel := context.WithTimeout(conn.lifetime, nostrTimeout)
+	defer cancel()
+	_ = conn.sendEvent(ctx, topicSecret, topicKey, peer, fmt.Appendf(nil, `{"id":"%x","result":"ack"}`, id))
 }
 
 func nostrDecodeHex(destination []byte, value string) bool {
