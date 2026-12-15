@@ -603,9 +603,9 @@ type punchTLS func(tls *hyclient.TLSConfig)
 // address's host (not the virtual punch address).
 func ApplyPunchPin(tls *hyclient.TLSConfig, cl ClientEntry, pin string) {
 	tls.VerifyPeerCertificate = pinCert(pin)
-	if tls.InsecureSkipVerify {
-		return
-	}
+	// the name the entry's ordinary dial would send (insecure entries too:
+	// the dial address "@punch:<name>" must never become the SNI); an IP or
+	// no name sends none
 	tls.ServerName = cl.SNI
 	if tls.ServerName != "" {
 		return

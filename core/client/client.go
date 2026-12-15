@@ -367,5 +367,9 @@ func ServerName(sni, addr string) string {
 	if err != nil {
 		host = addr
 	}
+	if strings.HasPrefix(host, "@") {
+		// a pseudo address (a punched route "@punch:<name>"): no real name
+		return ""
+	}
 	return strings.Trim(host, "[]")
 }
