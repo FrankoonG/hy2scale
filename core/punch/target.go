@@ -62,6 +62,9 @@ func (t *Target) Handle(stream net.Conn) {
 // of the caller's own).
 func (t *Target) Answer(req Msg) Reply {
 	if t.Reflect != nil {
+		if IsReflectOp(req.Op) && t.Gate != nil && !t.Gate.AdmitReflect(t.Source) {
+			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
+		}
 		if r, ok := t.Reflect.Serve(req); ok {
 			return r
 		}

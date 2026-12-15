@@ -59,6 +59,7 @@ var serviceTypes = []string{
 
 // igd is a gateway's WAN connection services, best first.
 type igd struct {
+	desc     string // the description of our mappings
 	gw       netip.Addr
 	src      netip.Addr
 	services []igdService
@@ -387,7 +388,7 @@ func (g *igd) addOn(ctx context.Context, hc *http.Client, s *igdService, local n
 	args := func(port uint16) []soapArg {
 		return []soapArg{{"NewRemoteHost", ""}, {"NewExternalPort", strconv.Itoa(int(port))}, {"NewProtocol", "UDP"},
 			{"NewInternalPort", strconv.Itoa(int(local.Port()))}, {"NewInternalClient", local.Addr().String()},
-			{"NewEnabled", "1"}, {"NewPortMappingDescription", mappingDesc}, {"NewLeaseDuration", strconv.FormatUint(uint64(lease), 10)}}
+			{"NewEnabled", "1"}, {"NewPortMappingDescription", g.description()}, {"NewLeaseDuration", strconv.FormatUint(uint64(lease), 10)}}
 	}
 	if strings.HasSuffix(s.typ, ":2") && !s.noAny {
 		f, err := soap(ctx, hc, s, "AddAnyPortMapping", args(ext)...)
@@ -442,12 +443,21 @@ func (g *igd) stale(ctx context.Context, hc *http.Client, s *igdService, src net
 		desc := f["NewPortMappingDescription"]
 		if err != nil || perr != nil || port == 0 || client.Unmap() != src || !strings.EqualFold(f["NewProtocol"], "UDP") ||
 			strings.TrimSpace(f["NewLeaseDuration"]) != "0" || f["NewRemoteHost"] != "" ||
-			(desc != mappingDesc && desc != legacyDesc) || held(uint16(port)) {
+			(desc != g.description() && desc != mappingDesc && desc != legacyDesc) || held(uint16(port)) {
 			continue
 		}
 		out = append(out, uint16(port))
 	}
 	return out, nil
+}
+
+// description: our mappings' description (mappingDesc, with this run's
+// owner's tag when it has one).
+func (g *igd) description() string {
+	if g.desc == "" {
+		return mappingDesc
+	}
+	return g.desc
 }
 
 func (g *igd) remove(ctx context.Context, s *igdService, ext uint16) error {

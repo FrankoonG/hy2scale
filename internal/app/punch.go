@@ -181,7 +181,10 @@ type punchManager struct {
 }
 
 func newPunchManager(a *App) *punchManager {
-	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
+	// UPnP mappings carry a tag of this node (stable across restarts): a
+	// cleanup never removes another instance's on the same LAN address
+	tag := sha256.Sum256([]byte("hy2scale portmap " + a.store.Get().NodeID))
+	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog, Instance: hex.EncodeToString(tag[:4])}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
 	a.node.SetPunchHandler(m.serve)
 	a.node.SetReflectHandler(m.serveReflect)
 	return m
@@ -843,17 +846,26 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 func (m *punchManager) watch(ctx context.Context) {
 	// permanent UPnP mappings an earlier run left (routers taking only
 	// permanent leases keep them when a run ends without deleting them)
-	if !m.a.store.Get().PunchNoPortMap {
-		go func() {
-			n, err := m.pm.CleanupStale(ctx)
-			if n > 0 {
-				log.Printf("[punch] removed %d stale permanent port mapping(s) of an earlier run", n)
+	// (and those a failed delete left behind since): at start, then every
+	// half hour
+	go func() {
+		for {
+			if !m.a.store.Get().PunchNoPortMap {
+				n, err := m.pm.CleanupStale(ctx)
+				if n > 0 {
+					log.Printf("[punch] removed %d stale permanent port mapping(s)", n)
+				}
+				if err != nil {
+					debugLog("[punch] stale port mappings: %v", err) // most routers have no UPnP
+				}
 			}
-			if err != nil {
-				debugLog("[punch] stale port mappings: %v", err) // most routers have no UPnP
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Minute):
 			}
-		}()
-	}
+		}
+	}()
 	for {
 		has := false
 		for _, c := range m.a.store.Get().Clients {
@@ -931,7 +943,12 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 	if err != nil {
 		return
 	}
-	r, ok := m.refl.Serve(req)
+	r, ok := punch.Reply{}, false
+	if _, source := streamSource(stream); !m.gate.AdmitReflect(source) {
+		r, ok = punch.Reply{Reason: punch.ErrRefused.Error(), Why: "busy"}, true
+	} else {
+		r, ok = m.refl.Serve(req)
+	}
 	if !ok {
 		r = punch.Reply{Reason: "bad_request"}
 	}

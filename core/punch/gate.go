@@ -28,8 +28,14 @@ type Gate struct {
 	// BirthdayEvery: a requester's birthday attempts: one per BirthdayEvery
 	// after a burst of 2 (default 1 min)
 	BirthdayEvery time.Duration
+	// ReflectEvery, ReflectBurst: reflector requests (probe_token,
+	// probe_result, probe_back) from one source: one per ReflectEvery
+	// after a burst of ReflectBurst (default 250 ms, 32)
+	ReflectEvery time.Duration
+	ReflectBurst int
 
 	bdKeys   map[string]*gateKey
+	reflKeys map[string]*gateKey
 	mu       sync.Mutex
 	active   int
 	birthday int
@@ -148,6 +154,46 @@ func (g *Gate) evictLocked(now time.Time, every time.Duration, burst int) bool {
 		delete(g.keys, oldest)
 	}
 	return len(g.keys) < gateMaxKeys
+}
+
+// AdmitReflect reports whether a reflector request from source may be
+// served (its rate).
+func (g *Gate) AdmitReflect(source string) bool {
+	every, burst := g.ReflectEvery, g.ReflectBurst
+	if every <= 0 {
+		every = 250 * time.Millisecond
+	}
+	if burst <= 0 {
+		burst = 32
+	}
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reflKeys == nil {
+		g.reflKeys = make(map[string]*gateKey)
+	}
+	k := g.reflKeys[source]
+	if k == nil {
+		if len(g.reflKeys) >= gateMaxKeys {
+			for name, other := range g.reflKeys {
+				if refill(other.tokens, other.at, now, every, burst) >= float64(burst) {
+					delete(g.reflKeys, name)
+				}
+			}
+			if len(g.reflKeys) >= gateMaxKeys {
+				return false
+			}
+		}
+		k = &gateKey{tokens: float64(burst), at: now}
+		g.reflKeys[source] = k
+	}
+	k.tokens = refill(k.tokens, k.at, now, every, burst)
+	k.at = now
+	if k.tokens < 1 {
+		return false
+	}
+	k.tokens--
+	return true
 }
 
 // AdmitBirthday takes a slot for a birthday attempt of requester key (as

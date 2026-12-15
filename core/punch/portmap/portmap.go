@@ -49,6 +49,11 @@ type Options struct {
 	// PMPPort and SSDPPort replace the well-known ports 5351 (PCP and
 	// NAT-PMP) and 1900 (SSDP), for tests.
 	PMPPort, SSDPPort uint16
+	// Instance tags this run's owner, the same across restarts (e.g. from
+	// a node's id), short: its UPnP mappings carry it and CleanupStale
+	// removes only its own (and untagged ones of earlier versions). Several
+	// instances on one LAN address must use different tags.
+	Instance string
 }
 
 // Client maps ports on the default gateway. Safe for concurrent use.
@@ -68,8 +73,8 @@ func New(o Options) *Client {
 // CleanupStale deletes the permanent UPnP mappings earlier runs on this
 // host left behind (a router taking only permanent leases keeps them when a
 // run ends without deleting them): UDP, to this host's LAN address, with
-// this package's description (or the one earlier versions used), none of a
-// live lease. It returns how many it deleted. Call it at startup.
+// this package's description (this Instance's, or an untagged one of an
+// earlier version), none of a live lease. It returns how many it deleted. Call it at startup.
 func (c *Client) CleanupStale(ctx context.Context) (int, error) {
 	if !c.enabled(UPnP) {
 		return 0, nil
@@ -446,6 +451,9 @@ func (c *Client) findIGD(ctx context.Context, src, gw netip.Addr) (*igd, error) 
 	g, err := discoverIGD(ctx, src, gw, c.ssdpPort())
 	if err != nil {
 		return nil, err
+	}
+	if c.o.Instance != "" {
+		g.desc = mappingDesc + " " + c.o.Instance
 	}
 	c.mu.Lock()
 	c.igds[gw] = g
