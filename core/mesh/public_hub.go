@@ -158,8 +158,15 @@ func (hub *laneHub) run() {
 			if errors.Is(err, ErrNostrRateLimited) {
 				message = "rate limited"
 			}
+			if errors.Is(err, ErrNostrAuthRequired) {
+				message = "requires authentication"
+			}
 			hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{Error: message})
-			hub.owner.noteLaneResult(hub.endpoint, false, time.Now())
+			if errors.Is(err, ErrNostrAuthRequired) {
+				hub.owner.noteUnusable(hub.endpoint, time.Now())
+			} else {
+				hub.owner.noteLaneResult(hub.endpoint, false, time.Now())
+			}
 		}
 		timer := time.NewTimer(delay + rand.N(delay/2))
 		select {
