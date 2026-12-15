@@ -378,8 +378,10 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	position := 0
 	punching := make(map[DeviceID]time.Time)
 	gossiped := make(map[DeviceID]gossipNote) // what this plane last passed on, per member
-	var lastRecord Record                     // the own record a presence of this plane carried last
-	var nextRecord time.Time                  // when the full own record is due again
+	started := time.Now()
+	var lastRecord Record    // the own record a presence of this plane carried last
+	var nextRecord time.Time // when the full own record is due again
+	var lastRooms []string   // the room list the last full presence carried
 	forceRecord := true
 	if public {
 		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
@@ -469,16 +471,22 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		// the first presence, a change, a peer newly seen, every
 		// presenceRecordMin-presenceRecordMax; otherwise only the device names it (its
 		// length would otherwise tell the device on every presence)
-		sent := record
-		if !forceRecord && record == lastRecord && now.Before(nextRecord) {
+		sent, sentRooms := record, rooms
+		if !forceRecord && record == lastRecord && slices.Equal(rooms, lastRooms) && now.Before(nextRecord) {
+			// a bare presence on a node room: the device id only, no room
+			// list either (a device in many rooms would otherwise send larger
+			// presences than any other); receivers keep the last full one's
 			sent = Record{Device: record.Device}
+			if !public {
+				sentRooms = nil
+			}
 		} else {
 			// due again at a random point of presenceRecordMin-presenceRecordMax:
 			// no device keeps a phase of its own
-			lastRecord, forceRecord = record, false
+			lastRecord, lastRooms, forceRecord = record, slices.Clone(rooms), false
 			nextRecord = now.Add(durationBetween(presenceRecordMin, presenceRecordMax))
 		}
-		message := memberMessage{Record: sent, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
+		message := memberMessage{Record: sent, Time: millis, Rooms: sentRooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, sentRooms, lanes, caps)),
 			Caps: caps, Busy: busy}
 		// the public addresses ride with the full record on a node room
 		// (a presence without their proof leaves the known ones as they are;
@@ -498,10 +506,19 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		}
 		// about a second, at no fixed beat
 		delay := durationBetween(presenceEveryMin, presenceEveryMax)
+		if !public && len(peers) == 0 {
+			// alone in this node room (a gateway's room, say): seldom; a
+			// member arriving announces itself and is answered at once
+			delay = durationBetween(presenceAloneMin, presenceAloneMax)
+		}
 		if public {
 			// a member-help stream exists only to get two members a direct
-			// path: it keeps the punching pace while it lasts
-			delay = plane.publicPresenceDelay(punchingHere || plane.assisted, time.Now())
+			// path: it keeps the punching pace for a while, then the
+			// presences' (no direct path may come of it)
+			delay = plane.publicPresenceDelay(punchingHere || plane.assisted && time.Since(started) < memberHelpFast, time.Now())
+			if plane.assisted && time.Since(started) >= memberHelpFast {
+				delay = durationBetween(presenceEveryMin, presenceEveryMax)
+			}
 		}
 		// between presences on a public plane, member help is still asked
 		// for (and an assisted stream checked) at its own pace; a relay
@@ -627,7 +644,11 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 		if forward.ProofTag == nil {
 			forward.ProofTag = &frame.Sender
 		}
-		current.announced[member.Device] = roomAnnouncement{nodes: message.Rooms, time: message.Time, message: forward}
+		nodes := message.Rooms
+		if len(nodes) == 0 && message.Record.bare() {
+			nodes = current.announced[member.Device].nodes // a bare presence: the rooms stay as last told
+		}
+		current.announced[member.Device] = roomAnnouncement{nodes: nodes, time: message.Time, message: forward}
 	}
 	previous := plane.presence[member.Device]
 	if member.Device != "" && message.ProofTag == nil && message.Time > previous.time {
@@ -660,6 +681,9 @@ const (
 	presenceEveryMin  = 5 * time.Second
 	presenceEveryMax  = 10 * time.Second
 	presenceTTL       = 25 * time.Second
+	presenceAloneMin  = 20 * time.Second // alone in a node room
+	presenceAloneMax  = 30 * time.Second
+	memberHelpFast    = 10 * time.Second // a member-help stream's punching pace lasts this long
 	presenceRecordMin = 20 * time.Second
 	presenceRecordMax = 40 * time.Second
 )

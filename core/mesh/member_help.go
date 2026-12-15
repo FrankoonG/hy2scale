@@ -44,7 +44,8 @@ type memberHelpStream struct {
 func (stream *memberHelpStream) Tag() Tag { return stream.local }
 
 func (stream *memberHelpStream) check(plane *relay) {
-	if time.Since(stream.started) < 30*time.Second {
+	// it punches for memberHelpFast; a few seconds later it must have done
+	if time.Since(stream.started) < memberHelpLife {
 		return
 	}
 	current := plane.current
@@ -54,7 +55,47 @@ func (stream *memberHelpStream) check(plane *relay) {
 		stream.hop.memberHelpPeerLocked(stream.route.helper, stream.helperTag)
 	current.mu.Unlock()
 	if active == nil || !helpLive {
+		if active == nil {
+			// no direct path came of it: asked again later, later each time
+			current.mu.Lock()
+			current.noteHelpFailedLocked(stream.route.peer, time.Now())
+			current.mu.Unlock()
+		}
 		stream.stop()
+	}
+}
+
+// Member help that brought no direct path is asked again for the same peer
+// after helpRetryFirst, doubling up to helpRetryMax: a pair that cannot
+// punch does not keep a help stream (and its punching pace) going for good.
+const (
+	memberHelpLife = 15 * time.Second // a help stream lasts this long without a direct path
+	helpRetryFirst = 30 * time.Second
+	helpRetryMax   = 10 * time.Minute
+)
+
+type helpRetry struct {
+	until    time.Time
+	failures int
+}
+
+func (current *network) noteHelpFailedLocked(peer DeviceID, now time.Time) {
+	if current.helpRetry == nil {
+		current.helpRetry = make(map[DeviceID]helpRetry)
+	}
+	retry := current.helpRetry[peer]
+	if now.Sub(retry.until) > helpRetryMax {
+		retry.failures = 0
+	}
+	retry.until = now.Add(min(helpRetryMax, helpRetryFirst<<min(retry.failures, 8)))
+	retry.failures++
+	current.helpRetry[peer] = retry
+	if len(current.helpRetry) > 2*MaxMembers {
+		for known := range current.helpRetry {
+			if !current.memberLocked(known) {
+				delete(current.helpRetry, known)
+			}
+		}
 	}
 }
 
@@ -246,8 +287,10 @@ func (plane *relay) requestMemberHelp() {
 		return
 	}
 	var routes []memberHelpRoute
+	now := time.Now()
 	for peer := range current.membership.State().Members {
-		if peer <= current.device || !current.memberLocked(peer) || current.memberHelpPresentLocked(peer) {
+		if peer <= current.device || !current.memberLocked(peer) || current.memberHelpPresentLocked(peer) ||
+			now.Before(current.helpRetry[peer].until) {
 			continue
 		}
 		for helper, live := range plane.presence {
