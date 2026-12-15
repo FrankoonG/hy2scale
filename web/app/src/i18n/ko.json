@@ -844,6 +844,7 @@
   "punch.state.connected": "펀칭됨",
   "punch.state.failed": "펀칭 실패",
   "punch.state.waiting": "펀칭 재시도 대기",
+  "punch.reason.busy": "대상이 바쁨, 잠시 후 다시 시도",
   "punch.reason.refused": "대상이 거부함 (홀 펀칭 허용이 꺼져 있을 수 있음)",
   "punch.reason.peer_error": "대상이 펀칭 준비 중 오류",
   "punch.reason.peer_no_reflector": "대상의 리플렉터에 연결할 수 없음",

@@ -891,6 +891,7 @@
   "punch.state.connected": "已打洞",
   "punch.state.failed": "打洞失败",
   "punch.state.waiting": "等待重试打洞",
+  "punch.reason.busy": "目标繁忙，请稍后重试",
   "punch.reason.refused": "目标拒绝（可能未开启“接受打洞直连”）",
   "punch.reason.peer_error": "目标准备打洞时出错",
   "punch.reason.peer_no_reflector": "目标的反射节点不可达",

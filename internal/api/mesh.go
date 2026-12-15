@@ -121,7 +121,21 @@ func (s *Server) meshList(w http.ResponseWriter, r *http.Request) {
 	if v == nil {
 		v = []mesh.NetworkView{}
 	}
-	writeJSON(w, v)
+	// host_conflict: why this host keeps a network's data plane off (its
+	// range overlaps an address or route the host already has)
+	type view struct {
+		mesh.NetworkView
+		HostConflict string `json:"host_conflict,omitempty"`
+	}
+	var refused map[string]string
+	if m := s.app.Mesh(); m != nil {
+		refused = m.DataPlaneRefused()
+	}
+	out := make([]view, 0, len(v))
+	for _, network := range v {
+		out = append(out, view{NetworkView: network, HostConflict: refused[network.ID]})
+	}
+	writeJSON(w, out)
 }
 
 func (s *Server) meshAdd(w http.ResponseWriter, op func(*mesh.Controller) (string, error)) {
