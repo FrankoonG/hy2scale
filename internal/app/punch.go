@@ -29,6 +29,7 @@ import (
 
 	hyclient "github.com/apernet/hysteria/core/v2/client"
 
+	coreclient "github.com/FrankoonG/hy2scale/core/client"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/punch"
 	"github.com/FrankoonG/hy2scale/core/punch/portmap"
@@ -581,11 +582,32 @@ type punchDial struct {
 	res      *punch.Result
 }
 
-// punchTLS is the TLS check of a dial: for a punched route whose target
-// signalled its certificate, that certificate is pinned (the entry's own
-// insecure / CA settings are for its configured addresses); otherwise tls
-// is left as the entry sets it.
+// punchTLS is the TLS check of a dial: for a punched route, ApplyPunchPin;
+// nil for other addresses (tls as the entry sets it).
 type punchTLS func(tls *hyclient.TLSConfig)
+
+// ApplyPunchPin adds the punched route's pin to tls, set up from entry cl
+// as for its configured addresses. The pin (the certificate's SHA-256 its
+// target signalled) is a check on top: an insecure entry is held to the
+// pin alone, an entry verifying (its CA, else the system's) still verifies
+// chain and name, the name being the entry's SNI or its first configured
+// address's host (not the virtual punch address).
+func ApplyPunchPin(tls *hyclient.TLSConfig, cl ClientEntry, pin string) {
+	tls.VerifyPeerCertificate = pinCert(pin)
+	if tls.InsecureSkipVerify {
+		return
+	}
+	tls.ServerName = cl.SNI
+	if tls.ServerName != "" {
+		return
+	}
+	for _, a := range cl.AllAddrs() {
+		if !IsPunchAddr(a) {
+			tls.ServerName = coreclient.ServerName("", extractPrimaryAddr(a))
+			return
+		}
+	}
+}
 
 func (p punchTLS) apply(tls *hyclient.TLSConfig) {
 	if p != nil {
@@ -604,14 +626,14 @@ func (a *App) dialTarget(ctx context.Context, cl ClientEntry, dialAddr string) (
 	if err != nil {
 		return nil, nil, "", nil, nil, err
 	}
-	var pin punchTLS
-	if h := pd.res.CertSHA256; h != "" {
-		pin = func(tls *hyclient.TLSConfig) {
-			tls.InsecureSkipVerify = true // replaced by the pin
-			tls.RootCAs = nil
-			tls.VerifyPeerCertificate = pinCert(h)
-		}
+	// every target of the current protocol tells its certificate: without
+	// it the answer is not one to send this entry's password to
+	h := pd.res.CertSHA256
+	if h == "" {
+		pd.res.Close()
+		return nil, nil, "", nil, nil, a.punch.fail(dialAddr, cl.Advanced, errors.New("no_pin: the target told no certificate"))
 	}
+	pin := punchTLS(func(tls *hyclient.TLSConfig) { ApplyPunchPin(tls, cl, h) })
 	return pd.addr, pd.factory, pd.password, pin, func(up bool) {
 		if up {
 			a.punch.connected(dialAddr, pd.res)
