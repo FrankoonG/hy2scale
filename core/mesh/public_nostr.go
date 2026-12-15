@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/url"
 	"slices"
 	"strconv"
@@ -98,7 +100,10 @@ type NostrLane struct {
 	mu       sync.Mutex
 	retryAt  time.Time
 	delay    time.Duration
-	crypto   NostrCrypto
+	// flooded: when and how long the last flood put reconnecting off
+	floodAt    time.Time
+	floodDelay time.Duration
+	crypto     NostrCrypto
 }
 
 var _ Lane = (*NostrLane)(nil)
@@ -139,6 +144,24 @@ func (lane *NostrLane) cooldown() error {
 		return fmt.Errorf("%w: retry in %s", ErrNostrRateLimited, remaining.Round(time.Millisecond))
 	}
 	return nil
+}
+
+// flooded: a connection to this relay ended for what the relay poured into
+// it; reconnecting waits a minute, doubling up to 30 while it keeps doing
+// so (a relay cannot make this device read its budget every few seconds).
+func (lane *NostrLane) flooded() {
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	now := time.Now()
+	if lane.floodDelay == 0 || now.Sub(lane.floodAt) > time.Hour {
+		lane.floodDelay = time.Minute
+	} else {
+		lane.floodDelay = min(2*lane.floodDelay, 30*time.Minute)
+	}
+	lane.floodAt = now
+	if until := now.Add(lane.floodDelay); until.After(lane.retryAt) {
+		lane.retryAt = until
+	}
 }
 
 func (lane *NostrLane) rateLimited() error {
@@ -204,13 +227,14 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	if wire == nil {
 		return nil, errors.New("nostr dialer returned no connection")
 	}
+	nostrBudgets(lane.crypto)
 	lifetime, stop := context.WithCancel(context.Background())
 	conn := &nostrConn{
 		lane: lane, wire: wire, limits: limits, stop: stop, done: make(chan struct{}), lifetime: lifetime,
 		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1), watchGate: make(chan struct{}, 1),
 		topics: make(map[string]bool), acks: make(map[string]chan error), clients: make(map[string][2][32]byte),
 		keys: make(map[string]nostrKeyRole), pending: make(map[string]chan error),
-		correspondents: make(map[string]map[string]time.Time),
+		correspondents: make(map[string]map[string]time.Time), newKeys: rate.NewLimiter(nostrConnRate, nostrConnBurst),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -287,6 +311,7 @@ type nostrConn struct {
 	once               sync.Once
 	terminal, closeErr error
 	okMisses           atomic.Int32
+	newKeys            *rate.Limiter // this connection's share of the ECDH budget
 
 	mu             sync.Mutex
 	topics         map[string]bool
@@ -298,6 +323,7 @@ type nostrConn struct {
 	correspondents map[string]map[string]time.Time // topic -> client keys seen -> when
 	pending        map[string]chan error           // REQs waiting for EOSE, by subscription
 	retry          *time.Timer
+	replied        map[string]time.Time // topic/client key -> last NIP-46 reply
 	uselessFrom    time.Time
 	uselessBytes   int
 	retryDelay     time.Duration
@@ -683,31 +709,60 @@ func (conn *nostrConn) anyOpen() bool {
 }
 
 // Conversation keys. Anyone who knows a topic's public key (the "p" of its
-// events) can send requests from fresh keys, each costing an ECDH before its
-// MAC can fail. So: a key is kept only once a frame under it authenticated
-// (or for this device's own publishes), in a process-wide cache that drops
-// the least recently used, which junk never enters and cannot evict; an
-// author not yet known costs from a node-wide budget, generous enough that
-// a burst of junk leaves room for a new member (CPU stays bounded: an ECDH
-// is about 0.15 ms).
+// events) can send requests from fresh keys, each costing an ECDH, and can
+// make them MAC-valid (it computes the same ECDH): neither a key nor a valid
+// MAC says "member". So keys live in tiers, process-wide, each dropping its
+// least recently used: pinned (an author the room authenticated, and this
+// device's own keys), repeated (an author whose MAC passed twice), and a
+// small probation tier for every other key computed (MAC failed or passed
+// once; a key replayed with junk content then costs no new ECDH). A flood of
+// fresh keys churns probation only.
+//
+// An author not yet known costs an ECDH from two budgets: its connection's
+// (a relay flooding one connection spends only that one's) within the
+// node's, both sized by the ECDH cost measured on this device (at most a
+// tenth of a core; a slow CPU gets a smaller budget).
+var nostrConversations = conversationTiers{
+	pinned: newConversationCache(4096), repeated: newConversationCache(1024), probation: newConversationCache(1024),
+}
+
 var (
-	nostrConversations = newConversationCache(4096)
-	nostrNewKeys       = rate.NewLimiter(100, 200)
+	nostrBudgetOnce            sync.Once
+	nostrNewKeys               *rate.Limiter
+	nostrConnRate              rate.Limit
+	nostrConnBurst, nostrBurst int
 )
+
+// nostrBudgets sizes the ECDH budgets from the measured cost of one.
+func nostrBudgets(crypto NostrCrypto) {
+	nostrBudgetOnce.Do(func() {
+		var secret, peer [32]byte
+		secret[31], peer = 1, [32]byte{0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98}
+		start := time.Now()
+		const samples = 4
+		for range samples {
+			_, _ = nip44Conversation(crypto, secret, peer)
+		}
+		cost := max(time.Since(start)/samples, 10*time.Microsecond)
+		node := min(100, max(10, float64(100*time.Millisecond)/float64(cost)))
+		nostrNewKeys = rate.NewLimiter(rate.Limit(node), int(2*node))
+		nostrConnRate, nostrConnBurst, nostrBurst = rate.Limit(node/3), int(2*node/3), int(2*node)
+	})
+}
 
 func conversationIndex(secret, theirs [32]byte) [32]byte {
 	return sha256.Sum256(append(append([]byte(domain+"nip44-index/"), secret[:]...), theirs[:]...))
 }
 
 // conversation: the NIP-44 key between our secret and their key; known when
-// it came from the cache. A fresh key (our own publish) is kept at once; any
-// other is kept by remember, once a frame under it has authenticated.
+// it came from the cache. A fresh key (our own publish) is pinned at once;
+// any other enters probation, moving up as its frames authenticate.
 func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) (key [32]byte, known, ok bool) {
 	index := conversationIndex(secret, theirs)
 	if key, ok := nostrConversations.get(index); ok {
 		return key, true, true
 	}
-	if !fresh && !nostrNewKeys.Allow() {
+	if !fresh && !(conn.newKeys.Allow() && nostrNewKeys.Allow()) {
 		return key, false, false
 	}
 	key, err := nip44Conversation(conn.lane.crypto, secret, theirs)
@@ -715,9 +770,50 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) (key [3
 		return key, false, false
 	}
 	if fresh {
-		nostrConversations.put(index, key)
+		nostrConversations.pin(index, key)
+	} else {
+		nostrConversations.probation.put(&conversationEntry{index: index, key: key})
 	}
 	return key, false, true
+}
+
+type conversationTiers struct {
+	pinned, repeated, probation *conversationCache
+}
+
+func (tiers conversationTiers) get(index [32]byte) ([32]byte, bool) {
+	for _, tier := range []*conversationCache{tiers.pinned, tiers.repeated, tiers.probation} {
+		if entry := tier.get(index); entry != nil {
+			return entry.key, true
+		}
+	}
+	return [32]byte{}, false
+}
+
+// valid: a frame under index passed its MAC; twice, and the key moves up.
+func (tiers conversationTiers) valid(index, key [32]byte) {
+	if tiers.pinned.get(index) != nil || tiers.repeated.get(index) != nil {
+		return
+	}
+	entry := tiers.probation.take(index)
+	if entry == nil {
+		entry = &conversationEntry{index: index, key: key}
+	}
+	if entry.valid++; entry.valid >= 2 {
+		tiers.repeated.put(entry)
+	} else {
+		tiers.probation.put(entry)
+	}
+}
+
+// pin: the room authenticated a frame of this key's author (or it is ours).
+func (tiers conversationTiers) pin(index, key [32]byte) {
+	if tiers.pinned.get(index) != nil {
+		return
+	}
+	tiers.repeated.take(index)
+	tiers.probation.take(index)
+	tiers.pinned.put(&conversationEntry{index: index, key: key})
 }
 
 // conversationCache: a bounded map, least recently used out.
@@ -730,31 +826,44 @@ type conversationCache struct {
 
 type conversationEntry struct {
 	index, key [32]byte
+	valid      int // frames under it whose MAC passed
 }
 
 func newConversationCache(limit int) *conversationCache {
 	return &conversationCache{limit: limit, order: list.New(), items: make(map[[32]byte]*list.Element)}
 }
 
-func (cache *conversationCache) get(index [32]byte) ([32]byte, bool) {
+func (cache *conversationCache) get(index [32]byte) *conversationEntry {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	element, ok := cache.items[index]
 	if !ok {
-		return [32]byte{}, false
+		return nil
 	}
 	cache.order.MoveToFront(element)
-	return element.Value.(*conversationEntry).key, true
+	return element.Value.(*conversationEntry)
 }
 
-func (cache *conversationCache) put(index, key [32]byte) {
+func (cache *conversationCache) take(index [32]byte) *conversationEntry {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if element, ok := cache.items[index]; ok {
+	element, ok := cache.items[index]
+	if !ok {
+		return nil
+	}
+	cache.order.Remove(element)
+	delete(cache.items, index)
+	return element.Value.(*conversationEntry)
+}
+
+func (cache *conversationCache) put(entry *conversationEntry) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if element, ok := cache.items[entry.index]; ok {
 		cache.order.MoveToFront(element)
 		return
 	}
-	cache.items[index] = cache.order.PushFront(&conversationEntry{index, key})
+	cache.items[entry.index] = cache.order.PushFront(entry)
 	for cache.order.Len() > cache.limit {
 		oldest := cache.order.Back()
 		cache.order.Remove(oldest)
@@ -805,11 +914,17 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if to != "" && known && nostrDecodeHex(peer[:], to) && peer != clientKey {
 		author, authorKey, recipient = topicSecret, topicKey, peer
 	}
+	return conn.sendEvent(ctx, author, authorKey, recipient, []byte(base64.StdEncoding.EncodeToString(data)))
+}
+
+// sendEvent publishes a kind-24133 event from author to recipient, its
+// content plaintext encrypted with NIP-44, and waits for the relay's OK.
+func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipient [32]byte, plaintext []byte) error {
 	conversation, _, ok := conn.conversation(author, recipient, true)
 	if !ok {
 		return errNostrKey
 	}
-	content, err := NIP44Encrypt([]byte(base64.StdEncoding.EncodeToString(data)), conversation)
+	content, err := NIP44Encrypt(plaintext, conversation)
 	if err != nil {
 		return err
 	}
@@ -904,6 +1019,9 @@ func (conn *nostrConn) read(ctx context.Context) {
 			continue // an oversized message (anyone may publish one) is dropped
 		}
 		if err != nil {
+			if errors.Is(err, errWSDiscardBudget) {
+				conn.lane.flooded()
+			}
 			conn.finish(err)
 			return
 		}
@@ -1019,6 +1137,7 @@ func (conn *nostrConn) useless(size int) bool {
 	over := conn.uselessBytes > nostrUselessBudget
 	conn.mu.Unlock()
 	if over {
+		conn.lane.flooded()
 		conn.finish(errNostrUseless)
 	}
 	return over
@@ -1089,7 +1208,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		return
 	}
 	if !known {
-		nostrConversations.put(conversationIndex(secret, author), conversation)
+		nostrConversations.valid(conversationIndex(secret, author), conversation)
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(string(plain))
 	if err != nil || len(data) > NostrPayloadLimit {
@@ -1102,10 +1221,18 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 }
 
 // NoteCorrespondent: the room authenticated a frame from client key from on
-// topic: replies to it may go from the topic key.
+// topic: replies to it may go from the topic key, and its conversation key
+// is pinned (a member's: no flood of outsider keys evicts it).
 func (conn *nostrConn) NoteCorrespondent(topic, from string) {
-	if from == "" {
+	var author [32]byte
+	if from == "" || !nostrDecodeHex(author[:], from) {
 		return
+	}
+	if topicSecret, _, err := nostrTopicKey(conn.lane.crypto, topic); err == nil {
+		index := conversationIndex(topicSecret, author)
+		if key, ok := nostrConversations.get(index); ok {
+			nostrConversations.pin(index, key)
+		}
 	}
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
@@ -1120,7 +1247,68 @@ func (conn *nostrConn) NoteCorrespondent(topic, from string) {
 	if len(seen) >= 256 {
 		clear(seen)
 	}
-	seen[from] = time.Now()
+	_, known := seen[from]
+	now := time.Now()
+	seen[from] = now
+	if conn.replyDueLocked(topic, from, !known, now) {
+		time.AfterFunc(200*time.Millisecond+mathrand.N(1300*time.Millisecond), func() { conn.reply(topic, from) })
+	}
+}
+
+// NIP-46 replies. A bunker answers every request; one that never does is a
+// pattern of its own. So a member's request gets the topic key's reply now
+// and then: its first request (a new client key), then about one in eight,
+// at most one per correspondent every nostrReplyGap, from the one device
+// whose own client key ranks first for that requester (by a hash) among the
+// client keys the room authenticated on the topic lately. Only members the
+// room authenticated are answered (an outsider cannot make devices publish).
+const (
+	nostrReplyGap    = 30 * time.Second
+	nostrReplyRecent = 5 * time.Minute
+)
+
+func (conn *nostrConn) replyDueLocked(topic, from string, first bool, now time.Time) bool {
+	key := topic + "/" + from
+	if now.Sub(conn.replied[key]) < nostrReplyGap || !first && mathrand.N(8) != 0 {
+		return false
+	}
+	own, ok := conn.clients[topic]
+	if !ok {
+		return false
+	}
+	rank := func(client string) [32]byte {
+		return sha256.Sum256([]byte(domain + "nip46-reply/" + client + "/" + from))
+	}
+	mine := rank(hex.EncodeToString(own[1][:]))
+	for client, seen := range conn.correspondents[topic] {
+		if client != from && now.Sub(seen) < nostrReplyRecent {
+			if other := rank(client); bytes.Compare(other[:], mine[:]) < 0 {
+				return false
+			}
+		}
+	}
+	if conn.replied == nil || len(conn.replied) >= 1024 {
+		conn.replied = make(map[string]time.Time)
+	}
+	conn.replied[key] = now
+	return true
+}
+
+// reply: the topic key's answer to client key to, a NIP-46 response.
+func (conn *nostrConn) reply(topic, to string) {
+	var peer [32]byte
+	if conn.failure() != nil || !nostrDecodeHex(peer[:], to) {
+		return
+	}
+	topicSecret, topicKey, err := nostrTopicKey(conn.lane.crypto, topic)
+	if err != nil {
+		return
+	}
+	id := make([]byte, 4+mathrand.N(13))
+	rand.Read(id)
+	ctx, cancel := context.WithTimeout(conn.lifetime, nostrTimeout)
+	defer cancel()
+	_ = conn.sendEvent(ctx, topicSecret, topicKey, peer, fmt.Appendf(nil, `{"id":"%x","result":"ack"}`, id))
 }
 
 func nostrDecodeHex(destination []byte, value string) bool {
