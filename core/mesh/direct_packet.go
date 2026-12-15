@@ -45,8 +45,9 @@ const (
 	directProbeData = 250 * time.Millisecond
 	// idle (chosen, no data): every directProbeIdle to directProbeIdleMax,
 	// sparse like a QUIC connection's keepalives
-	directProbeIdle    = 4 * time.Second
-	directProbeIdleMax = 8 * time.Second
+	directProbeIdle    = 8 * time.Second
+	directProbeIdleMax = 16 * time.Second
+	directControlSize  = 63                                 // the path's own control datagrams: 63 or 64 bytes
 	directSeenTTL      = 2*directProbeIdleMax + time.Second // an idle path counts as seen this long after an answer
 	directProbeStandby = 15 * time.Second
 	directDataRecent   = 2 * time.Second  // data written within: the data cadence
@@ -294,14 +295,16 @@ func directAAD(sender, recipient Tag) []byte {
 // write sends one packet of kind: [kind][data][padding][padding length 2],
 // sealed. Data (member-link envelopes, room QUIC packets) and control frames
 // go as they are, like a QUIC connection's; the path's own probes, answers,
-// challenges, proofs and retirements take a small, acknowledgement-like size
-// (member_shape.go).
+// challenges, proofs and retirements take one of two acknowledgement-like
+// datagram lengths (directControlSize).
 func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
 	pad := 0
 	switch kind {
 	case directData, directRoom, directControl:
 	default:
-		pad = smallSize(max(len(data), 1)) - len(data)
+		// one of two lengths, like a QUIC acknowledgement's datagram
+		target := directControlSize + randomBelow(2)
+		pad = max(0, target-(path.aead.Overhead()+1+len(data)+2))
 	}
 	return path.writePadded(remote, kind, data, pad)
 }
