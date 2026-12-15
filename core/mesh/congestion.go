@@ -383,58 +383,77 @@ func (link *memberLink) servePair(stream *quic.Stream, device DeviceID) {
 	}
 }
 
-// pairPersistEvery: a member's records are stored at most this often (the
-// last one when it comes sooner): each is a write of the configuration.
-const pairPersistEvery = time.Minute
+// A member's records are stored at most pairPersistBurst at once, then one
+// per pairPersistEvery (the latest when more come): each is a write of the
+// configuration.
+const (
+	pairPersistEvery = time.Minute
+	pairPersistBurst = 3
+)
 
 type pairSaves struct {
 	mu      sync.Mutex
-	last    map[string]time.Time
-	pending map[string]CongestionRecord
+	members map[string]*pairSave
+}
+
+type pairSave struct {
+	tokens  float64
+	at      time.Time
+	pending *CongestionRecord // due when a token is back
+}
+
+func (save *pairSave) refill(now time.Time) {
+	save.tokens = min(pairPersistBurst, save.tokens+now.Sub(save.at).Seconds()/pairPersistEvery.Seconds())
+	save.at = now
 }
 
 // persistPair stores a member's record (as pair.Receive) received from it,
-// at most once per pairPersistEvery per member.
+// within the member's write budget.
 func (manager *Manager) persistPair(network string, device DeviceID, record CongestionRecord) {
 	key := network + "/" + string(device)
 	saves := &manager.pairSaves
 	now := time.Now()
 	saves.mu.Lock()
-	if saves.last == nil {
-		saves.last, saves.pending = make(map[string]time.Time), make(map[string]CongestionRecord)
+	if saves.members == nil {
+		saves.members = make(map[string]*pairSave)
 	}
-	for other, at := range saves.last {
-		if now.Sub(at) >= pairPersistEvery {
-			if _, waiting := saves.pending[other]; !waiting {
-				delete(saves.last, other)
-			}
+	for other, idle := range saves.members {
+		if idle.refill(now); idle.pending == nil && idle.tokens >= pairPersistBurst {
+			delete(saves.members, other)
 		}
 	}
-	if _, waiting := saves.pending[key]; waiting {
-		saves.pending[key] = record.clone() // the write already due takes this one
+	save := saves.members[key]
+	if save == nil {
+		save = &pairSave{tokens: pairPersistBurst, at: now}
+		saves.members[key] = save
+	}
+	received := record.clone()
+	if save.pending != nil {
+		save.pending = &received // the write already due takes this one
 		saves.mu.Unlock()
 		return
 	}
-	if wait := pairPersistEvery - now.Sub(saves.last[key]); !saves.last[key].IsZero() && wait > 0 {
-		saves.pending[key] = record.clone()
+	if save.tokens >= 1 {
+		save.tokens--
 		saves.mu.Unlock()
-		time.AfterFunc(wait, func() {
-			saves.mu.Lock()
-			due, ok := saves.pending[key]
-			delete(saves.pending, key)
-			saves.last[key] = time.Now()
-			saves.mu.Unlock()
-			if ok {
-				manager.writePair(network, device, due)
-			}
-		})
+		manager.writePair(network, device, received)
 		return
 	}
-	saves.last[key] = now
+	save.pending = &received
+	wait := time.Duration((1 - save.tokens) * float64(pairPersistEvery))
 	saves.mu.Unlock()
-	manager.writePair(network, device, record)
+	time.AfterFunc(wait, func() {
+		saves.mu.Lock()
+		due := save.pending
+		save.pending = nil
+		save.refill(time.Now())
+		save.tokens = max(0, save.tokens-1)
+		saves.mu.Unlock()
+		if due != nil {
+			manager.writePair(network, device, *due)
+		}
+	})
 }
-
 func (manager *Manager) writePair(network string, device DeviceID, record CongestionRecord) {
 	if persist := manager.pairPersist.Load(); persist != nil {
 		received := record.clone()
