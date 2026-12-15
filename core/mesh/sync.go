@@ -372,6 +372,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	tag := stream.Tag()
 	position := 0
 	punching := make(map[DeviceID]time.Time)
+	gossiped := make(map[DeviceID]gossipNote) // what this plane last passed on, per member
 	if public {
 		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
 		defer publicBusy.Delete(plane)
@@ -397,16 +398,31 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		if !public {
 			records = current.snapshotLocked()
 		}
+		// passed on: a member's record when it changed or gossipRecordEvery
+		// went by, its announcement from another room when newer and
+		// gossipAnnounceEvery went by (inside onlineTTL): an idle room
+		// carries little more than the presences
+		now := time.Now()
 		for range min(4, len(records)) {
 			member := records[position%len(records)]
 			position = (position + 1) % len(records)
-			if member.Device != current.device {
-				message := memberMessage{Record: member}
-				if announcement := current.announced[member.Device]; len(announcement.nodes) != 0 && time.Since(time.UnixMilli(announcement.time)) < onlineTTL {
-					gossip = append(gossip, announcement.message)
-				}
-				gossip = append(gossip, message)
+			if member.Device == current.device {
+				continue
 			}
+			note := gossiped[member.Device]
+			if announcement := current.announced[member.Device]; len(announcement.nodes) != 0 && time.Since(time.UnixMilli(announcement.time)) < onlineTTL &&
+				announcement.time > note.announced && now.Sub(note.announcedAt) >= gossipAnnounceEvery {
+				gossip = append(gossip, announcement.message)
+				note.announced, note.announcedAt = announcement.time, now
+			}
+			if member != note.record || now.Sub(note.recordAt) >= gossipRecordEvery {
+				gossip = append(gossip, memberMessage{Record: member})
+				note.record, note.recordAt = member, now
+			}
+			gossiped[member.Device] = note
+		}
+		if len(gossiped) > 2*MaxMembers {
+			clear(gossiped)
 		}
 		current.mu.Unlock()
 		slices.Sort(rooms)
@@ -575,4 +591,19 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 			current.mergeLocked(member)
 		}
 	}
+}
+
+// Gossip pacing (the presence loop): a member's record is passed on again
+// after gossipRecordEvery unless it changed; an announcement it made in
+// another room after gossipAnnounceEvery (well inside onlineTTL).
+const (
+	gossipRecordEvery   = 5 * time.Second
+	gossipAnnounceEvery = 2 * time.Second
+)
+
+type gossipNote struct {
+	record      Record
+	recordAt    time.Time
+	announced   int64 // the announcement's time passed on last
+	announcedAt time.Time
 }

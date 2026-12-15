@@ -186,7 +186,7 @@ func (link *memberLink) reachableLocked(device DeviceID) bool {
 	defer link.steer.mu.Unlock()
 	if dest := link.steer.dests[device]; dest != nil {
 		for id, st := range dest.routes {
-			if (strings.HasPrefix(id, RouteMember+":") || strings.HasPrefix(id, RouteCustom+":")) && !st.ack.IsZero() && now.Sub(st.ack) < probeFresh {
+			if (strings.HasPrefix(id, RouteMember+":") || strings.HasPrefix(id, RouteCustom+":")) && !st.ack.IsZero() && now.Sub(st.ack) < st.freshFor() {
 				return true
 			}
 		}
