@@ -16,11 +16,15 @@ import (
 // The requester key must be an authenticated identity: a name a request
 // merely carries can be changed at every request.
 type Gate struct {
-	// Active: requests punching at once (default 16). A requester holding
-	// none may take any free slot; one holding some takes another only
-	// while more than half are free (and within PerKey and PerSource): a
-	// few requesters never hold every slot, it takes as many identities.
+	// Active: requesters punching at once, one slot each (default 16):
+	// filling them takes Active identities. Beyond its first a requester
+	// takes up to PerKey slots from a pool of Active/4 of its own, so the
+	// gate serves at most Active + Active/4 requests at once.
 	Active int
+	// SourceEvery: one source address (a node, or a gateway with its users)
+	// asks at most once per SourceEvery (default 1 s) after a burst of
+	// Active/2 (at least PerSource): it never takes the node-wide rate alone
+	SourceEvery time.Duration
 	// PerSource: requests of requesters already punching from one source
 	// address (default 8); requesters new to the gate may go on up to three
 	// quarters of Active from one source (users behind one gateway).
@@ -43,8 +47,11 @@ type Gate struct {
 
 	bdKeys   map[string]*gateKey
 	reflKeys map[string]*gateKey
+	srcRate  map[string]*gateKey
 	mu       sync.Mutex
 	active   int
+	first    int // slots of requesters' first requests
+	extra    int // slots beyond a requester's first
 	birthday int
 	sources  map[string]int
 	keys     map[string]*gateKey
@@ -101,7 +108,7 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		g.total = refill(g.total, g.totalAt, now, totalEvery, 2*active)
 	}
 	g.totalAt = now
-	if g.active >= active || g.total < 1 {
+	if g.total < 1 {
 		return nil, false
 	}
 	k := g.keys[key]
@@ -112,11 +119,31 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 	if k != nil && k.tokens < 1 {
 		return nil, false
 	}
-	if k != nil && k.active > 0 {
-		if k.active >= perKey || active-g.active <= active/2 || g.sources[source] >= perSource {
+	extra := k != nil && k.active > 0
+	switch {
+	case extra && (k.active >= perKey || g.extra >= max(active/4, 1) || g.sources[source] >= perSource):
+		return nil, false
+	case !extra && (g.first >= active || g.sources[source] >= max(perSource, active*3/4)):
+		return nil, false
+	}
+	srcEvery, srcBurst := g.SourceEvery, max(active/2, perSource)
+	if srcEvery <= 0 {
+		srcEvery = time.Second
+	}
+	if g.srcRate == nil {
+		g.srcRate = make(map[string]*gateKey)
+	}
+	sr := g.srcRate[source]
+	if sr == nil {
+		if len(g.srcRate) >= gateMaxKeys && !evictIdle(g.srcRate, now, srcEvery, srcBurst) {
 			return nil, false
 		}
-	} else if g.sources[source] >= max(perSource, active*3/4) {
+		sr = &gateKey{tokens: float64(srcBurst), at: now}
+		g.srcRate[source] = sr
+	}
+	sr.tokens = refill(sr.tokens, sr.at, now, srcEvery, srcBurst)
+	sr.at = now
+	if sr.tokens < 1 {
 		return nil, false
 	}
 	if k == nil {
@@ -126,9 +153,15 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		k = &gateKey{tokens: float64(burst), at: now}
 		g.keys[key] = k
 	}
+	sr.tokens--
 	k.tokens--
 	k.active++
 	g.active++
+	if extra {
+		g.extra++
+	} else {
+		g.first++
+	}
 	g.total--
 	g.sources[source]++
 	var once sync.Once
@@ -136,13 +169,37 @@ func (g *Gate) Admit(source, key string) (release func(), ok bool) {
 		once.Do(func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			k.active--
+			if k.active--; k.active > 0 {
+				g.extra--
+			} else {
+				g.first--
+			}
 			g.active--
 			if g.sources[source]--; g.sources[source] <= 0 {
 				delete(g.sources, source)
 			}
 		})
 	}, true
+}
+
+// evictIdle makes room in a full rate table: entries back to a full burst
+// go, else the one idle the longest.
+func evictIdle(m map[string]*gateKey, now time.Time, every time.Duration, burst int) bool {
+	var oldest string
+	var oldestAt time.Time
+	for name, k := range m {
+		if refill(k.tokens, k.at, now, every, burst) >= float64(burst) {
+			delete(m, name)
+			continue
+		}
+		if oldest == "" || k.at.Before(oldestAt) {
+			oldest, oldestAt = name, k.at
+		}
+	}
+	if len(m) >= gateMaxKeys && oldest != "" {
+		delete(m, oldest)
+	}
+	return len(m) < gateMaxKeys
 }
 
 // evictLocked makes room in a full key table: requesters whose rate is
