@@ -83,6 +83,9 @@ type NostrLaneOptions struct {
 	FetchRelayLimits bool
 	// RootCAs, if set, replaces the system roots for wss (tests).
 	RootCAs *x509.CertPool
+	// Crypto is the secp256k1 the lane signs, derives keys and computes
+	// NIP-44 conversation keys with; nil: core/nostrcrypto (btcec).
+	Crypto NostrCrypto
 }
 
 type NostrLane struct {
@@ -92,6 +95,7 @@ type NostrLane struct {
 	mu       sync.Mutex
 	retryAt  time.Time
 	delay    time.Duration
+	crypto   NostrCrypto
 }
 
 var _ Lane = (*NostrLane)(nil)
@@ -109,13 +113,16 @@ func NewNostrLane(endpoint string, options NostrLaneOptions) (*NostrLane, error)
 		(parsed.Hostname() == "localhost" || parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "::1")) {
 		return nil, errors.New("nostr relay requires wss outside loopback")
 	}
+	if options.Crypto == nil {
+		options.Crypto = defaultNostrCrypto
+	}
 	if options.Dial == nil {
 		roots := options.RootCAs
 		options.Dial = func(ctx context.Context, endpoint string) (NostrWire, error) {
 			return dialNostrWebSocketWith(ctx, endpoint, roots)
 		}
 	}
-	lane := &NostrLane{endpoint: endpoint, options: options}
+	lane := &NostrLane{endpoint: endpoint, options: options, crypto: options.Crypto}
 	if options.FetchRelayLimits {
 		lane.info = newNostrInfo(*parsed)
 	}
@@ -376,7 +383,7 @@ func (conn *nostrConn) clientKeyLocked(topic string) ([32]byte, [32]byte, error)
 	if pair, ok := conn.clients[topic]; ok {
 		return pair[0], pair[1], nil
 	}
-	secret, public, err := newNostrClientKey()
+	secret, public, err := newNostrClientKey(conn.lane.crypto)
 	if err != nil {
 		return secret, public, err
 	}
@@ -392,7 +399,7 @@ func (conn *nostrConn) clientKeyLocked(topic string) ([32]byte, [32]byte, error)
 func (conn *nostrConn) subKeysLocked(topics []string) ([]string, error) {
 	var keys []string
 	for _, topic := range topics {
-		_, topicKey, err := NostrTopicKey(topic)
+		_, topicKey, err := nostrTopicKey(conn.lane.crypto, topic)
 		if err != nil {
 			return nil, err
 		}
@@ -651,7 +658,7 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) ([32]by
 	if !fresh && !conn.newKeys.Allow() {
 		return key, false
 	}
-	key, err := NIP44ConversationKey(secret, theirs)
+	key, err := nip44Conversation(conn.lane.crypto, secret, theirs)
 	if err != nil {
 		return key, false
 	}
@@ -689,7 +696,7 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if err := conn.lane.cooldown(); err != nil {
 		return err
 	}
-	topicSecret, topicKey, err := NostrTopicKey(topic)
+	topicSecret, topicKey, err := nostrTopicKey(conn.lane.crypto, topic)
 	if err != nil {
 		return err
 	}
@@ -721,7 +728,7 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 		Tags: [][]string{{"p", hex.EncodeToString(recipient[:])}}, Content: content,
 	}
 	id := event.digest()
-	signature, err := NostrSign(author, id)
+	signature, err := conn.lane.crypto.Sign(author, id)
 	if err != nil {
 		return err
 	}
@@ -931,7 +938,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	if event.ID != hex.EncodeToString(id[:]) {
 		return
 	}
-	topicSecret, topicKey, err := NostrTopicKey(role.topic)
+	topicSecret, topicKey, err := nostrTopicKey(conn.lane.crypto, role.topic)
 	if err != nil {
 		return
 	}

@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/FrankoonG/hy2scale/core/mesh"
+	"github.com/FrankoonG/hy2scale/core/nostrcrypto"
 	"github.com/FrankoonG/hy2scale/core/publist"
 )
 
@@ -172,7 +173,7 @@ func newMeshPublicLane(endpoint mesh.PublicEndpoint) (mesh.Lane, error) {
 		return mesh.NewMQTTLane(endpoint.Address)
 	case mesh.PublicNostr:
 		return mesh.NewNostrLane(endpoint.Address, mesh.NostrLaneOptions{
-			NewSigner: newNostrSigner, Verify: verifyNostrSignature, FetchRelayLimits: true,
+			NewSigner: newNostrSigner, Verify: verifyNostrSignature, FetchRelayLimits: true, Crypto: nostrcrypto.Crypto{},
 		})
 	default:
 		return nil, fmt.Errorf("unsupported public rendezvous lane kind %q", endpoint.Kind)

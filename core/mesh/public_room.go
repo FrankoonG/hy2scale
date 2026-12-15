@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"math/big"
 	mathrand "math/rand/v2"
 	"sync"
 	"time"
@@ -53,25 +52,13 @@ func publicFrameSizeValid(size int) bool {
 	return size >= publicFrameMin && size <= publicFrameMax
 }
 
-// secp256k1's field prime; a topic name is an x-coordinate on the curve
-// y² = x³ + 7.
-var secp256k1P, _ = new(big.Int).SetString("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f", 16)
-
-// publicTopicName lifts material to a valid x-only public key: hashed again
-// until x < p and x³ + 7 is a square mod p (two tries on average).
+// publicTopicName: material hashed again until it is a valid x-only public
+// key (two tries on average; the curve check is the Nostr crypto's).
 func publicTopicName(material [32]byte) string {
-	exponent := new(big.Int).Rsh(new(big.Int).Sub(secp256k1P, big.NewInt(1)), 1)
-	for {
-		x := new(big.Int).SetBytes(material[:])
-		if x.Cmp(secp256k1P) < 0 {
-			value := new(big.Int).Exp(x, big.NewInt(3), secp256k1P)
-			value.Add(value, big.NewInt(7)).Mod(value, secp256k1P)
-			if value.Sign() == 0 || new(big.Int).Exp(value, exponent, secp256k1P).Cmp(big.NewInt(1)) == 0 {
-				return hex.EncodeToString(material[:])
-			}
-		}
+	for !defaultNostrCrypto.ValidX(material) {
 		material = sha256.Sum256(material[:])
 	}
+	return hex.EncodeToString(material[:])
 }
 
 func publicLaneMaterial(scope RendezvousScope, period int64, label string) [32]byte {
