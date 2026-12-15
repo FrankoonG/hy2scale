@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -84,7 +85,30 @@ func NewMQTTLane(endpoint string, options ...MQTTLaneOptions) (*MQTTLane, error)
 		tls: config, gate: make(chan struct{}, 1)}, nil
 }
 
+// mqttTopicWords and mqttTopicLeaves make a room's topic (64 hex digits) an
+// ordinary looking MQTT topic path: place/id/leaf, as home automation and
+// telemetry publish. The payloads stay binary: on a broker the traffic is
+// recognisable as encrypted, not as anything in particular.
+var (
+	mqttTopicWords = []string{"home", "office", "garden", "kitchen", "garage", "lab", "shop", "studio",
+		"room", "hall", "porch", "attic", "cellar", "yard", "barn", "shed", "dev", "node", "devices", "sensors",
+		"site", "unit", "tele", "station", "farm", "boat", "car", "flat", "house", "cabin", "plant", "rack"}
+	mqttTopicLeaves = []string{"status", "state", "data", "events", "telemetry", "sensor", "config", "update",
+		"report", "info", "notify", "log", "metrics", "reading", "value", "feed"}
+)
+
+// mqttWireTopic: the broker topic of a lane topic.
+func mqttWireTopic(name string) string {
+	raw, err := hex.DecodeString(name)
+	if err != nil || len(raw) != 32 {
+		return name
+	}
+	id := strconv.FormatUint(binary.BigEndian.Uint64(raw[8:16])>>16, 36)
+	return mqttTopicWords[int(raw[0])%len(mqttTopicWords)] + "/" + id + "/" + mqttTopicLeaves[int(raw[1])%len(mqttTopicLeaves)]
+}
+
 func (lane *MQTTLane) Open(ctx context.Context, topic LaneTopic) (LaneSession, error) {
+	topic.Name = mqttWireTopic(topic.Name)
 	if !validMQTTTopic(topic.Name) {
 		return nil, errors.New("invalid MQTT topic")
 	}

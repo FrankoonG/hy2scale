@@ -29,8 +29,10 @@ func openPublicWebSocket(stream io.ReadWriter, endpoint *url.URL, subprotocol st
 	var entropy [16]byte
 	rand.Read(entropy[:])
 	key := base64.StdEncoding.EncodeToString(entropy[:])
+	// the upgrade a Go WebSocket client (gorilla/websocket's default dialer)
+	// sends: Go's User-Agent, no Origin, no extensions; nothing claims a
+	// browser the Go TLS handshake would contradict
 	request := &http.Request{Method: "GET", URL: endpoint, Host: endpoint.Host, Header: http.Header{}}
-	setBrowserHeaders(request.Header)
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Upgrade", "websocket")
 	request.Header.Set("Sec-WebSocket-Version", "13")
@@ -61,17 +63,6 @@ func openPublicWebSocket(stream io.ReadWriter, endpoint *url.URL, subprotocol st
 	}
 	source.Reader = stream
 	return &publicWebSocket{reader: reader, writer: stream, limit: limit}, nil
-}
-
-// browserUserAgent: requests to relays and brokers look like a browser's
-// rather than carrying Go's default (or no) User-Agent.
-const browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
-func setBrowserHeaders(header http.Header) {
-	header.Set("User-Agent", browserUserAgent)
-	header.Set("Accept-Language", "en-US,en;q=0.9")
-	header.Set("Cache-Control", "no-cache")
-	header.Set("Pragma", "no-cache")
 }
 
 func wsHasToken(values []string, token string) bool {

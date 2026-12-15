@@ -12,32 +12,34 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	mathrand "math/rand/v2"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/time/rate"
 )
 
-// Nostr carries rendezvous frames as ephemeral events shaped like NIP-46
-// (remote signing) traffic: kind 24133, one "p" tag naming the topic (64 hex
-// characters, like a public key) and content laid out and padded like a
-// NIP-44 v2 payload. A device keeps one WebSocket per relay and one
-// subscription on it, whose "#p" filter lists every topic it watches; a
-// changed set is sent again under the same subscription id (it replaces the
-// filter). Events are signed with a throwaway key per topic per connection.
+// Nostr carries rendezvous frames as NIP-59 gift wraps, the shape private
+// messages take: kind 1059, one "p" tag naming the recipient (the topic, a
+// valid x-only public key), a fresh key per event, created_at set back by up
+// to two days, content laid out and padded like a NIP-44 v2 payload. Every
+// member of a topic receives what any member sends, as the devices of one
+// user receive the messages wrapped for it. A device keeps one WebSocket per
+// relay; each topic has a subscription of its own
+// ({"kinds":[1059],"#p":[topic],"since":...}, as a messaging client
+// subscribes to its key), up to nostrMaxSubscriptions (or the relay's
+// advertised limit), after which topics share them; a changed set is sent
+// again under the same subscription id.
 const (
-	nostrFrameLimit   = 16 << 10
-	NostrPayloadLimit = 8 << 10
-	nostrTimeout      = 10 * time.Second
-	nostrKind         = 24133
-	nostrMaxTopics    = 64
-	nostrMaxInflight  = 32
-	nostrSenderRate   = 8 // events per second from one public key
-	nostrSenderBurst  = 32
-	nostrSenderTrack  = 1024
+	nostrFrameLimit       = 16 << 10
+	NostrPayloadLimit     = 8 << 10
+	nostrTimeout          = 10 * time.Second
+	nostrKind             = 1059
+	nostrWrapTweak        = 48 * time.Hour // created_at is up to this far back
+	nostrMaxSubscriptions = 8
+	nostrSlotTopics       = 24 // topics per subscription once they must share
+	nostrMaxInflight      = 32
 )
 
 var (
@@ -171,6 +173,7 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	if _, err := nostrOutboundFrame(limits, nostrRequest(sub, []string{strings.Repeat("0", 64)})); err != nil {
 		return nil, err
 	}
+	first := &nostrSub{id: sub}
 	wire, err := lane.options.Dial(ctx, lane.endpoint)
 	if errors.Is(err, ErrNostrRateLimited) {
 		return nil, lane.rateLimited()
@@ -183,10 +186,10 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	}
 	lifetime, stop := context.WithCancel(context.Background())
 	conn := &nostrConn{
-		lane: lane, wire: wire, sub: sub, limits: limits, stop: stop, done: make(chan struct{}),
-		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1),
-		topics: make(map[string]bool), signers: make(map[string]NostrSigner), acks: make(map[string]chan error),
-		senders: make(map[[32]byte]*rate.Limiter),
+		lane: lane, wire: wire, limits: limits, stop: stop, done: make(chan struct{}),
+		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1), subs: []*nostrSub{first},
+		topics: make(map[string]bool), acks: make(map[string]chan error),
+		pending: make(map[string]chan error),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -212,7 +215,9 @@ func nostrSubID() string {
 }
 
 func nostrRequest(sub string, topics []string) []any {
-	return []any{"REQ", sub, map[string]any{"kinds": []int{nostrKind}, "#p": topics, "since": time.Now().Unix()}}
+	// wraps are dated back by up to nostrWrapTweak: a messaging client asks
+	// for those of the last days (old ones are dropped by the rooms)
+	return []any{"REQ", sub, map[string]any{"kinds": []int{nostrKind}, "#p": topics, "since": time.Now().Add(-nostrWrapTweak - time.Hour).Unix()}}
 }
 
 type nostrEvent struct {
@@ -289,13 +294,17 @@ type nostrConn struct {
 	once               sync.Once
 	terminal, closeErr error
 
-	mu         sync.Mutex
-	topics     map[string]bool
-	subscribed bool
-	signers    map[string]NostrSigner
-	acks       map[string]chan error
-	pending    chan error // a REQ waiting for EOSE
-	senders    map[[32]byte]*rate.Limiter
+	mu      sync.Mutex
+	topics  map[string]bool
+	subs    []*nostrSub
+	acks    map[string]chan error
+	pending map[string]chan error // REQs waiting for EOSE, by subscription
+}
+
+type nostrSub struct {
+	id     string
+	topics []string // sorted
+	open   bool
 }
 
 func (conn *nostrConn) finish(err error) {
@@ -351,97 +360,139 @@ func (conn *nostrConn) write(ctx context.Context, frame []byte) error {
 	return nil
 }
 
+// nostrSlots: how many subscriptions a connection keeps (fewer when the relay
+// advertises fewer). Each topic gets one of its own, as a NIP-46 client
+// subscribes to its own key; past that, topics share them, up to
+// nostrSlotTopics each, and the least important topics are left out.
+func (conn *nostrConn) nostrSlots() int {
+	slots := nostrMaxSubscriptions
+	if limit := conn.limits.Subscriptions; limit != nil && *limit > 0 {
+		slots = min(slots, *limit)
+	}
+	return slots
+}
+
+// Watch subscribes to topics, given most important first. Topics a relay
+// cannot carry are left out; the connection never fails for their number.
 func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 	if err := conn.failure(); err != nil {
 		return err
 	}
-	if len(topics) > nostrMaxTopics {
-		return errors.New("too many nostr topics")
-	}
+	var valid []string
 	for _, topic := range topics {
-		if !nostrValidTopic(topic) {
-			return errors.New("invalid nostr topic")
+		if nostrValidTopic(topic) && !slices.Contains(valid, topic) {
+			valid = append(valid, topic)
 		}
 	}
+	slots := conn.nostrSlots()
+	valid = valid[:min(len(valid), slots*nostrSlotTopics)]
 	ctx, cancel := context.WithTimeout(ctx, nostrTimeout)
 	defer cancel()
-	topics = slices.Sorted(slices.Values(topics))
 	conn.mu.Lock()
-	for topic := range conn.topics {
-		if !slices.Contains(topics, topic) {
-			delete(conn.topics, topic)
-			delete(conn.signers, topic)
-		}
-	}
-	for _, topic := range topics {
-		conn.topics[topic] = true
-	}
-	subscribed := conn.subscribed
-	conn.mu.Unlock()
-	if len(topics) == 0 {
-		if !subscribed {
-			return nil
-		}
-		frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", conn.sub})
+	for len(conn.subs) < slots {
+		id, err := conn.limits.subscribe()
 		if err != nil {
+			conn.mu.Unlock()
 			return err
 		}
-		conn.mu.Lock()
-		conn.subscribed = false
-		conn.mu.Unlock()
-		return conn.write(ctx, frame)
+		conn.subs = append(conn.subs, &nostrSub{id: id})
 	}
-	frame, err := nostrOutboundFrame(conn.limits, nostrRequest(conn.sub, topics))
-	if err != nil {
-		return err
+	// keep each topic in its subscription; place new ones in the emptiest
+	before := make([][]string, len(conn.subs))
+	for index, sub := range conn.subs {
+		before[index] = slices.Clone(sub.topics)
+		sub.topics = slices.DeleteFunc(sub.topics, func(topic string) bool { return !slices.Contains(valid, topic) })
 	}
-	wait := make(chan error, 1)
-	conn.mu.Lock()
-	conn.pending = wait
+	for _, topic := range valid {
+		if conn.topics[topic] && slices.ContainsFunc(conn.subs, func(sub *nostrSub) bool { return slices.Contains(sub.topics, topic) }) {
+			continue
+		}
+		best := conn.subs[0]
+		for _, sub := range conn.subs[1:] {
+			if len(sub.topics) < len(best.topics) {
+				best = sub
+			}
+		}
+		best.topics = append(best.topics, topic)
+	}
+	for topic := range conn.topics {
+		if !slices.Contains(valid, topic) {
+			delete(conn.topics, topic)
+		}
+	}
+	for _, topic := range valid {
+		conn.topics[topic] = true
+	}
+	type change struct {
+		frame []byte
+		wait  chan error
+		sub   *nostrSub
+	}
+	var changes []change
+	for index, sub := range conn.subs {
+		slices.Sort(sub.topics)
+		if slices.Equal(sub.topics, before[index]) && (sub.open || len(sub.topics) == 0) {
+			continue
+		}
+		if len(sub.topics) == 0 {
+			if sub.open {
+				if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", sub.id}); err == nil {
+					changes = append(changes, change{frame: frame, sub: sub})
+				}
+				sub.open = false
+			}
+			continue
+		}
+		frame, err := nostrOutboundFrame(conn.limits, nostrRequest(sub.id, sub.topics))
+		for err != nil && len(sub.topics) > 1 {
+			// a relay with a small message limit carries fewer topics
+			sub.topics = sub.topics[:len(sub.topics)-1]
+			frame, err = nostrOutboundFrame(conn.limits, nostrRequest(sub.id, sub.topics))
+		}
+		if err != nil {
+			conn.mu.Unlock()
+			return err
+		}
+		wait := make(chan error, 1)
+		conn.pending[sub.id] = wait
+		changes = append(changes, change{frame, wait, sub})
+	}
 	conn.mu.Unlock()
 	defer func() {
 		conn.mu.Lock()
-		if conn.pending == wait {
-			conn.pending = nil
+		for _, item := range changes {
+			if item.wait != nil && conn.pending[item.sub.id] == item.wait {
+				delete(conn.pending, item.sub.id)
+			}
 		}
 		conn.mu.Unlock()
 	}()
-	if err := conn.write(ctx, frame); err != nil {
-		return err
-	}
-	select {
-	case err := <-wait:
-		if err != nil {
-			conn.finish(err)
+	for _, item := range changes {
+		if err := conn.write(ctx, item.frame); err != nil {
 			return err
 		}
-		conn.mu.Lock()
-		conn.subscribed = true
-		conn.mu.Unlock()
-		return nil
-	case <-conn.done:
-		return conn.failure()
-	case <-ctx.Done():
-		conn.finish(ctx.Err())
-		return ctx.Err()
 	}
-}
-
-func (conn *nostrConn) signer(topic string) (NostrSigner, error) {
-	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	if signer := conn.signers[topic]; signer != nil {
-		return signer, nil
+	for _, item := range changes {
+		if item.wait == nil {
+			continue
+		}
+		select {
+		case err := <-item.wait:
+			if err != nil {
+				conn.finish(err)
+				return err
+			}
+			conn.mu.Lock()
+			item.sub.open = true
+			conn.mu.Unlock()
+		case <-conn.done:
+			return conn.failure()
+		case <-ctx.Done():
+			conn.finish(ctx.Err())
+			return ctx.Err()
+		}
 	}
-	signer, err := conn.lane.options.NewSigner()
-	if err != nil {
-		return nil, err
-	}
-	if signer == nil {
-		return nil, errors.New("nostr signer factory returned no key")
-	}
-	conn.signers[topic] = signer
-	return signer, nil
+	return nil
 }
 
 func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) error {
@@ -466,13 +517,17 @@ func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) e
 	if err := conn.limits.publish(1, len(content)); err != nil {
 		return err
 	}
-	signer, err := conn.signer(topic)
+	// a gift wrap: a fresh key per event, created_at tweaked into the past
+	signer, err := conn.lane.options.NewSigner()
 	if err != nil {
 		return err
 	}
+	if signer == nil {
+		return errors.New("nostr signer factory returned no key")
+	}
 	key := signer.PublicKey()
 	event := nostrEvent{
-		PublicKey: hex.EncodeToString(key[:]), CreatedAt: time.Now().Unix(), Kind: nostrKind,
+		PublicKey: hex.EncodeToString(key[:]), CreatedAt: time.Now().Add(-mathrand.N(nostrWrapTweak)).Unix(), Kind: nostrKind,
 		Tags: [][]string{{"p", topic}}, Content: content,
 	}
 	id := event.digest()
@@ -528,14 +583,22 @@ func (conn *nostrConn) Recv(ctx context.Context) (LaneMessage, error) {
 	}
 }
 
-func (conn *nostrConn) settle(err error) {
+// settle answers the REQ of subscription sub waiting for EOSE.
+func (conn *nostrConn) settle(sub string, err error) {
 	conn.mu.Lock()
-	wait := conn.pending
-	conn.pending = nil
+	wait := conn.pending[sub]
+	delete(conn.pending, sub)
 	conn.mu.Unlock()
 	if wait != nil {
 		wait <- err
 	}
+}
+
+// ours: sub is one of this connection's subscriptions.
+func (conn *nostrConn) ours(sub string) bool {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return slices.ContainsFunc(conn.subs, func(item *nostrSub) bool { return item.id == sub })
 }
 
 func (conn *nostrConn) read(ctx context.Context) {
@@ -555,11 +618,11 @@ func (conn *nostrConn) read(ctx context.Context) {
 		}
 		switch nostrString(message[0]) {
 		case "EOSE":
-			if len(message) == 2 && nostrString(message[1]) == conn.sub {
-				conn.settle(nil)
+			if len(message) == 2 {
+				conn.settle(nostrString(message[1]), nil)
 			}
 		case "EVENT":
-			if len(message) == 3 && nostrString(message[1]) == conn.sub {
+			if len(message) == 3 && conn.ours(nostrString(message[1])) {
 				conn.receiveEvent(message[2])
 			}
 		case "OK":
@@ -567,12 +630,12 @@ func (conn *nostrConn) read(ctx context.Context) {
 				conn.receiveAck(message)
 			}
 		case "CLOSED":
-			if len(message) == 3 && nostrString(message[1]) == conn.sub {
+			if sub := nostrString(message[1]); len(message) == 3 && conn.ours(sub) {
 				err := ErrNostrRelayClosed
 				if nostrIsRateLimit(message[2]) {
 					err = conn.lane.rateLimited()
 				}
-				conn.settle(err)
+				conn.settle(sub, err)
 				conn.finish(err)
 				return
 			}
@@ -618,21 +681,11 @@ func (conn *nostrConn) receiveAck(message []json.RawMessage) {
 	ack <- err
 }
 
-// allowSender: a per public key budget, checked before the signature.
-func (conn *nostrConn) allowSender(key [32]byte) bool {
-	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	limiter := conn.senders[key]
-	if limiter == nil {
-		if len(conn.senders) >= nostrSenderTrack {
-			clear(conn.senders)
-		}
-		limiter = rate.NewLimiter(nostrSenderRate, nostrSenderBurst)
-		conn.senders[key] = limiter
-	}
-	return limiter.Allow()
-}
-
+// receiveEvent hands on the content of an event for a watched topic. The
+// event's signature is not checked: every wrap has a fresh key (a key says
+// nothing about a sender), the relay checks signatures, and the room
+// authenticates each frame (AES-GCM, microseconds) before anything else, so a
+// forged event costs this device less than verifying it would.
 func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	var event nostrEvent
 	if json.Unmarshal(raw, &event) != nil || event.Kind != nostrKind || event.CreatedAt <= 0 || len(event.Content) > nostrContentLimit {
@@ -652,7 +705,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	}
 	var key [32]byte
 	var signature [64]byte
-	if !nostrDecodeHex(key[:], event.PublicKey) || !nostrDecodeHex(signature[:], event.Signature) || !conn.allowSender(key) {
+	if !nostrDecodeHex(key[:], event.PublicKey) || !nostrDecodeHex(signature[:], event.Signature) {
 		return
 	}
 	id := event.digest()
@@ -660,7 +713,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		return
 	}
 	data, ok := nostrOpenContent(event.Content)
-	if !ok || !conn.lane.options.Verify(key, id, signature) {
+	if !ok {
 		return
 	}
 	select {
