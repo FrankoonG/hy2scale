@@ -48,6 +48,7 @@ func readHostRoutes(host *ExitHost) error {
 // readNetlinkRoutes: false when netlink cannot be read (then /proc).
 func readNetlinkRoutes(host *ExitHost) bool {
 	read := false
+	nexthops := readNexthops()
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
 		data, err := syscall.NetlinkRIB(unix.RTM_GETROUTE, family)
 		if err != nil {
@@ -80,6 +81,13 @@ func readNetlinkRoutes(host *ExitHost) bool {
 					}
 				case unix.RTA_MULTIPATH:
 					gateways = append(gateways, multipathGateways(attr.Value)...)
+				case rtaNexthopID:
+					// a route through a nexthop object: its gateway
+					if len(attr.Value) >= 4 {
+						if gateway, ok := nexthops[binary.NativeEndian.Uint32(attr.Value)]; ok {
+							gateways = append(gateways, gateway)
+						}
+					}
 				}
 			}
 			if !destination.IsValid() {
@@ -102,8 +110,12 @@ func readNetlinkRoutes(host *ExitHost) bool {
 					host.addPrefix(netip.PrefixFrom(destination, int(rt.Dst_len)))
 				}
 			case unix.RTN_LOCAL:
+				// an address, or a whole prefix the host takes as its own
+				// (AnyIP: "local 2001:db8::/64 dev lo", proxy address pools)
 				if rt.Dst_len == uint8(destination.BitLen()) {
 					host.addAddr(destination)
+				} else if destination.Unmap().IsGlobalUnicast() {
+					host.addPrefix(netip.PrefixFrom(destination, int(rt.Dst_len)))
 				}
 			}
 		}
@@ -211,4 +223,93 @@ func parseRoutes6(host *ExitHost, data []byte) {
 		}
 		addRoute(host, netip.PrefixFrom(destination, int(bits)), next, flags)
 	}
+}
+
+// rtaNexthopID: RTA_NH_ID, a route's nexthop object (x/sys does not name it).
+const rtaNexthopID = 30
+
+// readNexthops: the gateways of the nexthop objects (ip nexthop), by id.
+func readNexthops() map[uint32]netip.Addr {
+	nexthops := map[uint32]netip.Addr{}
+	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
+		messages, err := dumpNexthops(family)
+		if err != nil {
+			continue
+		}
+		for _, message := range messages {
+			if message.Header.Type != unix.RTM_NEWNEXTHOP || len(message.Data) < unix.SizeofNhmsg {
+				continue
+			}
+			attrs := message.Data[unix.SizeofNhmsg:]
+			var id uint32
+			var gateway netip.Addr
+			for len(attrs) >= 4 {
+				length := int(binary.NativeEndian.Uint16(attrs))
+				kind := binary.NativeEndian.Uint16(attrs[2:]) & 0x3fff
+				if length < 4 || length > len(attrs) {
+					break
+				}
+				value := attrs[4:length]
+				switch kind {
+				case unix.NHA_ID:
+					if len(value) >= 4 {
+						id = binary.NativeEndian.Uint32(value)
+					}
+				case unix.NHA_GATEWAY:
+					gateway, _ = netip.AddrFromSlice(value)
+				}
+				attrs = attrs[min(len(attrs), (length+3)&^3):]
+			}
+			if id != 0 && gateway.IsValid() {
+				nexthops[id] = gateway
+			}
+		}
+	}
+	return nexthops
+}
+
+// dumpNexthops asks the kernel for every nexthop object of family: a dump
+// request with a full nhmsg header (syscall.NetlinkRIB sends a shorter one,
+// which strict kernels refuse for nexthops).
+func dumpNexthops(family int) ([]syscall.NetlinkMessage, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(fd)
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return nil, err
+	}
+	request := make([]byte, unix.SizeofNlMsghdr+unix.SizeofNhmsg)
+	binary.NativeEndian.PutUint32(request[0:], uint32(len(request)))
+	binary.NativeEndian.PutUint16(request[4:], unix.RTM_GETNEXTHOP)
+	binary.NativeEndian.PutUint16(request[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	binary.NativeEndian.PutUint32(request[8:], 1)
+	request[unix.SizeofNlMsghdr] = byte(family)
+	if err := unix.Sendto(fd, request, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return nil, err
+	}
+	var out []syscall.NetlinkMessage
+	buffer := make([]byte, 1<<16)
+	for range 1024 {
+		n, _, err := unix.Recvfrom(fd, buffer, 0)
+		if err != nil {
+			return out, err
+		}
+		// copied: the messages keep slices of it, the buffer is read again
+		messages, err := syscall.ParseNetlinkMessage(append([]byte(nil), buffer[:n]...))
+		if err != nil {
+			return out, err
+		}
+		for _, message := range messages {
+			switch message.Header.Type {
+			case unix.NLMSG_DONE:
+				return out, nil
+			case unix.NLMSG_ERROR:
+				return out, syscall.EINVAL
+			}
+			out = append(out, message)
+		}
+	}
+	return out, nil
 }
