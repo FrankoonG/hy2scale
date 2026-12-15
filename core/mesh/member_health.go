@@ -132,6 +132,11 @@ func (h *healthTrack) judge(now time.Time) {
 	}
 	switch {
 	case !judged:
+		// a sparsely probed path (a degraded one backing off) gets two
+		// answers and no loss in the window at most: that clears it
+		if h.degraded && len(answers) >= 2 && lost == 0 {
+			h.degraded = false
+		}
 	case lossy:
 		// lost probes count under load too: a line dropping a share of the
 		// packets keeps the route loaded enough to be excused otherwise
