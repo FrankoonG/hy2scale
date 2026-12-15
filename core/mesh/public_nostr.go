@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -206,8 +207,8 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 		lane: lane, wire: wire, limits: limits, stop: stop, done: make(chan struct{}), lifetime: lifetime,
 		inbox: make(chan LaneMessage, 256), writeGate: make(chan struct{}, 1), watchGate: make(chan struct{}, 1),
 		topics: make(map[string]bool), acks: make(map[string]chan error), clients: make(map[string][2][32]byte),
-		keys: make(map[string]nostrKeyRole), conversations: make(map[[64]byte][32]byte), pending: make(map[string]chan error),
-		correspondents: make(map[string]map[string]time.Time), newKeys: rate.NewLimiter(20, 40),
+		keys: make(map[string]nostrKeyRole), pending: make(map[string]chan error),
+		correspondents: make(map[string]map[string]time.Time),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -284,7 +285,6 @@ type nostrConn struct {
 	once               sync.Once
 	terminal, closeErr error
 	okMisses           atomic.Int32
-	newKeys            *rate.Limiter // conversation keys computed for new correspondents
 
 	mu             sync.Mutex
 	topics         map[string]bool
@@ -293,7 +293,6 @@ type nostrConn struct {
 	acks           map[string]chan error
 	clients        map[string][2][32]byte          // topic -> this connection's client key (secret, public)
 	keys           map[string]nostrKeyRole         // subscribed "p" -> role
-	conversations  map[[64]byte][32]byte           // (our key, their key) -> NIP-44 key
 	correspondents map[string]map[string]time.Time // topic -> client keys seen -> when
 	pending        map[string]chan error           // REQs waiting for EOSE, by subscription
 	retry          *time.Timer
@@ -643,32 +642,86 @@ func (conn *nostrConn) anyOpen() bool {
 	return slices.ContainsFunc(conn.subs, func(sub *nostrSub) bool { return sub.open })
 }
 
-// conversation: the NIP-44 key between our secret and their key (cached;
-// a new correspondent costs a scalar multiplication, rate limited).
-func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) ([32]byte, bool) {
-	var index [64]byte
-	copy(index[:32], secret[:])
-	copy(index[32:], theirs[:])
-	conn.mu.Lock()
-	key, ok := conn.conversations[index]
-	conn.mu.Unlock()
-	if ok {
-		return key, true
+// Conversation keys. Anyone who knows a topic's public key (the "p" of its
+// events) can send requests from fresh keys, each costing an ECDH before its
+// MAC can fail. So: a key is kept only once a frame under it authenticated
+// (or for this device's own publishes), in a process-wide cache that drops
+// the least recently used, which junk never enters and cannot evict; an
+// author not yet known costs from a node-wide budget, generous enough that
+// a burst of junk leaves room for a new member (CPU stays bounded: an ECDH
+// is about 0.15 ms).
+var (
+	nostrConversations = newConversationCache(4096)
+	nostrNewKeys       = rate.NewLimiter(100, 200)
+)
+
+func conversationIndex(secret, theirs [32]byte) [32]byte {
+	return sha256.Sum256(append(append([]byte(domain+"nip44-index/"), secret[:]...), theirs[:]...))
+}
+
+// conversation: the NIP-44 key between our secret and their key; known when
+// it came from the cache. A fresh key (our own publish) is kept at once; any
+// other is kept by remember, once a frame under it has authenticated.
+func (conn *nostrConn) conversation(secret, theirs [32]byte, fresh bool) (key [32]byte, known, ok bool) {
+	index := conversationIndex(secret, theirs)
+	if key, ok := nostrConversations.get(index); ok {
+		return key, true, true
 	}
-	if !fresh && !conn.newKeys.Allow() {
-		return key, false
+	if !fresh && !nostrNewKeys.Allow() {
+		return key, false, false
 	}
 	key, err := nip44Conversation(conn.lane.crypto, secret, theirs)
 	if err != nil {
-		return key, false
+		return key, false, false
 	}
-	conn.mu.Lock()
-	if len(conn.conversations) >= 1024 {
-		clear(conn.conversations)
+	if fresh {
+		nostrConversations.put(index, key)
 	}
-	conn.conversations[index] = key
-	conn.mu.Unlock()
-	return key, true
+	return key, false, true
+}
+
+// conversationCache: a bounded map, least recently used out.
+type conversationCache struct {
+	mu    sync.Mutex
+	limit int
+	order *list.List
+	items map[[32]byte]*list.Element
+}
+
+type conversationEntry struct {
+	index, key [32]byte
+}
+
+func newConversationCache(limit int) *conversationCache {
+	return &conversationCache{limit: limit, order: list.New(), items: make(map[[32]byte]*list.Element)}
+}
+
+func (cache *conversationCache) get(index [32]byte) ([32]byte, bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	element, ok := cache.items[index]
+	if !ok {
+		return [32]byte{}, false
+	}
+	cache.order.MoveToFront(element)
+	return element.Value.(*conversationEntry).key, true
+}
+
+func (cache *conversationCache) put(index, key [32]byte) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if element, ok := cache.items[index]; ok {
+		cache.order.MoveToFront(element)
+		return
+	}
+	cache.items[index] = cache.order.PushFront(&conversationEntry{index, key})
+	for cache.order.Len() > cache.limit {
+		oldest := cache.order.Back()
+		cache.order.Remove(oldest)
+		entry := oldest.Value.(*conversationEntry)
+		delete(cache.items, entry.index)
+		clear(entry.key[:])
+	}
 }
 
 func (conn *nostrConn) Publish(ctx context.Context, topic string, data []byte) error {
@@ -712,7 +765,7 @@ func (conn *nostrConn) PublishTo(ctx context.Context, topic, to string, data []b
 	if to != "" && known && nostrDecodeHex(peer[:], to) && peer != clientKey {
 		author, authorKey, recipient = topicSecret, topicKey, peer
 	}
-	conversation, ok := conn.conversation(author, recipient, true)
+	conversation, _, ok := conn.conversation(author, recipient, true)
 	if !ok {
 		return errNostrKey
 	}
@@ -902,9 +955,12 @@ func (conn *nostrConn) receiveAck(message []json.RawMessage) {
 
 // receiveEvent hands on the frame of an event for a watched topic: a request
 // to the topic key (decrypted with it), or a reply from the topic key to this
-// connection's client key. The signature is not checked: a key says nothing
-// about a sender here, NIP-44's MAC authenticates the content to a holder of
-// the topic key, and the room authenticates each frame before anything else.
+// connection's client key. Neither the signature nor NIP-44 says who sent
+// it: anyone who knows the topic's public key can sign a request and compute
+// its conversation key (ECDH with their own key); only the room's AES-GCM,
+// under the members' scope key, authenticates a frame. NIP-44's MAC tells
+// only that the content was not altered and that the conversation key is
+// worth keeping.
 func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	var event nostrEvent
 	if json.Unmarshal(raw, &event) != nil || event.Kind != nostrKind || event.CreatedAt <= 0 || len(event.Content) > nostrContentLimit {
@@ -953,13 +1009,16 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		}
 		secret, from = topicSecret, event.PublicKey
 	}
-	conversation, ok := conn.conversation(secret, author, false)
+	conversation, known, ok := conn.conversation(secret, author, false)
 	if !ok {
 		return
 	}
 	plain, err := NIP44Decrypt(event.Content, conversation)
 	if err != nil {
 		return
+	}
+	if !known {
+		nostrConversations.put(conversationIndex(secret, author), conversation)
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(string(plain))
 	if err != nil || len(data) > NostrPayloadLimit {

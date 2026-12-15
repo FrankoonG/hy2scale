@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/bits"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/chacha20"
@@ -127,7 +128,9 @@ func NIP44Encrypt(plaintext []byte, conversation [32]byte) (string, error) {
 // NIP44Decrypt opens a NIP-44 v2 payload (the MAC checked before anything
 // is decrypted).
 func NIP44Decrypt(payload string, conversation [32]byte) ([]byte, error) {
-	if len(payload) < 132 || len(payload) > 87472 || payload[0] == '#' {
+	// (Strict base64 still skips CR and LF: refused here, as other
+	// implementations do)
+	if len(payload) < 132 || len(payload) > 87472 || payload[0] == '#' || strings.ContainsAny(payload, "\r\n") {
 		return nil, errNIP44
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(payload)

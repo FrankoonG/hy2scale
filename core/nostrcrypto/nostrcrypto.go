@@ -5,6 +5,7 @@
 package nostrcrypto
 
 import (
+	"crypto/rand"
 	"errors"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -42,7 +43,13 @@ func (Crypto) Sign(secret, message [32]byte) ([64]byte, error) {
 	if err != nil {
 		return [64]byte{}, err
 	}
-	signature, err := schnorr.Sign(key, message[:])
+	// fresh auxiliary randomness (BIP-340's recommendation), as the node's
+	// other signer
+	var aux [32]byte
+	if _, err := rand.Read(aux[:]); err != nil {
+		return [64]byte{}, err
+	}
+	signature, err := schnorr.Sign(key, message[:], schnorr.CustomNonce(aux))
 	if err != nil {
 		return [64]byte{}, err
 	}
