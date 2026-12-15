@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -318,6 +319,9 @@ type meshRunKey struct {
 	prefix4, pref6 netip.Prefix
 }
 
+// localMemberSeq numbers this node's own memberships of its hub.
+var localMemberSeq atomic.Uint64
+
 // nodeMeshRoom joins rooms of this node's own hub in-process.
 type nodeMeshRoom struct {
 	ctx context.Context
@@ -326,7 +330,10 @@ type nodeMeshRoom struct {
 
 func (r nodeMeshRoom) Join(ctx context.Context, id mesh.RoomID) (mesh.MemberStream, error) {
 	local, remote := net.Pipe()
-	go r.hub.Serve(r.ctx, local)
+	// each membership of this node's own is an owner of its own: they never
+	// share one budget or one room's seats (a pipe shows no address)
+	owner := "local:" + strconv.FormatUint(localMemberSeq.Add(1), 10)
+	go r.hub.ServeAs(r.ctx, local, owner)
 	return mesh.JoinCoreRoom(ctx, id, remote)
 }
 
