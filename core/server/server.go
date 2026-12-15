@@ -85,7 +85,7 @@ func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyser
 			MaxStreamReceiveWindow:         8388608,
 			InitialConnectionReceiveWindow: 20971520,
 			MaxConnectionReceiveWindow:     20971520,
-			MaxIncomingStreams:             4096,
+			MaxIncomingStreams:             1024, // stock hysteria's (countable by any client); clients wait for a slot
 		},
 		Authenticator:    cfg.Auth,
 		Outbound:         ob,
