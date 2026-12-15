@@ -39,6 +39,7 @@ const (
 	stallSlowShare    = 0.5
 	stallCompare      = 5 * time.Minute
 	stallFirst        = 15 * time.Second
+	stallSettle       = 3 * time.Second // after a route change, no window counts
 	stallMax          = 5 * time.Minute
 	stallForget       = 10 * time.Minute // a route clean this long starts over
 )
@@ -104,7 +105,9 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		dest.stallCounts = make(map[*linkConn]stallCounters)
 	}
 	// the chosen route changed: losses of packets the previous one carried
-	// are still being declared; every window starts over after a second
+	// are still being declared (up to a retransmission timeout later: a line
+	// holding them back makes it late); every window starts over after
+	// stallSettle
 	if dest.chosen != dest.stallChosen {
 		dest.stallChosen, dest.stallSince = dest.chosen, now
 		for _, st := range dest.routes {
@@ -113,7 +116,7 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			st.stall.slow.reset()
 		}
 	}
-	settling := now.Sub(dest.stallSince) < time.Second
+	settling := now.Sub(dest.stallSince) < stallSettle
 	live := make(map[*linkConn]bool, len(conns))
 	for _, conn := range conns {
 		live[conn] = true

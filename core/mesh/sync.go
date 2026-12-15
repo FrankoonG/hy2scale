@@ -419,7 +419,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		}
 		// passed on: a member's record when it changed or gossipRecordEvery
 		// went by, its announcement from another room when newer and
-		// gossipAnnounceEvery went by (inside onlineTTL): an idle room
+		// gossipAnnounceEvery went by (inside presenceTTL): an idle room
 		// carries little more than the presences
 		now := time.Now()
 		for _, member := range records {
@@ -428,7 +428,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			}
 			note := gossiped[member.Device]
 			// not into a room the member is present in itself
-			if announcement := current.announced[member.Device]; len(announcement.nodes) != 0 && time.Since(time.UnixMilli(announcement.time)) < onlineTTL &&
+			if announcement := current.announced[member.Device]; len(announcement.nodes) != 0 && time.Since(time.UnixMilli(announcement.time)) < presenceTTL &&
 				announcement.time > note.announced && now.Sub(note.announcedAt) >= gossipAnnounceEvery &&
 				!plane.validPeerLocked(member.Device, plane.presence[member.Device].tag) {
 				gossip = append(gossip, announcement.message)
@@ -489,8 +489,16 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			lastRecord, forceRecord = record, false
 			nextRecord = now.Add(durationBetween(presenceRecordMin, presenceRecordMax))
 		}
-		send(memberMessage{Record: sent, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
-			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: caps, Busy: busy})
+		message := memberMessage{Record: sent, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
+			Caps: caps, Busy: busy}
+		// the public addresses ride with the full record on a node room
+		// (a presence without their proof leaves the known ones as they are;
+		// a change of them makes the next presence a full one), and always
+		// on a public plane (its punching wants them)
+		if public || !sent.bare() {
+			message.Public, message.PublicProof = addrs, ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs))
+		}
+		send(message)
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {
@@ -587,7 +595,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 				return
 			}
 		}
-		if message.Time < now.Add(-onlineTTL).UnixMilli() || message.Time > now.Add(onlineTTL).UnixMilli() {
+		if ttl := plane.presenceTTL(); message.Time < now.Add(-ttl).UnixMilli() || message.Time > now.Add(ttl).UnixMilli() {
 			return
 		}
 		public, ok := parseDevice(message.Record.Device)
@@ -638,10 +646,10 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	if member.Device != "" && message.ProofTag == nil && message.Time > previous.time {
 		plane.presence[member.Device] = presence{tag: frame.Sender, time: message.Time, seen: now}
 		busy := plane.public && message.Busy && plane.noteBusy(member.Device, now)
-		// a public plane's presences come a minute apart (longer than
-		// onlineTTL): answering each as from a member back after a while
+		// a public plane's presences come a minute apart (longer than its
+		// presence TTL): answering each as from a member back after a while
 		// made every presence draw one from every member
-		stale := onlineTTL
+		stale := plane.presenceTTL()
 		if plane.public {
 			stale = publicPresenceStale
 		}
@@ -651,7 +659,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 			default:
 			}
 		}
-		if now.UnixMilli()-member.LastSeen >= 60_000 || now.Sub(previous.seen) >= onlineTTL {
+		if now.UnixMilli()-member.LastSeen >= 60_000 || now.Sub(previous.seen) >= plane.presenceTTL() {
 			member.LastSeen = now.UnixMilli()
 			current.mergeLocked(member)
 		}
@@ -660,14 +668,18 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 
 // Gossip pacing (the presence loop): a member's record is passed on again
 // after gossipRecordEvery unless it changed; an announcement it made in
-// another room after gossipAnnounceEvery (well inside onlineTTL).
+// another room after gossipAnnounceEvery (well inside presenceTTL).
 const (
-	gossipRecordEvery   = 30 * time.Second
-	gossipAnnounceEvery = 2 * time.Second
-	// presences: every presenceEveryMin-presenceEveryMax (onlineTTL keeps
-	// two of them), the full own record every presenceRecordMin-presenceRecordMax
-	presenceEveryMin  = 1500 * time.Millisecond
-	presenceEveryMax  = 2500 * time.Millisecond
+	gossipRecordEvery   = 60 * time.Second
+	gossipAnnounceEvery = 8 * time.Second
+	// presences on a node room: every presenceEveryMin-presenceEveryMax; a
+	// member is present while its last presence is presenceTTL old at most
+	// (two and a half of the longest gap; one that leaves says so at once:
+	// the room tells its departure); the full own record every
+	// presenceRecordMin-presenceRecordMax
+	presenceEveryMin  = 5 * time.Second
+	presenceEveryMax  = 10 * time.Second
+	presenceTTL       = 25 * time.Second
 	presenceRecordMin = 20 * time.Second
 	presenceRecordMax = 40 * time.Second
 )
