@@ -283,12 +283,15 @@ func (current *network) serveFlowRequest(ctx context.Context, manager *Manager, 
 	}
 	allowed := current.cfg.Enabled && current.memberLocked(current.device) && validLocked() && sourceAllowed && targetAllowed
 	link := current.packetLink
+	exitLAN := current.cfg.AllowExitLAN
 	var flow Flow
 	if allowed && (link != nil || isExit || dnsHere) {
 		flow = Flow{current.id.RoomID, current.packetMemberLocked(device, ipv4), source.Addr(), target, protocol}
 	}
 	current.mu.Unlock()
-	if !allowed || (isExit && manager.Covers(target.Addr())) {
+	// an exit reaches neither its host nor the host's networks unless
+	// allowed (exit.go ExitTargetAllowed)
+	if !allowed || (isExit && (manager.Covers(target.Addr()) || !ExitTargetAllowed(target.Addr(), exitLAN))) {
 		wire.Write([]byte{0})
 		return
 	}

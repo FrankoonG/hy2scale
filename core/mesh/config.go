@@ -33,9 +33,13 @@ type NetworkConfig struct {
 	Enabled    bool             `yaml:"enabled" json:"enabled"`
 	AllowExit  bool             `yaml:"allow_exit,omitempty" json:"allow_exit"`
 	AllowRelay bool             `yaml:"allow_relay,omitempty" json:"allow_relay"`
-	DERP       []string         `yaml:"derp,omitempty" json:"derp"`
-	Exit       *ExitConfig      `yaml:"exit,omitempty" json:"exit"`
-	Members    []Record         `yaml:"members,omitempty" json:"-"`
+	// AllowExitLAN: as an exit, members' flows may also reach this host's
+	// networks (private, CGNAT, ULA) and the host's own addresses
+	// (ExitTargetAllowed). Off by default.
+	AllowExitLAN bool        `yaml:"allow_exit_lan,omitempty" json:"allow_exit_lan"`
+	DERP         []string    `yaml:"derp,omitempty" json:"derp"`
+	Exit         *ExitConfig `yaml:"exit,omitempty" json:"exit"`
+	Members      []Record    `yaml:"members,omitempty" json:"-"`
 	// MemberPaths: this device's settings for its paths to each member (by device).
 	MemberPaths map[string]MemberPathConfig `yaml:"member_paths,omitempty" json:"-"`
 	// MemberCongestion: the congestion records of this device's pairs with
