@@ -74,6 +74,7 @@ type Manager struct {
 	profile           atomic.Pointer[string] // this device's outbound BBR profile (Config.BBRProfile)
 	relayMode         atomic.Pointer[string] // Config.MemberRelay
 	pairPersist       atomic.Pointer[func(string, DeviceID, PairCongestion)]
+	pairSaves         pairSaves                                // when members' records were stored (congestion.go)
 	publicSelf        atomic.Pointer[[2]netip.Addr]            // this device's public IPv4, IPv6 (SetPublicAddrs)
 	exitHost          atomic.Pointer[func() (ExitHost, error)] // SetExitHost
 	birthday          birthdayGate

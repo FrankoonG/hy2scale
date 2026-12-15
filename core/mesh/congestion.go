@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/congestion"
@@ -365,6 +366,8 @@ func (link *memberLink) servePair(stream *quic.Stream, device DeviceID) {
 	}
 	current.mu.Lock()
 	allowed := link.peerAllowedLocked(device)
+	kept := current.pairs[device].Receive
+	changed := kept == nil || kept.Setting != record.Setting
 	accepted := allowed && current.acceptRecordLocked(record, time.Now())
 	network := current.id.RoomID.String()
 	current.mu.Unlock()
@@ -373,13 +376,66 @@ func (link *memberLink) servePair(stream *quic.Stream, device DeviceID) {
 		return
 	}
 	stream.Write([]byte{1})
-	if accepted {
+	// stored only when the setting changes (a newer version of the same one
+	// is kept in memory; the member sends it again on its next connection)
+	if accepted && changed {
 		link.manager.persistPair(network, device, record)
 	}
 }
 
-// persistPair stores a member's record (as pair.Receive) received from it.
+// pairPersistEvery: a member's records are stored at most this often (the
+// last one when it comes sooner): each is a write of the configuration.
+const pairPersistEvery = time.Minute
+
+type pairSaves struct {
+	mu      sync.Mutex
+	last    map[string]time.Time
+	pending map[string]CongestionRecord
+}
+
+// persistPair stores a member's record (as pair.Receive) received from it,
+// at most once per pairPersistEvery per member.
 func (manager *Manager) persistPair(network string, device DeviceID, record CongestionRecord) {
+	key := network + "/" + string(device)
+	saves := &manager.pairSaves
+	now := time.Now()
+	saves.mu.Lock()
+	if saves.last == nil {
+		saves.last, saves.pending = make(map[string]time.Time), make(map[string]CongestionRecord)
+	}
+	for other, at := range saves.last {
+		if now.Sub(at) >= pairPersistEvery {
+			if _, waiting := saves.pending[other]; !waiting {
+				delete(saves.last, other)
+			}
+		}
+	}
+	if _, waiting := saves.pending[key]; waiting {
+		saves.pending[key] = record.clone() // the write already due takes this one
+		saves.mu.Unlock()
+		return
+	}
+	if wait := pairPersistEvery - now.Sub(saves.last[key]); !saves.last[key].IsZero() && wait > 0 {
+		saves.pending[key] = record.clone()
+		saves.mu.Unlock()
+		time.AfterFunc(wait, func() {
+			saves.mu.Lock()
+			due, ok := saves.pending[key]
+			delete(saves.pending, key)
+			saves.last[key] = time.Now()
+			saves.mu.Unlock()
+			if ok {
+				manager.writePair(network, device, due)
+			}
+		})
+		return
+	}
+	saves.last[key] = now
+	saves.mu.Unlock()
+	manager.writePair(network, device, record)
+}
+
+func (manager *Manager) writePair(network string, device DeviceID, record CongestionRecord) {
 	if persist := manager.pairPersist.Load(); persist != nil {
 		received := record.clone()
 		go (*persist)(network, device, PairCongestion{Receive: &received})
