@@ -381,7 +381,7 @@ func (plane *relay) receivePunch(frame Frame) {
 	switch message[0] {
 	case punchRequest:
 		var req punch.Msg
-		if ordering >= 0 || json.Unmarshal(payload, &req) != nil || req.Op != "punch" || req.V != punch.Version || req.From != device || req.Nonce != hex.EncodeToString(id[:]) {
+		if ordering >= 0 || json.Unmarshal(payload, &req) != nil || req.Op != "punch" || req.P != punch.Version && req.V != punch.Version || req.From != device || req.Nonce != hex.EncodeToString(id[:]) {
 			return
 		}
 		families := make([]string, 0, 2)
@@ -463,7 +463,7 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 	allowed := signalledIPs(req.Cands, hard)
 	target := punch.Target{
 		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(nil), Birthday: punch.Birthday{Disable: !birthday},
-		Observed: plane.hardObserved(device, hard),
+		Observed: plane.punchObserved(device, hard),
 		Serve: func(sockets []net.PacketConn, token string, _ punch.Msg, _ time.Duration) (<-chan struct{}, error) {
 			secret, ok := punchToken(token)
 			if !ok || plane.packets.ctx.Err() != nil || !plane.validPeer(device, tag) {
@@ -660,4 +660,25 @@ func (plane *relay) hardObserved(device DeviceID, hard string) netip.Addr {
 		return netip.Addr{}
 	}
 	return claim
+}
+
+// punchObserved: the initiator's address its punch may send the birthday
+// method's packets to: its hard claim when it makes one (hardObserved), else
+// (it is easy, this side may be hard) its announced public address; none
+// without an announcement.
+func (plane *relay) punchObserved(device DeviceID, hard string) netip.Addr {
+	if hard != "" {
+		return plane.hardObserved(device, hard)
+	}
+	current := plane.current
+	current.mu.Lock()
+	known, ok := current.public[device]
+	current.mu.Unlock()
+	switch {
+	case !ok:
+		return netip.Addr{}
+	case known.v4.IsValid():
+		return known.v4
+	}
+	return known.v6
 }
