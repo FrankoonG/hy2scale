@@ -150,7 +150,10 @@ const (
 const (
 	publicPunchActive  = 5 * time.Minute
 	publicPresenceIdle = 45 * time.Second
-	memberHelpCheck    = 5 * time.Second
+	// a member silent this long on a public plane is answered at once when
+	// heard again (beyond the idle pace)
+	publicPresenceStale = 3 * time.Minute
+	memberHelpCheck     = 5 * time.Second
 )
 
 // keepDirectsChecked: with presence on public relays only once a minute, a
@@ -635,7 +638,14 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	if member.Device != "" && message.ProofTag == nil && message.Time > previous.time {
 		plane.presence[member.Device] = presence{tag: frame.Sender, time: message.Time, seen: now}
 		busy := plane.public && message.Busy && plane.noteBusy(member.Device, now)
-		if busy || previous.tag != frame.Sender || now.Sub(previous.seen) >= onlineTTL {
+		// a public plane's presences come a minute apart (longer than
+		// onlineTTL): answering each as from a member back after a while
+		// made every presence draw one from every member
+		stale := onlineTTL
+		if plane.public {
+			stale = publicPresenceStale
+		}
+		if busy || previous.tag != frame.Sender || now.Sub(previous.seen) >= stale {
 			select { // it may dial at once: let it hear this device too
 			case plane.announce <- struct{}{}:
 			default:
