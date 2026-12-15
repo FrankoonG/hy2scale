@@ -143,6 +143,11 @@ type Msg struct {
 	// a restricted access user's request (a token logs in as a full node),
 	// honoured by targets that publish proto.AttrPunchCreds.
 	CredsOnly bool `json:"creds_only,omitempty"`
+	// Requester: punch: who asked, set by the gateway that admitted a
+	// node-access user's request ("user:<name>@<gateway>"; whatever the
+	// user wrote is replaced). A target keys its limits on it when the
+	// request reaches it from a node; never taken from anyone else.
+	Requester string `json:"requester,omitempty"`
 }
 
 // Hard: a side behind a hard NAT taking part in the birthday method.

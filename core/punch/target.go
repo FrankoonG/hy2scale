@@ -37,7 +37,9 @@ type Target struct {
 	Observed netip.Addr
 	// Gate bounds the requests served at once and their rate (nil: none);
 	// Source and Key name the request's source and requester for it ("" =
-	// unknown source; requester "" = req.From).
+	// unknown source; Key "" = the source alone). Key must be an identity
+	// the caller authenticated, never a name the request merely carries
+	// (req.From).
 	Gate        *Gate
 	Source, Key string
 	// CertSHA256: the SHA-256 (hex) of the certificate Serve's listener
@@ -78,23 +80,31 @@ func (t *Target) Answer(req Msg) Reply {
 	if req.CredsOnly && !t.Creds {
 		return Reply{Reason: ErrNoCreds.Error()}
 	}
+	// a malformed request takes nothing (no gate slot, no requester entry)
+	var pr v2Request
+	var legacyTo []*net.UDPAddr
+	if req.V >= versionMagic {
+		var ok bool
+		if pr, ok = parseV2(req, t.AllowLoopback); !ok {
+			return Reply{Reason: "bad_request"}
+		}
+	} else if legacyTo = parseLegacy(req, t.AllowLoopback); legacyTo == nil {
+		return Reply{Reason: "bad_request"}
+	}
 	release := func() {}
 	if t.Gate != nil {
 		key := t.Key
 		if key == "" {
-			key = t.Source + "|" + req.From
+			key = t.Source
 		}
 		rel, ok := t.Gate.Admit(t.Source, key)
 		if !ok {
-			t.logf("[punch] request from %q (%s): over the limits", req.From, t.Source)
+			t.logf("[punch] request from %q (%s, %s): over the limits", req.From, t.Source, key)
 			return Reply{Reason: ErrRefused.Error(), Why: "busy"}
 		}
 		release = rel
 	}
-	window := time.Duration(req.WindowMS) * time.Millisecond
-	if window <= 0 || window > 30*time.Second {
-		window = 5 * time.Second
-	}
+	window := Window(req.WindowMS)
 	base := t.Ctx
 	if base == nil {
 		base = context.Background()
@@ -108,9 +118,9 @@ func (t *Target) Answer(req Msg) Reply {
 	var reply Reply
 	var finished <-chan struct{}
 	if req.V >= versionMagic {
-		reply, finished = t.answerV2(ctx, &gt, req, window)
+		reply, finished = t.answerV2(ctx, &gt, req, pr, window)
 	} else {
-		reply, finished = t.answerLegacy(ctx, &gt, req, window)
+		reply, finished = t.answerLegacy(ctx, &gt, req, legacyTo, window)
 	}
 	if finished == nil {
 		release()
@@ -135,27 +145,78 @@ func until(done <-chan struct{}, d time.Duration) <-chan struct{} {
 	return out
 }
 
-// answerV2 answers protocols 2 and 3 (candidates). finished closes when the
-// attempt's sockets and packets are done with (nil: nothing started).
-func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, window time.Duration) (Reply, <-chan struct{}) {
-	v := min(req.V, Version)
+// Window is a request's check window (WindowMS): at least MinWindow, at
+// most 30 s (outside: the default 5 s).
+func Window(ms int) time.Duration {
+	w := time.Duration(ms) * time.Millisecond
+	switch {
+	case w <= 0 || w > 30*time.Second:
+		return 5 * time.Second
+	case w < MinWindow:
+		return MinWindow
+	}
+	return w
+}
+
+// MinWindow is the shortest check window a target serves.
+const MinWindow = time.Second
+
+// v2Request is a checked request of protocol 2 or 3.
+type v2Request struct {
+	v      int
+	fams   []string
+	theirs []Cand
+	key    *CheckKey
+}
+
+// parseV2 checks a request of protocol 2 or 3: a family with a usable
+// candidate, a nonce.
+func parseV2(req Msg, allowLoopback bool) (v2Request, bool) {
+	p := v2Request{v: min(req.V, Version)}
 	var fams []string
 	for _, f := range req.Families {
 		if (f == IPv4 || f == IPv6) && !contains(fams, f) {
 			fams = append(fams, f)
 		}
 	}
-	theirs := FilterCands(req.Cands, fams, gt.AllowLoopback)
-	fams = fams[:0:0]
+	p.theirs = FilterCands(req.Cands, fams, allowLoopback)
 	for _, f := range []string{IPv4, IPv6} {
-		if contains(req.Families, f) && len(candAddrs(theirs, f)) > 0 {
-			fams = append(fams, f)
+		if contains(fams, f) && len(candAddrs(p.theirs, f)) > 0 {
+			p.fams = append(p.fams, f)
 		}
 	}
-	key, err := NewCheckKey(req.Nonce, v < Version)
-	if len(fams) == 0 || err != nil {
-		return Reply{Reason: "bad_request"}, nil
+	key, err := NewCheckKey(req.Nonce, p.v < Version)
+	if len(p.fams) == 0 || err != nil {
+		return p, false
 	}
+	p.key = key
+	return p, true
+}
+
+// parseLegacy checks a request of the one-mapping protocol: the addresses
+// to send to (nil: malformed).
+func parseLegacy(req Msg, allowLoopback bool) []*net.UDPAddr {
+	family := req.Family
+	if family == "" {
+		family = IPv4
+	}
+	if !ValidFamily(family) {
+		return nil
+	}
+	var cs []Cand
+	for _, m := range req.Mappings {
+		if len(cs) == maxLegacyMappings {
+			break
+		}
+		cs = append(cs, Cand{Addr: m, Kind: KindSrflx})
+	}
+	return candAddrs(FilterCands(cs, []string{family}, allowLoopback), family)
+}
+
+// answerV2 answers protocols 2 and 3 (candidates). finished closes when the
+// attempt's sockets and packets are done with (nil: nothing started).
+func (t *Target) answerV2(ctx context.Context, gt *Gatherer, req Msg, pr v2Request, window time.Duration) (Reply, <-chan struct{}) {
+	v, fams, theirs, key := pr.v, pr.fams, pr.theirs, pr.key
 	gs := gt.GatherAll(ctx, fams)
 	var socks []net.PacketConn
 	var cands []Cand
@@ -367,24 +428,10 @@ func (t *Target) hardListen(gt *Gatherer, g *Gathered, req Msg, hardIP string, t
 }
 
 // answerLegacy answers an initiator of the one-mapping protocol.
-func (t *Target) answerLegacy(ctx context.Context, gt *Gatherer, req Msg, window time.Duration) (Reply, <-chan struct{}) {
+func (t *Target) answerLegacy(ctx context.Context, gt *Gatherer, req Msg, to []*net.UDPAddr, window time.Duration) (Reply, <-chan struct{}) {
 	family := req.Family
 	if family == "" {
 		family = IPv4
-	}
-	if !ValidFamily(family) {
-		return Reply{Reason: "bad_request"}, nil
-	}
-	var cs []Cand
-	for _, m := range req.Mappings {
-		if len(cs) == maxLegacyMappings {
-			break
-		}
-		cs = append(cs, Cand{Addr: m, Kind: KindSrflx})
-	}
-	to := candAddrs(FilterCands(cs, []string{family}, gt.AllowLoopback), family)
-	if len(to) == 0 {
-		return Reply{Reason: "bad_request"}, nil
 	}
 	g, err := gt.Gather(ctx, family)
 	if err != nil {

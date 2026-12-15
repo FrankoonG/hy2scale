@@ -281,11 +281,24 @@ func (m *punchManager) gatherer(b addrBind, refl []punch.Reflector, timeout time
 
 // serve answers one StreamPunch request (reflector and target roles).
 func (m *punchManager) serve(stream net.Conn) {
+	defer stream.Close()
+	stream.SetDeadline(time.Now().Add(60 * time.Second))
+	req, rerr := punch.ReadMsg(stream)
+	if rerr != nil {
+		return
+	}
 	cfg := m.a.store.Get()
 	bind, err := punchBindFor(cfg.PunchBind)
-	// the requester as the stream shows it: the client of a direct stream,
-	// the previous hop of one relayed through the mesh
-	observed, source := streamSource(stream)
+	// the stream's address: the client of a direct stream, the previous hop
+	// of one relayed through the mesh
+	addr, source := streamSource(stream)
+	key, direct := PunchRequester(stream, m.a.node.PeerNameAt, req)
+	// the requester's own address only when the stream comes from it: the
+	// birthday spray never goes to a hop that merely relays
+	var observed netip.Addr
+	if direct {
+		observed = addr
+	}
 	certHash := ""
 	if c := m.a.serverCert.Load(); c != nil && len(c.Certificate) > 0 {
 		sum := sha256.Sum256(c.Certificate[0])
@@ -300,6 +313,7 @@ func (m *punchManager) serve(stream net.Conn) {
 		Observed:   observed,
 		Gate:       &m.gate,
 		Source:     source,
+		Key:        key,
 		CertSHA256: certHash,
 		Accept: func(req punch.Msg) string {
 			if !cfg.AcceptPunch {
@@ -327,7 +341,42 @@ func (m *punchManager) serve(stream net.Conn) {
 			return m.startPunchServer(socks, *c, token, req.From, window)
 		},
 	}
-	t.Handle(stream)
+	punch.WriteReply(stream, t.Answer(req))
+}
+
+// PunchRequester: the identity a punch request's limits key on, never a
+// name the request merely carries, and whether the stream comes from the
+// requester itself (not relayed by another node). A node-access client at
+// this node is its user; a request reaching here from a node is the user
+// its gateway stamped (core/server) or else that node's own (nodes hold
+// the mesh's password; their From is theirs); anything else is its source
+// address alone. peerAt names the inbound peer at a stream's address.
+func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.Msg) (key string, direct bool) {
+	clip := func(s string) string {
+		if len(s) > 160 {
+			return s[:160]
+		}
+		return s
+	}
+	if c, ok := stream.(interface{ AuditIdentity() (string, string) }); ok {
+		if _, user := c.AuditIdentity(); user != "" {
+			return "user:" + clip(user), true
+		}
+	}
+	hop := ""
+	if c, ok := stream.(interface{ PeerName() string }); ok {
+		hop = c.PeerName()
+	} else if ra := stream.RemoteAddr(); ra != nil && peerAt != nil {
+		hop = peerAt(ra.String())
+	}
+	switch {
+	case hop == "":
+		_, source := streamSource(stream)
+		return "src:" + source, false
+	case req.Requester != "":
+		return "req:" + clip(req.Requester), false
+	}
+	return "node:" + clip(req.From), req.From == hop
 }
 
 // streamSource: the address a stream comes from (its IP; invalid when it

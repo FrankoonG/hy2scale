@@ -70,12 +70,10 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	case full && addr == proto.StreamSpeed:
 		return o.relayPipe(addr, peerAddr, ""), nil
 	case addr == proto.StreamPunch:
-		// any mode; restricted: the punch keeps to the user's own
-		// credentials (this node's target honours creds_only)
-		if full {
-			return o.relayPipe(addr, peerAddr, ""), nil
-		}
-		return credsOnly(o.relayPipe(addr, peerAddr, "")), nil
+		// any mode; the request names its user (the target's limits key on
+		// it); restricted: the punch keeps to the user's own credentials
+		// (this node's target honours creds_only)
+		return o.stampPunch(o.relayPipeAs(addr, peerAddr, "", user), user, !full), nil
 	case addr == proto.StreamHello:
 		c1, c2 := net.Pipe()
 		go o.serveHello(authID, peerAddr, g, c1)
@@ -106,8 +104,8 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	}
 	if _, t, _ := proto.ParseVia(fwd); proto.IsRelayStream(t) && !proto.IsMsessAddr(t) &&
 		t != proto.StreamRoom && t != proto.StreamReflect {
-		if t == proto.StreamPunch && g.Mode != proto.ModeFull {
-			return credsOnly(o.relayPipe(fwd, peerAddr, "")), nil
+		if t == proto.StreamPunch {
+			return o.stampPunch(o.relayPipe(fwd, peerAddr, ""), user, g.Mode != proto.ModeFull), nil
 		}
 		return o.relayPipe(fwd, peerAddr, ""), nil // control stream: not metered
 	}
@@ -308,10 +306,13 @@ func refuseChannel(addr string) net.Conn {
 	return c2
 }
 
-// credsOnly hands a restricted user's punch stream on (up: the stream to
-// the target) with creds_only set in its request (core/punch.Msg; other
-// fields pass unchanged), then copies both ways.
-func credsOnly(up net.Conn) net.Conn {
+// stampPunch hands a user's punch stream on (up: the stream to the target)
+// with its request (core/punch.Msg) naming the user ("requester":
+// user:<name>@<this node>, whatever the user wrote replaced) and, for a
+// restricted user, creds_only set; other fields pass unchanged. Then it
+// copies both ways.
+func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn {
+	requester, _ := json.Marshal("user:" + user + "@" + o.n.Name())
 	c1, c2 := net.Pipe()
 	go func() {
 		defer c1.Close()
@@ -325,7 +326,10 @@ func credsOnly(up net.Conn) net.Conn {
 		if json.Unmarshal(line, &m) != nil {
 			return
 		}
-		m["creds_only"] = json.RawMessage("true")
+		m["requester"] = requester
+		if credsOnly {
+			m["creds_only"] = json.RawMessage("true")
+		}
 		out, _ := json.Marshal(m)
 		if _, err := up.Write(append(out, '\n')); err != nil {
 			return
