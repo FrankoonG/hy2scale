@@ -322,6 +322,8 @@ func (directory *DHTDirectory) readLoop() {
 	}
 }
 
+var dhtClientVersion = []byte("LT\x02\x00")
+
 func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, method string, args dhtDict) dhtDict {
 	transaction := dhtTransaction{addr: addr}
 	rand.Read(transaction.id[:])
@@ -339,7 +341,8 @@ func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, m
 		directory.mu.Unlock()
 	}()
 	args["id"] = directory.id[:]
-	packet := dhtEncode(nil, dhtDict{"t": transaction.id[:], "y": "q", "q": method, "a": args, "ro": int64(1)})
+	// "v": the client version as the most common client (libtorrent) sends it
+	packet := dhtEncode(nil, dhtDict{"t": transaction.id[:], "y": "q", "q": method, "a": args, "ro": int64(1), "v": dhtClientVersion})
 	if len(packet) > dhtMaxPacket || ctx.Err() != nil {
 		return nil
 	}
