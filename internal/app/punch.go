@@ -642,7 +642,17 @@ func (a *App) dialTarget(ctx context.Context, cl ClientEntry, dialAddr string) (
 		pd.res.Close()
 		return nil, nil, "", nil, nil, a.punch.fail(dialAddr, cl.Advanced, errors.New("no_pin: the target told no certificate"))
 	}
-	pin := punchTLS(func(tls *hyclient.TLSConfig) { ApplyPunchPin(tls, cl, h) })
+	pin := punchTLS(func(tls *hyclient.TLSConfig) {
+		ApplyPunchPin(tls, cl, h)
+		if tls.ServerName == "" {
+			// no name: the peer's IP literal, which TLS never sends as SNI
+			// (an empty name would make the auth request's transport fill
+			// in its URL host)
+			if pd.addr != nil {
+				tls.ServerName = pd.addr.AddrPort().Addr().Unmap().WithZone("").String()
+			}
+		}
+	})
 	return pd.addr, pd.factory, pd.password, pin, func(up bool) {
 		if up {
 			a.punch.connected(dialAddr, pd.res)
