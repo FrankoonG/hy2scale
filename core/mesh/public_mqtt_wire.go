@@ -3,10 +3,8 @@ package mesh
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -81,13 +79,11 @@ func (lane *MQTTLane) connect(ctx context.Context) (*mqttConnection, error) {
 		conn.reader = bufio.NewReader(&mqttWebSocketReader{wire: wire})
 		conn.writeWire = func(packet []byte) error { return wire.write(2, packet) }
 	}
-	// a client id of the form MQTT.js gives by default
-	var entropy [4]byte
-	rand.Read(entropy[:])
+	// a random client id of random length (no client's default form)
 	body := mqttString(nil, "MQTT")
 	body = append(body, 4, 2)
 	body = binary.BigEndian.AppendUint16(body, uint16(mqttKeepAlive/time.Second))
-	body = mqttString(body, "mqttjs_"+hex.EncodeToString(entropy[:]))
+	body = mqttString(body, randomToken(10+mathrand.N(14)))
 	if err := conn.writeWire(mqttPacket(0x10, body)); err != nil {
 		return nil, err
 	}
@@ -205,14 +201,18 @@ func (conn *mqttConnection) readLoop() {
 			return
 		}
 		header, body, err := readMQTTPacket(conn.reader)
+		if errors.Is(err, errMQTTOversized) && header&0xf0 == 0x30 {
+			continue
+		}
 		if err != nil {
 			return
 		}
+		switch {
+		case header&0xf0 == 0x30 && header&0x06 == 0: // PUBLISH, QoS 0 (what we subscribe with)
+			conn.receivePublish(header, body)
+			continue
+		}
 		switch header {
-		case 0x30, 0x31:
-			if !conn.receivePublish(header, body) {
-				return
-			}
 		case 0x90, 0xb0:
 			if !conn.receiveAck(header, body) {
 				return
@@ -231,19 +231,19 @@ func (conn *mqttConnection) readLoop() {
 	}
 }
 
+// receivePublish hands a message on to the sessions of its topic. Retained
+// messages (anyone may leave one on a topic) and oversized or malformed ones
+// are ignored; none of them ends the connection.
 func (conn *mqttConnection) receivePublish(header byte, body []byte) bool {
-	if len(body) < 2 {
-		return false
+	if header&0x01 != 0 || len(body) < 2 {
+		return true
 	}
 	length := int(binary.BigEndian.Uint16(body))
 	if length > len(body)-2 || len(body)-2-length > mqttMaxPayload {
-		return false
+		return true
 	}
 	topic := string(body[2 : 2+length])
 	if !validMQTTTopic(topic) {
-		return false
-	}
-	if header == 0x31 {
 		return true
 	}
 	payload := body[2+length:]
@@ -280,7 +280,24 @@ func (conn *mqttConnection) receiveAck(header byte, body []byte) bool {
 	return true
 }
 
-var errMQTTSubscribeRejected = errors.New("MQTT subscription rejected")
+var (
+	errMQTTSubscribeRejected = errors.New("MQTT subscription rejected")
+	errMQTTOversized         = errors.New("MQTT message exceeds lane limit")
+)
+
+// mqttDiscardLimit: an oversized message up to this size is skipped; a
+// larger one ends the connection.
+const mqttDiscardLimit = 4 << 20
+
+// randomToken: n random characters of [0-9a-z].
+func randomToken(n int) string {
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	out := make([]byte, n)
+	for index := range out {
+		out[index] = alphabet[mathrand.N(len(alphabet))]
+	}
+	return string(out)
+}
 
 func (conn *mqttConnection) keepAlive() {
 	defer conn.stop()
@@ -338,12 +355,19 @@ func readMQTTPacket(reader *bufio.Reader) (byte, []byte, error) {
 			return 0, nil, err
 		}
 		length += int(digit&0x7f) << shift
-		if length > mqttMaxBody {
+		if length > mqttDiscardLimit {
 			return 0, nil, errors.New("MQTT packet exceeds lane limit")
 		}
 		if digit&0x80 == 0 {
 			if shift != 0 && digit == 0 {
 				break
+			}
+			if length > mqttMaxBody {
+				// anyone may publish an oversized message: skip it
+				if _, err := io.CopyN(io.Discard, reader, int64(length)); err != nil {
+					return 0, nil, err
+				}
+				return header, nil, errMQTTOversized
 			}
 			body := make([]byte, length)
 			_, err := io.ReadFull(reader, body)

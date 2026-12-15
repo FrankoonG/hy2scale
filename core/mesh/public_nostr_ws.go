@@ -83,14 +83,14 @@ func (socket *nostrWebSocket) Read(ctx context.Context, limit int) ([]byte, erro
 		return nil, err
 	}
 	frame, err := socket.wire.readMessage(1)
+	if errors.Is(err, errWSOversized) {
+		return nil, ErrNostrFrameLimit // dropped; the socket stays usable
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(frame) > limit {
+	if len(frame) > limit || !utf8.Valid(frame) {
 		return nil, ErrNostrFrameLimit
-	}
-	if !utf8.Valid(frame) {
-		return nil, errors.New("invalid UTF-8 in nostr WebSocket text")
 	}
 	return frame, nil
 }

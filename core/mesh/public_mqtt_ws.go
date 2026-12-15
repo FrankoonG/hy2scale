@@ -14,7 +14,9 @@ import (
 	"strings"
 )
 
-const mqttWSLimit = 16 << 10
+// mqttWSLimit: MQTT over WebSocket is a byte stream, so no message is dropped
+// at this layer; oversized MQTT packets are skipped by the MQTT reader.
+const mqttWSLimit = wsDiscardLimit
 
 type publicWebSocket struct {
 	reader  *bufio.Reader
@@ -103,9 +105,16 @@ func (wire *publicWebSocket) write(opcode byte, payload []byte) error {
 	return mqttWriteFull(wire.writer, frame)
 }
 
+// errWSOversized: a message over the lane limit was read and dropped; the
+// WebSocket stays usable. A message past wsDiscardLimit ends it.
+var errWSOversized = errors.New("WebSocket message exceeds lane limit")
+
+const wsDiscardLimit = 4 << 20
+
 func (wire *publicWebSocket) readMessage(expected byte) ([]byte, error) {
 	var message []byte
 	fragmented := false
+	dropped := 0 // bytes of an oversized message skipped so far
 	for {
 		var header [2]byte
 		if _, err := io.ReadFull(wire.reader, header[:]); err != nil {
@@ -150,7 +159,15 @@ func (wire *publicWebSocket) readMessage(expected byte) ([]byte, error) {
 			return nil, errors.New("unexpected WebSocket data opcode")
 		}
 		if length == 127 {
-			return nil, errors.New("WebSocket frame exceeds lane limit")
+			var extended [8]byte
+			if _, err := io.ReadFull(wire.reader, extended[:]); err != nil {
+				return nil, err
+			}
+			size := binary.BigEndian.Uint64(extended[:])
+			if size < 1<<16 || size > wsDiscardLimit {
+				return nil, errors.New("WebSocket frame exceeds lane limit")
+			}
+			length = int(size)
 		}
 		if length == 126 {
 			var extended [2]byte
@@ -162,8 +179,22 @@ func (wire *publicWebSocket) readMessage(expected byte) ([]byte, error) {
 				return nil, errors.New("noncanonical WebSocket frame length")
 			}
 		}
-		if length > wire.limit-len(message) {
-			return nil, errors.New("WebSocket message exceeds lane limit")
+		if dropped > 0 || length > wire.limit-len(message) {
+			// anyone may publish an oversized message: skip it, keep the
+			// connection (up to wsDiscardLimit)
+			dropped += len(message) + length
+			message = nil
+			if dropped > wsDiscardLimit {
+				return nil, errors.New("WebSocket message exceeds lane limit")
+			}
+			if _, err := io.CopyN(io.Discard, wire.reader, int64(length)); err != nil {
+				return nil, err
+			}
+			if final {
+				return nil, errWSOversized
+			}
+			fragmented = true
+			continue
 		}
 		start := len(message)
 		message = append(message, make([]byte, length)...)
