@@ -387,7 +387,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	punching := make(map[DeviceID]time.Time)
 	gossiped := make(map[DeviceID]gossipNote) // what this plane last passed on, per member
 	var lastRecord Record                     // the own record a presence of this plane carried last
-	var lastRecordAt time.Time
+	var nextRecord time.Time                  // when the full own record is due again
 	forceRecord := true
 	if public {
 		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
@@ -475,13 +475,16 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		}
 		// the own record rides along only when this plane may not have it:
 		// the first presence, a change, a peer newly seen, every
-		// presenceRecordEvery; otherwise only the device names it (its
+		// presenceRecordMin-presenceRecordMax; otherwise only the device names it (its
 		// length would otherwise tell the device on every presence)
 		sent := record
-		if !forceRecord && record == lastRecord && now.Sub(lastRecordAt) < presenceRecordEvery {
+		if !forceRecord && record == lastRecord && now.Before(nextRecord) {
 			sent = Record{Device: record.Device}
 		} else {
-			lastRecord, lastRecordAt, forceRecord = record, now, false
+			// due again at a random point of presenceRecordMin-presenceRecordMax:
+			// no device keeps a phase of its own
+			lastRecord, forceRecord = record, false
+			nextRecord = now.Add(durationBetween(presenceRecordMin, presenceRecordMax))
 		}
 		send(memberMessage{Record: sent, Time: millis, Rooms: rooms, Lanes: lanes, Proof: ed25519.Sign(current.key, liveProof(wireID, tag, millis, busy, rooms, lanes, caps)),
 			Public: addrs, PublicProof: ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs)), Caps: caps, Busy: busy})
@@ -602,7 +605,7 @@ func (plane *relay) receiveMember(aead cipher.AEAD, frame Frame, now time.Time) 
 	if message.Time != 0 && message.Record.bare() {
 		// a presence naming its sender only: its record is known already
 		// (it rides along on the first presence, on changes and every
-		// presenceRecordEvery)
+		// presenceRecordMin-presenceRecordMax)
 		if current.records[message.Record.Device].Device == "" {
 			return
 		}
@@ -652,10 +655,11 @@ const (
 	gossipRecordEvery   = 30 * time.Second
 	gossipAnnounceEvery = 2 * time.Second
 	// presences: every presenceEveryMin-presenceEveryMax (onlineTTL keeps
-	// two of them), the full own record at least every presenceRecordEvery
-	presenceEveryMin    = 1500 * time.Millisecond
-	presenceEveryMax    = 2500 * time.Millisecond
-	presenceRecordEvery = 30 * time.Second
+	// two of them), the full own record every presenceRecordMin-presenceRecordMax
+	presenceEveryMin  = 1500 * time.Millisecond
+	presenceEveryMax  = 2500 * time.Millisecond
+	presenceRecordMin = 20 * time.Second
+	presenceRecordMax = 40 * time.Second
 )
 
 // bare: the record names its device only (a presence that does not carry

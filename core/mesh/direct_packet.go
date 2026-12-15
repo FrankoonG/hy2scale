@@ -45,8 +45,9 @@ const (
 	directProbeData = 250 * time.Millisecond
 	// idle (chosen, no data): every directProbeIdle to directProbeIdleMax,
 	// sparse like a QUIC connection's keepalives
-	directProbeIdle    = 8 * time.Second
-	directProbeIdleMax = 16 * time.Second
+	directProbeIdle    = 14500 * time.Millisecond
+	directProbeIdleMax = 15500 * time.Millisecond
+	directProbeRecover = time.Second                        // a degraded path the steering wants back
 	directControlSize  = 63                                 // the path's own control datagrams: 63 or 64 bytes
 	directSeenTTL      = 2*directProbeIdleMax + time.Second // an idle path counts as seen this long after an answer
 	directProbeStandby = 15 * time.Second
@@ -152,6 +153,9 @@ func (path *directPath) intervalLocked(now time.Time) time.Duration {
 	case path.ack.IsZero() || now.Sub(path.data) < directDataRecent || now.Sub(path.received) < directDataRecent ||
 		now.Sub(path.wanted) < directDataRecent:
 		return directProbeData
+	case path.health.degraded && now.Sub(path.picked) < directPickRecent:
+		// degraded and wanted back: probed often enough to judge its recovery
+		return directProbeRecover
 	case now.Sub(path.picked) < directPickRecent:
 		return directProbeIdle
 	default:
@@ -298,13 +302,16 @@ func directAAD(sender, recipient Tag) []byte {
 // challenges, proofs and retirements take one of two acknowledgement-like
 // datagram lengths (directControlSize).
 func (path *directPath) write(remote net.Addr, kind byte, data []byte) error {
-	pad := 0
+	// the path's own control packets take one of two lengths, like a QUIC
+	// acknowledgement's datagram; data under that length (a keepalive, an
+	// acknowledgement) is raised to the same two
+	target := directControlSize + randomBelow(2)
+	pad := max(0, target-(path.aead.Overhead()+1+len(data)+2))
 	switch kind {
 	case directData, directRoom, directControl:
-	default:
-		// one of two lengths, like a QUIC acknowledgement's datagram
-		target := directControlSize + randomBelow(2)
-		pad = max(0, target-(path.aead.Overhead()+1+len(data)+2))
+		if path.aead.Overhead()+1+len(data)+2 >= directControlSize {
+			pad = 0
+		}
 	}
 	return path.writePadded(remote, kind, data, pad)
 }
