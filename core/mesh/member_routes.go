@@ -137,9 +137,9 @@ type destState struct {
 	written  time.Time
 	watched  time.Time
 	// the connections' QUIC counters at the last sample (member_stall.go)
-	stallSent, stallLost map[*linkConn]uint64
-	stallChosen          string
-	stallSince           time.Time
+	stallCounts map[*linkConn]stallCounters
+	stallChosen string
+	stallSince  time.Time
 }
 
 type pendingProbe struct {

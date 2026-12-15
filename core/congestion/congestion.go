@@ -30,19 +30,21 @@ func ValidProfile(p string) bool {
 }
 
 // UseBBR swaps conn's congestion controller for BBR with profile ("" =
-// standard). It can be called on a live connection.
-func UseBBR(conn *quic.Conn, profile string) {
+// standard). It can be called on a live connection. A counter given counts
+// the packets the controller sees sent and lost.
+func UseBBR(conn *quic.Conn, profile string, counter ...*LossCounter) {
 	p, err := bbr.ParseProfile(profile)
 	if err != nil {
 		p = bbr.ProfileStandard
 	}
-	conn.SetCongestionControl(bbr.NewBbrSender(bbr.DefaultClock{}, seedPacketSize(conn), p))
+	setCounted(conn, bbr.NewBbrSender(bbr.DefaultClock{}, seedPacketSize(conn), p), counter)
 }
 
 // UseBrutal swaps conn's congestion controller for Brutal sending at
-// bytesPerSec. It can be called on a live connection.
-func UseBrutal(conn *quic.Conn, bytesPerSec uint64) {
-	conn.SetCongestionControl(brutal.NewBrutalSender(bytesPerSec, false))
+// bytesPerSec. It can be called on a live connection. A counter given
+// counts the packets the controller sees sent and lost.
+func UseBrutal(conn *quic.Conn, bytesPerSec uint64, counter ...*LossCounter) {
+	setCounted(conn, brutal.NewBrutalSender(bytesPerSec, false), counter)
 }
 
 // seedPacketSize: the datagram size a replacement controller starts at —

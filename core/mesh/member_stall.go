@@ -5,36 +5,82 @@ import (
 )
 
 // End-to-end health. A route's probes say only that probes pass: a line (a
-// relay, a room's operator, an on-path box) that drops the data and keeps
-// the probes would keep a route chosen while nothing gets through. So the
-// member link's QUIC connections are watched too: a route over which most of
-// the packets sent in a window were declared lost (its QUIC peer never
-// acknowledged them) while it was carrying them is degraded for a while,
-// longer each time it happens again, and the steering leaves it for another
-// route as for any degraded one (when there is none it still carries).
+// relay, a room's operator, an on-path box) that drops some or all of the
+// data and keeps the probes would keep a route chosen while little gets
+// through. So the member link's QUIC connections are watched too, per route
+// (the packets an aggregate connection sends take its own route; the others
+// the route chosen at the time):
+//
+//   - fast: at least half of 20 or more packets sent in 2 s were declared
+//     lost, or 3 or more packets were sent in 3 s and none came back (not
+//     even an acknowledgement: a line dropping everything one way, or
+//     everything of the sizes a slow interactive flow sends);
+//   - sustained: over 10 s, more than 15 % of 100 or more packets were
+//     declared lost, or half of 8 or more (a slow flow). Loss every route
+//     shares (a lossy last hop) is not the route's fault: the route is
+//     judged only when another route of the destination measured clearly
+//     less (under half its share) in the last 5 minutes, or none measured.
+//
+// A route judged so is degraded for a while, longer each time it happens
+// again, and the steering leaves it as any degraded route (when there is
+// none better it still carries).
 const (
-	stallWindow    = 2 * time.Second
-	stallMinSent   = 20  // packets sent in the window at least
-	stallLossShare = 0.5 // lost of those sent
-	stallFirst     = 15 * time.Second
-	stallMax       = 5 * time.Minute
-	stallForget    = 10 * time.Minute // a route clean this long starts over
+	stallFastWindow   = 2 * time.Second
+	stallFastSent     = 20
+	stallFastShare    = 0.5
+	stallSilentWindow = 3 * time.Second
+	stallSilentSent   = 3
+	stallWindow       = 10 * time.Second
+	stallBulkSent     = 100
+	stallBulkShare    = 0.15
+	stallSlowSent     = 8
+	stallSlowShare    = 0.5
+	stallCompare      = 5 * time.Minute
+	stallFirst        = 15 * time.Second
+	stallMax          = 5 * time.Minute
+	stallForget       = 10 * time.Minute // a route clean this long starts over
 )
 
+type stallWindowCount struct {
+	from                 time.Time
+	sent, lost, received uint64
+}
+
 type stallTrack struct {
-	from       time.Time // the window's start
-	sent, lost uint64
-	until      time.Time // degraded until
-	count      int       // stalls in a row
-	last       time.Time
+	fast, silent, slow stallWindowCount
+	until              time.Time // degraded until
+	count              int       // stalls in a row
+	last               time.Time
+	share              float64   // lost share of its last measured slow window
+	measured           time.Time // when (zero: never carried enough)
 }
 
 func (st *routeState) stalled(now time.Time) bool { return now.Before(st.stall.until) }
 
-// sampleStalls charges each of device's connections' packets sent and lost
-// since the last sample to the route each took (an aggregate connection's
-// own, else the route chosen now), and marks a route stalled at the end of
-// a window in which most were lost.
+func (window *stallWindowCount) add(now time.Time, sent, lost, received uint64) {
+	if window.from.IsZero() {
+		window.from = now
+	}
+	window.sent += sent
+	window.lost += lost
+	window.received += received
+}
+
+func (window *stallWindowCount) reset() { *window = stallWindowCount{} }
+
+func (window stallWindowCount) share() float64 {
+	if window.sent == 0 {
+		return 0
+	}
+	return float64(window.lost) / float64(window.sent)
+}
+
+// stallCounters: a connection's QUIC counters at the last sample.
+type stallCounters struct{ sent, lost, received uint64 }
+
+// sampleStalls charges each of device's connections' packets sent, lost and
+// received since the last sample to the route each took, and judges the
+// routes' windows (steer.mu taken).
 func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 	link.mu.Lock()
 	conns := make([]*linkConn, 0, len(link.conns[device]))
@@ -44,23 +90,24 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		}
 	}
 	link.mu.Unlock()
-	type delta struct{ sent, lost uint64 }
-	deltas := make(map[string]delta)
+	deltas := make(map[string]stallCounters)
 	link.steer.mu.Lock()
 	defer link.steer.mu.Unlock()
 	dest := link.steer.dests[device]
 	if dest == nil {
 		return
 	}
-	if dest.stallSent == nil {
-		dest.stallSent, dest.stallLost = make(map[*linkConn]uint64), make(map[*linkConn]uint64)
+	if dest.stallCounts == nil {
+		dest.stallCounts = make(map[*linkConn]stallCounters)
 	}
 	// the chosen route changed: losses of packets the previous one carried
 	// are still being declared; every window starts over after a second
 	if dest.chosen != dest.stallChosen {
 		dest.stallChosen, dest.stallSince = dest.chosen, now
 		for _, st := range dest.routes {
-			st.stall.from, st.stall.sent, st.stall.lost = time.Time{}, 0, 0
+			st.stall.fast.reset()
+			st.stall.silent.reset()
+			st.stall.slow.reset()
 		}
 	}
 	settling := now.Sub(dest.stallSince) < time.Second
@@ -68,9 +115,11 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 	for _, conn := range conns {
 		live[conn] = true
 		stats := conn.conn.ConnectionStats()
-		previousSent, known := dest.stallSent[conn]
-		previousLost := dest.stallLost[conn]
-		dest.stallSent[conn], dest.stallLost[conn] = stats.PacketsSent, stats.PacketsLost
+		previous, known := dest.stallCounts[conn]
+		// sent and lost as the controller saw them (quic counts losses only
+		// for its own controller), received as quic counts them
+		stats.PacketsSent, stats.PacketsLost = conn.loss.Sent.Load(), conn.loss.Lost.Load()
+		dest.stallCounts[conn] = stallCounters{stats.PacketsSent, stats.PacketsLost, stats.PacketsReceived}
 		if !known || settling {
 			continue
 		}
@@ -82,42 +131,77 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			continue
 		}
 		d := deltas[route]
-		if stats.PacketsSent > previousSent {
-			d.sent += stats.PacketsSent - previousSent
-		}
-		if stats.PacketsLost > previousLost {
-			d.lost += stats.PacketsLost - previousLost
-		}
+		d.sent += countUp(stats.PacketsSent, previous.sent)
+		d.lost += countUp(stats.PacketsLost, previous.lost)
+		d.received += countUp(stats.PacketsReceived, previous.received)
 		deltas[route] = d
 	}
-	for conn := range dest.stallSent {
+	for conn := range dest.stallCounts {
 		if !live[conn] {
-			delete(dest.stallSent, conn)
-			delete(dest.stallLost, conn)
+			delete(dest.stallCounts, conn)
 		}
 	}
 	for route, d := range deltas {
-		st := dest.state(route)
-		track := &st.stall
-		if track.from.IsZero() {
-			track.from = now
-		}
-		track.sent += d.sent
-		track.lost += d.lost
+		track := &dest.state(route).stall
+		track.fast.add(now, d.sent, d.lost, d.received)
+		track.silent.add(now, d.sent, d.lost, d.received)
+		track.slow.add(now, d.sent, d.lost, d.received)
 	}
-	for _, st := range dest.routes {
+	for id, st := range dest.routes {
 		track := &st.stall
-		if track.from.IsZero() || now.Sub(track.from) < stallWindow {
-			continue
-		}
-		if track.sent >= stallMinSent && float64(track.lost) >= stallLossShare*float64(track.sent) {
-			if now.Sub(track.last) > stallForget {
-				track.count = 0
+		if !track.fast.from.IsZero() && now.Sub(track.fast.from) >= stallFastWindow {
+			if track.fast.sent >= stallFastSent && track.fast.share() >= stallFastShare {
+				track.stall(now)
 			}
-			penalty := min(stallMax, stallFirst<<min(track.count, 8))
-			track.until, track.last = now.Add(penalty), now
-			track.count++
+			track.fast.reset()
 		}
-		track.from, track.sent, track.lost = time.Time{}, 0, 0
+		if !track.silent.from.IsZero() && now.Sub(track.silent.from) >= stallSilentWindow {
+			if track.silent.sent >= stallSilentSent && track.silent.received == 0 {
+				track.stall(now)
+			}
+			track.silent.reset()
+		}
+		if !track.slow.from.IsZero() && now.Sub(track.slow.from) >= stallWindow {
+			window := track.slow
+			track.slow.reset()
+			share := window.share()
+			if window.sent >= stallSlowSent {
+				track.share, track.measured = share, now
+			}
+			if !(window.sent >= stallBulkSent && share > stallBulkShare || window.sent >= stallSlowSent && share >= stallSlowShare) {
+				continue
+			}
+			// loss every route shows (a lossy last hop) is not this one's
+			compared, better := false, false
+			for other, ost := range dest.routes {
+				if other == id || ost.stall.measured.IsZero() || now.Sub(ost.stall.measured) > stallCompare {
+					continue
+				}
+				compared = true
+				better = better || ost.stall.share < share/2
+			}
+			if !compared || better {
+				track.stall(now)
+			}
+		}
 	}
+}
+
+func countUp(now, before uint64) uint64 {
+	if now > before {
+		return now - before
+	}
+	return 0
+}
+
+func (track *stallTrack) stall(now time.Time) {
+	if now.Before(track.until) {
+		return // already
+	}
+	if now.Sub(track.last) > stallForget {
+		track.count = 0
+	}
+	penalty := min(stallMax, stallFirst<<min(track.count, 8))
+	track.until, track.last = now.Add(penalty), now
+	track.count++
 }

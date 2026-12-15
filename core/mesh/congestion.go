@@ -218,20 +218,20 @@ func (manager *Manager) bbrProfile() string {
 
 // sendPlan is how this device sends on a member connection whose route has
 // kind: the description and the controller to install.
-func (manager *Manager) sendPlan(kind string, setting CongestionSetting) (string, func(*quic.Conn)) {
+func (manager *Manager) sendPlan(kind string, setting CongestionSetting) (string, func(*quic.Conn, *congestion.LossCounter)) {
 	profile := manager.bbrProfile()
 	if kind == RouteDirect {
 		switch setting.Mode {
 		case CongestionBrutal:
 			rate := uint64(setting.Mbps) * 125_000
-			return congestion.DescribeBrutal(setting.Mbps), func(conn *quic.Conn) { congestion.UseBrutal(conn, rate) }
+			return congestion.DescribeBrutal(setting.Mbps), func(conn *quic.Conn, counter *congestion.LossCounter) { congestion.UseBrutal(conn, rate, counter) }
 		case CongestionBBR:
 			if setting.Profile != "" {
 				profile = setting.Profile
 			}
 		}
 	}
-	return congestion.DescribeBBR(profile), func(conn *quic.Conn) { congestion.UseBBR(conn, profile) }
+	return congestion.DescribeBBR(profile), func(conn *quic.Conn, counter *congestion.LossCounter) { congestion.UseBBR(conn, profile, counter) }
 }
 
 func routeKind(id string) string {
@@ -264,7 +264,7 @@ func (link *memberLink) refreshCongestion(device DeviceID) {
 		}
 		desc, use := link.manager.sendPlan(routeKind(route), setting)
 		if old := conn.cc.Load(); old == nil || *old != desc {
-			use(conn.conn)
+			use(conn.conn, &conn.loss) // counted: member_stall.go
 			conn.cc.Store(&desc)
 		}
 	}

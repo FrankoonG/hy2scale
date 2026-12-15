@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/core/congestion"
 	quic "github.com/apernet/quic-go"
 )
 
@@ -55,6 +56,7 @@ type linkConn struct {
 	accepted bool
 	cc       atomic.Pointer[string] // how this device sends on it (congestion.go)
 	hopLimit atomic.Int64           // largest hop datagram it takes (0 = not learned)
+	loss     congestion.LossCounter // packets its controller saw sent and lost (member_stall.go)
 }
 
 type memberLink struct {

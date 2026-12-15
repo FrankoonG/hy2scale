@@ -119,23 +119,27 @@ func (h *healthTrack) judge(now time.Time) {
 			answers = append(answers, s.rtt)
 		}
 	}
-	bad, judged := false, false
+	slow, lossy, judged := false, false, false
 	if len(answers) >= 3 {
 		judged = true
 		cur := medianRTT(answers[len(answers)-3:])
 		base := h.baseline(now)
-		bad = float64(cur) > healthBadRatio*float64(base)+float64(healthBadExtra)
+		slow = float64(cur) > healthBadRatio*float64(base)+float64(healthBadExtra)
 	}
 	if total := len(h.samples); total >= healthLossJudge {
 		judged = true
-		bad = bad || lost >= healthLossMin && float64(lost) >= healthBadLoss*float64(total)
+		lossy = lost >= healthLossMin && float64(lost) >= healthBadLoss*float64(total)
 	}
 	switch {
 	case !judged:
-	case bad && now.Before(h.loadedTo):
-		// its own traffic queues the probes: not judged now
+	case lossy:
+		// lost probes count under load too: a line dropping a share of the
+		// packets keeps the route loaded enough to be excused otherwise
+		h.degraded = true
+	case slow && now.Before(h.loadedTo):
+		// its own traffic queues the probes: their round trips are not judged
 	default:
-		h.degraded = bad
+		h.degraded = slow
 	}
 }
 
