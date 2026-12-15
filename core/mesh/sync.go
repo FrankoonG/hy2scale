@@ -213,7 +213,10 @@ func (plane *relay) publicPunching(punching map[DeviceID]time.Time, now time.Tim
 	current.mu.Unlock()
 	active := false
 	for _, device := range waiting {
-		if count, _, _ := link.aliveDirects(device); count >= directPaths {
+		// fast presence only while a member has no direct path at all: a
+		// standby path is punched at the idle pace (one member short of its
+		// standby must not keep the whole network at 2-3 s)
+		if count, _, _ := link.aliveDirects(device); count >= 1 {
 			delete(punching, device)
 			continue
 		}
