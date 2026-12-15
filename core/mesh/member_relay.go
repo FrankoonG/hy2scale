@@ -192,7 +192,11 @@ func (plane *relay) serveMemberRelay(ctx context.Context, root *memberRelayStrea
 		}
 		var request [37]byte
 		if _, err := io.ReadFull(wire, request[:]); err == nil && (request[0] == protocolExitTCP || request[0] == protocolExitUDP) {
-			plane.serveFlowRequest(ctx, wire, origin, originTag, request)
+			// the flow ends when the origin or the relay before it leaves
+			flowCtx, cancelFlow := context.WithCancel(ctx)
+			defer cancelFlow()
+			current.whileMembers(flowCtx, func() { cancelFlow(); root.abort() }, origin, sender)
+			plane.serveFlowRequest(flowCtx, wire, origin, originTag, request)
 		}
 		return
 	}
@@ -212,6 +216,8 @@ func (plane *relay) serveMemberRelay(ctx context.Context, root *memberRelayStrea
 	defer cancelFlow()
 	stopPermission := context.AfterFunc(permission, func() { cancelFlow(); root.abort() })
 	defer stopPermission()
+	// the relayed stream ends when the origin, the previous or the next member leaves
+	current.whileMembers(flowCtx, func() { cancelFlow(); root.abort() }, origin, sender, next)
 	setup, cancelSetup := context.WithTimeout(flowCtx, flowSetupTimeout)
 	downstream, err := plane.beginMemberRelay(setup, next, nextTag)
 	cancelSetup()

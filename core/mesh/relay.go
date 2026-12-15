@@ -60,6 +60,7 @@ type relay struct {
 	announce chan struct{}
 	mu       sync.Mutex
 	clients  map[Tag]*quic.Conn
+	accepted map[*quic.Conn]DeviceID // connections being served, by member
 	punch    punchState
 
 	reflection memberReflectState
@@ -85,7 +86,7 @@ func newRelay(ctx context.Context, manager *Manager, current *network, wireID Id
 		transport.Close()
 		return nil, err
 	}
-	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn)}
+	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn), accepted: make(map[*quic.Conn]DeviceID)}
 	packets.plane = plane
 	return plane, nil
 }
@@ -107,8 +108,13 @@ func (plane *relay) close() {
 	plane.transport.Close()
 }
 
+// memberRecheck: how often established connections and relayed flows are
+// checked against the membership (a removed member's are closed).
+const memberRecheck = time.Second
+
 func (plane *relay) serve() {
 	ctx := plane.packets.ctx
+	go plane.closeRemoved(ctx)
 	for ctx.Err() == nil {
 		connection, err := plane.listener.Accept(ctx)
 		if err != nil {
@@ -194,8 +200,83 @@ func (plane *relay) validPeerLocked(device DeviceID, tag Tag) bool {
 	return tag != (Tag{}) && plane.packets.ctx.Err() == nil && plane.current.memberLocked(device) && live.tag == tag && time.Since(live.seen) < onlineTTL
 }
 
+// closeRemoved closes, until ctx ends, the room connections (served and
+// dialed) of devices that are no longer members: they were admitted when
+// set up and would otherwise outlive a removal.
+func (plane *relay) closeRemoved(ctx context.Context) {
+	tick := time.NewTicker(memberRecheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		type peerConn struct {
+			conn   *quic.Conn
+			device DeviceID
+		}
+		var conns []peerConn
+		plane.mu.Lock()
+		for conn, device := range plane.accepted {
+			conns = append(conns, peerConn{conn, device})
+		}
+		for _, conn := range plane.clients {
+			if public := peerPublic(conn.ConnectionState().TLS); len(public) != 0 {
+				conns = append(conns, peerConn{conn, hex.EncodeToString(public)})
+			}
+		}
+		plane.mu.Unlock()
+		plane.current.mu.Lock()
+		var closing []*quic.Conn
+		for _, peer := range conns {
+			if !plane.current.memberLocked(peer.device) {
+				closing = append(closing, peer.conn)
+			}
+		}
+		plane.current.mu.Unlock()
+		for _, conn := range closing {
+			conn.CloseWithError(1, "not a member")
+		}
+	}
+}
+
+// whileMembers calls stop once one of devices is no longer a member of
+// current, checking until ctx ends.
+func (current *network) whileMembers(ctx context.Context, stop func(), devices ...DeviceID) {
+	go func() {
+		tick := time.NewTicker(memberRecheck)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			current.mu.Lock()
+			members := true
+			for _, device := range devices {
+				members = members && current.memberLocked(device)
+			}
+			current.mu.Unlock()
+			if !members {
+				stop()
+				return
+			}
+		}
+	}()
+}
+
 func (plane *relay) serveConnection(ctx context.Context, connection *quic.Conn, device DeviceID, tag Tag) {
 	defer connection.CloseWithError(0, "")
+	plane.mu.Lock()
+	plane.accepted[connection] = device
+	plane.mu.Unlock()
+	defer func() {
+		plane.mu.Lock()
+		delete(plane.accepted, connection)
+		plane.mu.Unlock()
+	}()
 	if connection.ConnectionState().SupportsDatagrams.Remote {
 		go plane.receiveDatagrams(connection, device, tag)
 	}
