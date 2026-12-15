@@ -19,6 +19,7 @@ type publicTransport struct {
 	lanes     map[string]Lane
 	hubs      map[string]*laneHub
 	failing   map[string]*laneFailure // relays failing (cleared on success)
+	wanted    map[string]time.Time    // relays a network would choose, when last
 	stop      context.CancelFunc
 	directory atomic.Pointer[DHTDirectory]
 }
@@ -75,12 +76,13 @@ type publicRoom struct {
 	stop  context.CancelFunc
 }
 
-// publicRankScope: the key relays are ranked by, the same on every device and
-// for every network, so a device uses the same one or two relays for all its
-// networks and scopes (lobbies of all epochs, mailboxes, data rooms,
-// invites), and its peers, joiners and members back from a long absence pick
-// the same ones.
-var publicRankScope = RendezvousScope{Secret: sha256.Sum256([]byte(domain + "public-rank/device"))}
+// publicRankScope: the key a network ranks relays by (its id: members,
+// joiners and members back from a long absence rank alike; other networks,
+// and anyone without the id, differently). All scopes of the network use the
+// relays chosen from that ranking.
+func publicRankScope(network RoomID) RendezvousScope {
+	return RendezvousScope{Secret: sha256.Sum256(append([]byte(domain+"public-rank/"), network[:]...))}
+}
 
 // probeRelays probes down relays while the transport runs.
 func (public *publicTransport) probeRelays() {
@@ -110,8 +112,12 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 		}
 		current.mu.Lock()
 		hints := current.laneHintsLocked(now)
+		var networkID RoomID
+		if current.membership != nil {
+			networkID = current.membership.State().NetworkID
+		}
 		current.mu.Unlock()
-		own := public.chooseLanes(active, nil, publicRankScope, now)
+		own := public.chooseLanes(active, nil, publicRankScope(networkID), now)
 		// the relays this device announces (presence, invites)
 		if wireID.RoomID != (RoomID{}) && current.publicWantedLocked() {
 			for _, endpoint := range own {
@@ -121,9 +127,15 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 			}
 		}
 		if len(scopes) != 0 {
-			for _, endpoint := range public.withHints(own, hints, now) {
+			chosen := public.withHints(own, hints, now)
+			nostr := slices.ContainsFunc(chosen, func(endpoint PublicEndpoint) bool { return endpoint.Kind == PublicNostr })
+			for _, endpoint := range chosen {
 				endpoints[endpoint.ID] = endpoint
 				for _, scope := range scopes {
+					// pair mailboxes ride the Nostr relays only, when there are any
+					if scope.Mailbox && nostr && endpoint.Kind == PublicMQTT {
+						continue
+					}
 					wanted[publicRoute{endpoint.ID, scope.Room}] = scope
 				}
 			}

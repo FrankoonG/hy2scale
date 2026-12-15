@@ -1,7 +1,11 @@
 package mesh
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"time"
 )
@@ -70,6 +74,33 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 		Expire: func(now time.Time) { manager.expireLobby(current, now) },
 	}
 	if scope.Historical {
+		// one member answers a beacon in a retained lobby: the one, among
+		// the members this device sees online (itself included), first by a
+		// hash of the beacon's tag and a 30 s slot (views that differ make
+		// two answer, or none until the next slot)
+		hooks.Designated = func(tag Tag, now time.Time) bool {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			state := current.membership.State()
+			link := current.linkLocked()
+			slot := binary.BigEndian.AppendUint64(nil, uint64(now.Unix()/30))
+			var best DeviceID
+			var bestKey []byte
+			for device := range state.Members {
+				if device != current.device && !current.nodePeerLocked(device) && (link == nil || !link.peerOnlineLocked(device)) {
+					continue
+				}
+				mac := hmac.New(sha256.New, scope.Secret[:])
+				mac.Write(tag[:])
+				mac.Write(slot)
+				mac.Write([]byte(device))
+				key := mac.Sum(nil)
+				if best == "" || bytes.Compare(key, bestKey) < 0 {
+					best, bestKey = device, key
+				}
+			}
+			return best == current.device
+		}
 		hooks.Notices = func() [][]byte {
 			current.mu.Lock()
 			defer current.mu.Unlock()

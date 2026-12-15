@@ -437,15 +437,32 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			delay = plane.publicPresenceDelay(busy || plane.assisted, time.Now())
 		}
 		// between presences on a public plane, member help is still asked
-		// for (and an assisted stream checked) at its own pace
+		// for (and an assisted stream checked) at its own pace; a relay
+		// connection come back sends presence at once (frames sent while it
+		// was down are lost: events on relays are ephemeral)
 		deadline := time.Now().Add(delay)
+		refresher, _ := stream.(interface{ generation() uint64 })
+		var generation uint64
+		if refresher != nil {
+			generation = refresher.generation()
+		}
+		lastCheck := time.Now()
 		for waiting := true; waiting && ctx.Err() == nil; {
-			timer := time.NewTimer(min(time.Until(deadline), memberHelpCheck))
+			timer := time.NewTimer(min(time.Until(deadline), time.Second))
 			select {
 			case <-ctx.Done():
 			case <-timer.C:
-				if !time.Now().Before(deadline) || public && delay > memberHelpCheck &&
-					(plane.publicPunching(punching, time.Now()) || plane.othersBusy(time.Now())) {
+				now := time.Now()
+				if refresher != nil && refresher.generation() != generation {
+					waiting = false
+					break
+				}
+				if now.Sub(lastCheck) < memberHelpCheck && now.Before(deadline) {
+					break
+				}
+				lastCheck = now
+				if !now.Before(deadline) || public && delay > memberHelpCheck &&
+					(plane.publicPunching(punching, now) || plane.othersBusy(now)) {
 					// due, or a path is now wanted (one was retired or lost)
 					waiting = false
 				} else if assisted, ok := stream.(*memberHelpStream); ok {

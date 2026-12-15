@@ -88,6 +88,10 @@ type LobbyHooks struct {
 	// device beaconing there; Notice receives one in a current lobby.
 	Notices func() [][]byte
 	Notice  func([]byte)
+	// Designated: in a retained lobby, whether this device is the one member
+	// that answers a beacon from tag now (so a beaconing device cannot count
+	// the members online by their answers).
+	Designated func(tag Tag, now time.Time) bool
 }
 
 type lobbyPacket struct {
@@ -118,7 +122,7 @@ var (
 	roomLobbyPacing   = lobbyPacing{idle: 8 * time.Second, handshake: 8 * time.Second}
 	publicLobbyPacing = lobbyPacing{beacon: 30 * time.Second, beaconJitter: 30 * time.Second,
 		keepalive: 20 * time.Second, keepaliveJitter: 20 * time.Second, busyKeepalive: 10 * time.Second,
-		idle: 110 * time.Second, handshake: 15 * time.Second, answer: 2 * time.Second, answerRepeat: 30 * time.Second}
+		idle: 110 * time.Second, handshake: 15 * time.Second, answer: 2 * time.Second, answerRepeat: 10 * time.Second}
 )
 
 func jittered(base, jitter time.Duration) time.Duration {
@@ -403,6 +407,9 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					continue
 				}
 				if scope.Historical {
+					if hooks.Designated != nil && !hooks.Designated(frame.Sender, stamp) {
+						continue
+					}
 					for tag, at := range historicalTags {
 						if stamp.Sub(at) >= historicalTagOnce {
 							delete(historicalTags, tag)

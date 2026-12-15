@@ -391,19 +391,14 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			continue
 		}
 		sender, dest := Tag(plain[:16]), Tag(plain[16:32])
-		// authentic and from another device (a relay echoes this device's
-		// own frames): only now does it count against the room's limit
-		if sender == room.tag || sender == (Tag{}) || dest != (Tag{}) && dest != room.tag || !room.limit.Allow() {
-			clear(plain)
-			continue
-		}
 		stamp := time.Unix(int64(binary.BigEndian.Uint64(plain[32:40])), 0)
 		length := int(binary.BigEndian.Uint16(plain[40:42]))
-		if stamped := publicPeriodAt(room.scope, stamp); stamped < period-1 || stamped > period+1 {
-			clear(plain)
-			continue
-		}
-		if sender == (Tag{}) || sender == room.tag || (dest != (Tag{}) && dest != room.tag) ||
+		// from another device (a relay echoes this device's own frames), for
+		// this room, fresh, well formed and not seen before: only such a
+		// frame counts against the room's limit (stale or replayed copies
+		// anyone republishes cost nothing but a decryption)
+		if stamped := publicPeriodAt(room.scope, stamp); stamped < period-1 || stamped > period+1 ||
+			sender == (Tag{}) || sender == room.tag || (dest != (Tag{}) && dest != room.tag) ||
 			stamp.After(now.Add(publicFreshness)) || now.After(stamp.Add(publicFreshness)) ||
 			length > len(plain)-publicHeader || !room.accepts(plain[publicHeader:publicHeader+length]) {
 			clear(plain)
@@ -425,6 +420,10 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		}
 		room.seen[nonce] = stamp.Add(publicFreshness)
 		room.mu.Unlock()
+		if !room.limit.Allow() {
+			clear(plain)
+			continue
+		}
 		body := append([]byte(nil), plain[publicHeader:publicHeader+length]...)
 		clear(plain)
 		return Frame{Sender: sender, Body: body}, nil
