@@ -34,8 +34,9 @@ type NetworkConfig struct {
 	AllowExit  bool             `yaml:"allow_exit,omitempty" json:"allow_exit"`
 	AllowRelay bool             `yaml:"allow_relay,omitempty" json:"allow_relay"`
 	// AllowExitLAN: as an exit, members' flows may also reach this host's
-	// networks (private, CGNAT, ULA) and the host's own addresses
-	// (ExitTargetAllowed). Off by default.
+	// networks (private, CGNAT, ULA, the prefixes and routes it is on, its
+	// gateways) and the host's own addresses (ExitTargetAllowedOn). Off by
+	// default.
 	AllowExitLAN bool        `yaml:"allow_exit_lan,omitempty" json:"allow_exit_lan"`
 	DERP         []string    `yaml:"derp,omitempty" json:"derp"`
 	Exit         *ExitConfig `yaml:"exit,omitempty" json:"exit"`
