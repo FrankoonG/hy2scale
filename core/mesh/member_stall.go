@@ -44,6 +44,7 @@ const (
 	stallSettle       = time.Second // after a route change, received packets are not counted
 	stallMax          = 5 * time.Minute
 	stallForget       = 10 * time.Minute // a route clean this long starts over
+	stallOutageQuiet  = 3 * time.Second  // no answer at all this long: an outage, not penalised
 )
 
 type stallWindowCount struct {
@@ -179,9 +180,11 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		track := &st.stall
 		// a route silent now (its probes unanswered too) is left by its probe
 		// verdict, which clears as soon as it answers again: no penalty on top,
-		// which would keep it out after it is back (a room's outage); a line
-		// dropping data while passing probes is not silent and is penalised
-		track.outage = st.silentNow(now)
+		// which would keep it out after it is back (a room's outage: no answer
+		// at all for stallOutageQuiet; a room holding answers back answers,
+		// late, and is penalised as before); a line dropping data while
+		// passing probes is not silent and is penalised
+		track.outage = st.silentNow(now) && now.Sub(st.ack) > stallOutageQuiet
 		if !track.fast.from.IsZero() && now.Sub(track.fast.from) >= stallFastWindow {
 			if track.fast.sent >= stallFastSent && track.fast.share() >= stallFastShare {
 				track.stall(now)
