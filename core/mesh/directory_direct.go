@@ -414,15 +414,28 @@ type directoryHeld struct {
 type directoryHeldConn struct {
 	connection *quic.Conn
 	source     netip.Addr
+	accepted   time.Time
 	gone       bool
 }
 
-func (held *directoryHeld) add(connection *quic.Conn) *directoryHeldConn {
-	source := netip.Addr{}
-	if address, ok := connection.RemoteAddr().(*net.UDPAddr); ok {
-		source = address.AddrPort().Addr().Unmap()
+// directorySource: what counts as one source: an IPv4 address, an IPv6 /64
+// (one host's addresses rotate within it).
+func directorySource(connection *quic.Conn) netip.Addr {
+	address, ok := connection.RemoteAddr().(*net.UDPAddr)
+	if !ok {
+		return netip.Addr{}
 	}
-	entry := &directoryHeldConn{connection: connection, source: source}
+	ip := address.AddrPort().Addr().Unmap()
+	if ip.Is6() {
+		ip = netip.PrefixFrom(ip, 64).Masked().Addr()
+	}
+	return ip
+}
+
+func (held *directoryHeld) add(connection *quic.Conn) *directoryHeldConn {
+	now := time.Now()
+	entry := &directoryHeldConn{connection: connection, source: directorySource(connection), accepted: now}
+	source := entry.source
 	var evict []*quic.Conn
 	held.mu.Lock()
 	if held.source == nil {
@@ -437,7 +450,7 @@ func (held *directoryHeld) add(connection *quic.Conn) *directoryHeldConn {
 		}
 	}
 	if len(held.order) >= directoryHeldLimit {
-		evict = append(evict, held.removeLocked(held.order[0]))
+		evict = append(evict, held.removeLocked(held.victimLocked(now)))
 	}
 	held.order = append(held.order, entry)
 	held.source[source]++
@@ -446,6 +459,24 @@ func (held *directoryHeld) add(connection *quic.Conn) *directoryHeldConn {
 		_ = connection.CloseWithError(directoryHeldCloseCode, "")
 	}
 	return entry
+}
+
+// victimLocked: the connection to close when the listener is full: the
+// oldest whose proof time is over (a stranger, held only as a server would);
+// when every one is still within it, the oldest of the source holding the
+// most, so a member's connection still proving is not the one closed for a
+// flood from elsewhere.
+func (held *directoryHeld) victimLocked(now time.Time) *directoryHeldConn {
+	if first := held.order[0]; now.Sub(first.accepted) > directoryProofTime {
+		return first
+	}
+	var victim *directoryHeldConn
+	for _, entry := range held.order {
+		if victim == nil || held.source[entry.source] > held.source[victim.source] {
+			victim = entry
+		}
+	}
+	return victim
 }
 
 func (held *directoryHeld) remove(entry *directoryHeldConn) {
