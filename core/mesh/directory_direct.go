@@ -404,18 +404,33 @@ const (
 var errDirectoryUnproved = errors.New("directory peer did not prove the scope")
 
 // directoryHeld: the listener's unproved connections, oldest first; past the
-// limits (overall, per source address) the oldest is closed.
+// limits (overall, per source, per network of sources) one is closed.
 type directoryHeld struct {
-	mu     sync.Mutex
-	order  []*directoryHeldConn
-	source map[netip.Addr]int
+	mu        sync.Mutex
+	order     []*directoryHeldConn
+	source    map[netip.Addr]int
+	aggregate map[netip.Addr]int
 }
 
 type directoryHeldConn struct {
-	close    func() // closes the connection
-	source   netip.Addr
-	accepted time.Time
-	gone     bool
+	close     func() // closes the connection
+	source    netip.Addr
+	aggregate netip.Addr
+	accepted  time.Time
+	gone      bool
+}
+
+// directoryHeldPerAggregate: unproved connections from one network of
+// sources (an IPv4 /24, an IPv6 /48: one site's many /64s, a host's /56)
+const directoryHeldPerAggregate = 64
+
+// directoryAggregate: the network a source belongs to.
+func directoryAggregate(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 48).Masked().Addr()
+	}
+	return netip.PrefixFrom(ip, 24).Masked().Addr()
 }
 
 // directorySource: what counts as one source: an IPv4 address, an IPv6 /64
@@ -437,16 +452,23 @@ func (held *directoryHeld) addConn(connection *quic.Conn) *directoryHeldConn {
 }
 
 func (held *directoryHeld) add(ip netip.Addr, now time.Time, close func()) *directoryHeldConn {
-	entry := &directoryHeldConn{close: close, source: directorySource(ip), accepted: now}
-	source := entry.source
+	entry := &directoryHeldConn{close: close, source: directorySource(ip), aggregate: directoryAggregate(ip), accepted: now}
+	source, aggregate := entry.source, entry.aggregate
 	var evict []func()
 	held.mu.Lock()
 	if held.source == nil {
-		held.source = make(map[netip.Addr]int)
+		held.source, held.aggregate = make(map[netip.Addr]int), make(map[netip.Addr]int)
 	}
 	if held.source[source] >= directoryHeldPerSource {
 		for _, old := range held.order {
 			if old.source == source {
+				evict = append(evict, held.removeLocked(old))
+				break
+			}
+		}
+	} else if held.aggregate[aggregate] >= directoryHeldPerAggregate {
+		for _, old := range held.order {
+			if old.aggregate == aggregate {
 				evict = append(evict, held.removeLocked(old))
 				break
 			}
@@ -457,6 +479,7 @@ func (held *directoryHeld) add(ip netip.Addr, now time.Time, close func()) *dire
 	}
 	held.order = append(held.order, entry)
 	held.source[source]++
+	held.aggregate[aggregate]++
 	held.mu.Unlock()
 	for _, close := range evict {
 		close()
@@ -492,16 +515,21 @@ func (test *DirectoryHeldForTest) Prove(id int) {
 
 // victimLocked: the connection to close when the listener is full: the
 // oldest whose proof time is over (a stranger, held only as a server would);
-// when every one is still within it, the oldest of the source holding the
-// most, so a member's connection still proving is not the one closed for a
-// flood from elsewhere.
+// when every one is still within it, the oldest from the network of sources
+// holding the most (then the source holding the most), so a member's
+// connection still proving is not the one closed for a flood from one site.
 func (held *directoryHeld) victimLocked(now time.Time) *directoryHeldConn {
 	if first := held.order[0]; now.Sub(first.accepted) > directoryProofTime {
 		return first
 	}
 	var victim *directoryHeldConn
 	for _, entry := range held.order {
-		if victim == nil || held.source[entry.source] > held.source[victim.source] {
+		if victim == nil {
+			victim = entry
+			continue
+		}
+		a, b := held.aggregate[entry.aggregate], held.aggregate[victim.aggregate]
+		if a > b || a == b && held.source[entry.source] > held.source[victim.source] {
 			victim = entry
 		}
 	}
@@ -524,6 +552,9 @@ func (held *directoryHeld) removeLocked(entry *directoryHeldConn) func() {
 	}
 	if held.source[entry.source]--; held.source[entry.source] <= 0 {
 		delete(held.source, entry.source)
+	}
+	if held.aggregate[entry.aggregate]--; held.aggregate[entry.aggregate] <= 0 {
+		delete(held.aggregate, entry.aggregate)
 	}
 	return entry.close
 }
