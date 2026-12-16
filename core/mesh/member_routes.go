@@ -83,6 +83,7 @@ const (
 	// are probed at probeFast; otherwise every probeIdleMin-probeIdleMax and
 	// a relayed route is usable on an answer probeIdleFresh old
 	probeActive    = 3 * time.Second
+	probeCarrying  = 15 * time.Second // the chosen route of a destination written this recently: the fast pace
 	probeIdleMin   = 5 * time.Second
 	probeIdleMax   = 10 * time.Second
 	probeIdleFresh = 25 * time.Second
@@ -1204,7 +1205,12 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 			interval = probeSlow
 		}
 		st := dest.state(route.id)
-		if interval == probeFast && !active {
+		// the route carrying the destination's traffic stays on the fast pace
+		// a while after the last write: an outage silences the flow, the side
+		// only answering it (an echo, a download's acknowledgements) has nothing
+		// to write, and would otherwise judge its dark route on an old answer
+		carrying := route.id == dest.chosen && now.Sub(dest.written) < probeCarrying
+		if interval == probeFast && !active && !carrying {
 			// idle: sparse, like a connection's keepalives; a route stays
 			// usable on an older answer meanwhile
 			if st.idleGap == 0 {
