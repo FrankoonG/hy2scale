@@ -5,7 +5,10 @@ import "time"
 // A retired epoch lobby is kept (listened to, see RunLobby for what a retained
 // lobby does) for the last few epochs and at most two weeks: long enough for a
 // member offline across a rotation to catch up there; a member away longer
-// catches up through its pair mailboxes.
+// catches up through its pair mailboxes. A member stuck on an epoch more
+// than maxRecoveryLobbies rotations back before it ever exchanged a pair
+// secret (a burst of more than 16 joins within a few minutes of its own) has
+// neither, and stays behind until it is invited again.
 const (
 	recoveryLobbyEpochs = 4
 	// ... or retired this recently, however many epochs came after: joins
