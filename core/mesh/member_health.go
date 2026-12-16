@@ -279,7 +279,12 @@ func (st *routeState) silentNow(now time.Time) bool {
 		return false
 	}
 	window := st.stall.silent
-	return window.from.IsZero() || window.received == 0 && now.Sub(window.from) >= time.Second
+	if window.from.IsZero() {
+		// no packet window (not carrying, or just chosen): its probes alone,
+		// one more of them
+		return st.missed > healthLossMin
+	}
+	return window.received == 0 && now.Sub(window.from) >= time.Second
 }
 
 // ReasonDegraded: the path answers but is far worse than its usual round trip
