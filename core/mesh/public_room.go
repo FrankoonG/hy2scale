@@ -176,25 +176,44 @@ func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now 
 	return room, nil
 }
 
-// OpenPublicRoomsForTest opens a lobby room for each scope on one connection
-// of lane, as one device's rooms are (sharing the device's replay sets).
-// Test only.
-func OpenPublicRoomsForTest(ctx context.Context, lane Lane, scopes []RendezvousScope) ([]MemberStream, error) {
+// PublicDeviceForTest is one device's public rooms on one connection of a
+// lane (sharing the device's replay sets; a scope with Historical set is a
+// retained lobby). Test only.
+type PublicDeviceForTest struct{ hub *laneHub }
+
+func NewPublicDeviceForTest(lane Lane) *PublicDeviceForTest {
 	hub := newLaneHub(context.Background(), nil, PublicEndpoint{}, lane)
 	hub.replays = &publicReplays{}
+	return &PublicDeviceForTest{hub: hub}
+}
+
+// Open opens a lobby room for scope; closing it takes it off the device.
+func (device *PublicDeviceForTest) Open(ctx context.Context, scope RendezvousScope) (MemberStream, error) {
+	return openPublicRoom(ctx, device.hub, scope, time.Now(), false)
+}
+
+// OpenPublicRoomsForTest opens a lobby room for each scope as one device's.
+// Test only.
+func OpenPublicRoomsForTest(ctx context.Context, lane Lane, scopes []RendezvousScope) ([]MemberStream, error) {
+	device := NewPublicDeviceForTest(lane)
 	var rooms []MemberStream
 	for _, scope := range scopes {
-		room, err := openPublicRoom(ctx, hub, scope, time.Now(), false)
+		room, err := device.Open(ctx, scope)
 		if err != nil {
 			for _, room := range rooms {
 				_ = room.Close()
 			}
-			hub.cancel()
+			device.hub.cancel()
 			return nil, err
 		}
 		rooms = append(rooms, room)
 	}
 	return rooms, nil
+}
+
+// PublicTopicsForTest: the topic names a room of scope watches now. Test only.
+func PublicTopicsForTest(scope RendezvousScope, now time.Time) []string {
+	return newPublicRoom(nil, scope, false).topics(now)
 }
 
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
