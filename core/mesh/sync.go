@@ -393,6 +393,8 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	var lastRecord Record    // the own record a presence of this plane carried last
 	var nextRecord time.Time // when the full own record is due again
 	var lastRooms []string   // the room list the last full presence carried
+	var lastAddrs []string   // the public addresses the last full presence carried
+	fullRepeats := 0         // full presences still to send after a change of them
 	forceRecord := true
 	if public {
 		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
@@ -460,14 +462,14 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			plane.runPunch(peer)
 		}
 		millis := time.Now().UnixMilli()
-		send := func(message memberMessage) {
+		send := func(message memberMessage) bool {
 			body, err := json.Marshal(message)
 			if err != nil || len(body)+aead.Overhead() > maxMemberFrame {
-				return
+				return false
 			}
 			sendCtx, stop := context.WithTimeout(ctx, 150*time.Millisecond)
 			defer stop()
-			_ = stream.Send(sendCtx, Tag{}, aead.Seal([]byte{0}, nil, body, frameAAD(wireID.RoomID, tag)))
+			return stream.Send(sendCtx, Tag{}, aead.Seal([]byte{0}, nil, body, frameAAD(wireID.RoomID, tag))) == nil
 		}
 		current.mu.Lock()
 		lanes := slices.Clone(current.lanesInUse)
@@ -483,7 +485,17 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		// presenceRecordMin-presenceRecordMax; otherwise only the device names it (its
 		// length would otherwise tell the device on every presence)
 		sent, sentRooms := record, rooms
-		if !forceRecord && record == lastRecord && slices.Equal(rooms, lastRooms) && now.Before(nextRecord) {
+		if !slices.Equal(addrs, lastAddrs) {
+			// the public addresses ride only on full presences: a change of
+			// them goes out on the next few, so one lost frame does not hold
+			// them back until the next full record
+			lastAddrs, fullRepeats = addrs, 3
+		}
+		full := forceRecord || fullRepeats > 0
+		if fullRepeats > 0 {
+			fullRepeats--
+		}
+		if !full && record == lastRecord && slices.Equal(rooms, lastRooms) && now.Before(nextRecord) {
 			// a bare presence on a node room: the device id only, no room
 			// list either (a device in many rooms would otherwise send larger
 			// presences than any other); receivers keep the last full one's
@@ -506,7 +518,9 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		if public || !sent.bare() {
 			message.Public, message.PublicProof = addrs, ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs))
 		}
-		send(message)
+		if !send(message) && !sent.bare() {
+			forceRecord = true // a full presence not sent: the next one is full
+		}
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
 		} else {
