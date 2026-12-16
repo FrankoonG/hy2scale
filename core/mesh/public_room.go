@@ -182,21 +182,49 @@ func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobb
 		keys: make(map[int64]publicPeriodKey)}
 	room.replay = &publicReplay{}
 	if hub != nil && hub.owner != nil {
-		room.replay = &hub.owner.replay
+		room.replay = hub.owner.replays.forScope(scope)
 	}
 	rand.Read(room.tag[:])
 	return room
 }
 
-// publicReplay: the frames a device accepted lately (by nonce, until they
-// are stale), across all its rooms and lanes: a member's frame copied from
-// one lane to another is a replay too.
+// publicReplay: the frames of one scope a device accepted lately (by nonce,
+// until they are stale), across its rooms of that scope on every lane: a
+// member's frame copied from one lane to another is a replay too. One set
+// per scope: whoever holds one scope's key (a removed member, an old
+// epoch's) can fill only that scope's set.
 type publicReplay struct {
 	mu   sync.Mutex
 	seen map[[12]byte]time.Time
 }
 
-const publicReplayLimit = 16384
+const (
+	publicReplayLimit  = 8192 // nonces a scope's set holds (frames pass the room's rate limit first)
+	publicReplayScopes = 1024
+)
+
+// publicReplays: a device's replay sets, by scope.
+type publicReplays struct {
+	mu   sync.Mutex
+	sets map[[32]byte]*publicReplay
+}
+
+func (replays *publicReplays) forScope(scope RendezvousScope) *publicReplay {
+	key := publicLaneMaterial(scope, 0, "replay-set")
+	replays.mu.Lock()
+	defer replays.mu.Unlock()
+	if set, ok := replays.sets[key]; ok {
+		return set
+	}
+	if replays.sets == nil || len(replays.sets) >= publicReplayScopes {
+		// the sets of scopes long gone are dropped (a live room keeps its own
+		// pointer to its set)
+		replays.sets = make(map[[32]byte]*publicReplay)
+	}
+	set := &publicReplay{}
+	replays.sets[key] = set
+	return set
+}
 
 func (replay *publicReplay) known(nonce [12]byte, now time.Time) bool {
 	replay.mu.Lock()
@@ -486,11 +514,7 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			clear(plain)
 			continue
 		}
-		if !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
-			clear(plain)
-			continue
-		}
-		if !room.limit.Allow() {
+		if room.replay.known(nonce, now) || !room.limit.Allow() || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
 			clear(plain)
 			continue
 		}
