@@ -122,7 +122,6 @@ type publicLobby struct {
 	scope  RendezvousScope
 	tag    Tag
 	member bool
-	limit  *rate.Limiter
 	shares publicShares // each sender's fair share of limit
 	inbox  chan LaneMessage
 	closed chan struct{}
@@ -218,7 +217,7 @@ func PublicTopicsForTest(scope RendezvousScope, now time.Time) []string {
 }
 
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
-	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(publicRoomRate, 2*publicRoomRate),
+	room := &publicLobby{hub: hub, scope: scope, member: member,
 		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
 		keys: make(map[int64]publicPeriodKey)}
 	room.replay = &publicReplay{}
@@ -245,15 +244,19 @@ const (
 	publicReplayScopes = 1024
 )
 
-// publicShares: a room's rate among its senders. Whoever holds a scope's key
-// (a removed member, in a retained lobby) can send authentic frames at any
-// rate; one sender (an author's lane key where the lane binds frames to
-// one, else the authenticated sender tag) gets only its share of the room's
-// rate: the rate over the senders heard in the last publicShareWindow, with
-// a burst for a handshake. A sender not heard lately first needs a token
-// from the room's newcomers (a flood of fresh tags gets no more than that).
+// publicShares: a rate (a room's, a topic's on a connection) among its
+// senders. Whoever holds a scope's key (a removed member, in a retained
+// lobby) can send authentic frames at any rate. While the rate has room
+// (its limiter at least half full) every frame is taken and its sender
+// noted; once it is pressed, a sender (an author's lane key where the lane
+// binds frames to one, else the authenticated sender tag) gets only its
+// share: the rate over the senders heard in the last publicShareWindow,
+// and a sender not heard lately first needs a newcomer's token (a flood of
+// fresh tags gets no more than those).
 type publicShares struct {
+	rate     float64 // the rate shared (0: publicRoomRate)
 	mu       sync.Mutex
+	limit    *rate.Limiter
 	senders  map[string]*publicShare
 	newcomer *rate.Limiter
 	swept    time.Time
@@ -269,15 +272,21 @@ const (
 	publicRoomRate     = 32              // authentic frames a second a room takes (burst 2x)
 	publicShareWindow  = 2 * time.Minute // a member speaks at least this often
 	publicShareBurst   = 8
-	publicNewcomerRate = 4 // senders not heard lately, a second
+	publicShareFirst   = 2 // a newcomer's tokens while the rate is pressed
+	publicNewcomerRate = 4 // senders not heard lately, a second, while pressed
 	publicShareSenders = 1024
 )
 
 func (shares *publicShares) allow(sender string, now time.Time) bool {
 	shares.mu.Lock()
 	defer shares.mu.Unlock()
+	total := shares.rate
+	if total == 0 {
+		total = publicRoomRate
+	}
 	if shares.senders == nil {
 		shares.senders = make(map[string]*publicShare)
+		shares.limit = rate.NewLimiter(rate.Limit(total), int(2*total))
 		shares.newcomer = rate.NewLimiter(publicNewcomerRate, 2*publicNewcomerRate)
 	}
 	if now.Sub(shares.swept) >= time.Second {
@@ -288,9 +297,10 @@ func (shares *publicShares) allow(sender string, now time.Time) bool {
 			}
 		}
 	}
+	pressed := shares.limit.TokensAt(now) < total
 	share, ok := shares.senders[sender]
 	if !ok {
-		if !shares.newcomer.AllowN(now, 1) {
+		if pressed && !shares.newcomer.AllowN(now, 1) {
 			return false
 		}
 		if len(shares.senders) >= publicShareSenders {
@@ -304,15 +314,18 @@ func (shares *publicShares) allow(sender string, now time.Time) bool {
 			delete(shares.senders, oldest)
 		}
 		share = &publicShare{tokens: publicShareBurst, at: now, seen: now}
+		if pressed {
+			share.tokens = publicShareFirst
+		}
 		shares.senders[sender] = share
 	}
-	perSender := float64(publicRoomRate) / float64(max(1, len(shares.senders)))
+	perSender := total / float64(max(1, len(shares.senders)))
 	share.tokens = min(publicShareBurst, share.tokens+now.Sub(share.at).Seconds()*perSender)
 	share.at = now
-	if share.tokens < 1 {
+	if pressed && share.tokens < 1 || !shares.limit.AllowN(now, 1) {
 		return false
 	}
-	share.tokens--
+	share.tokens = max(0, share.tokens-1)
 	share.seen = now
 	return true
 }
@@ -647,7 +660,7 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 		if senderKey == "" {
 			senderKey = string(sender[:])
 		}
-		if room.replay.known(nonce, now) || !room.shares.allow(senderKey, now) || !room.limit.Allow() || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
+		if room.replay.known(nonce, now) || !room.shares.allow(senderKey, now) || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
 			clear(plain)
 			continue
 		}
