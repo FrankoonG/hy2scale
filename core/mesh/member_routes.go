@@ -488,6 +488,7 @@ func (dest *destState) state(id string) *routeState {
 	st := dest.routes[id]
 	if st == nil {
 		st = &routeState{firstSeen: time.Now()}
+		st.health.lateNotSound = true // rooms and relays: an operator may hold answers (member_health.go)
 		dest.routes[id] = st
 	}
 	return st

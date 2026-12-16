@@ -50,6 +50,11 @@ type healthTrack struct {
 	minute    int64
 	minuteRTT []time.Duration
 	degraded  bool
+	// lateNotSound: late answers do not clear a sparsely probed degraded
+	// track (route states of rooms and relays, whose operator may hold
+	// answers back; a direct path keeps the plain rule, its back-off must not
+	// wait on a full verdict)
+	lateNotSound bool
 	// the last verdict from a window with enough samples (judge): when, its
 	// lost share, and whether it was lossy or slow (routeDegradedLocked
 	// compares a route's with the others')
@@ -152,8 +157,8 @@ func (h *healthTrack) judge(now time.Time) {
 		// answers and no loss in the window at most: that clears it, when
 		// they came back in its usual time (a line holding answers back
 		// answers every sparse probe, late)
-		if h.degraded && len(answers) >= 2 && lost == 0 &&
-			float64(medianRTT(answers)) <= healthBadRatio*float64(h.baseline(now))+float64(healthBadExtra) {
+		if h.degraded && len(answers) >= 2 && lost == 0 && (!h.lateNotSound ||
+			float64(medianRTT(answers)) <= healthBadRatio*float64(h.baseline(now))+float64(healthBadExtra)) {
 			h.degraded = false
 		}
 	case lossy:
