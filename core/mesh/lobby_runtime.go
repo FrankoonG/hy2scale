@@ -55,6 +55,11 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			}
 		},
 		Request: func(session *Session) (LobbyMessage, bool) {
+			if !scope.Historical && !scope.Mailbox && scope.Invite == (MembershipHash{}) && scope.Peer == "" {
+				current.mu.Lock()
+				current.noteLobbyLiveLocked(session.Peer(), time.Now())
+				current.mu.Unlock()
+			}
 			message, ok := manager.lobbyRequest(current, session, scope)
 			if ok && message.Removal == nil {
 				message.Directory = manager.directoryAdvertisement(current, session.Peer(), scope, nil)

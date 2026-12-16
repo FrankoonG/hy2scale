@@ -161,14 +161,53 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 	}
 }
 
+// lobbyMet: a member with a session in the current epoch lobby this
+// recently is met there (a session idles quietly: requests go out each
+// second while it lasts; a new one follows at the next beacon).
+// lobbyMetGrace: from when the device first looks, every member counts as
+// met (sessions form in seconds; mailboxes are not opened and dropped
+// again for each member at start).
+const (
+	lobbyMet      = 2 * time.Minute
+	lobbyMetGrace = 2 * time.Minute
+)
+
+func (current *network) noteLobbyLiveLocked(peer DeviceID, now time.Time) {
+	if current.lobbyLive == nil {
+		current.lobbyLive = make(map[DeviceID]time.Time)
+	}
+	current.lobbyLive[peer] = now
+	if len(current.lobbyLive) > 2*MaxMembers {
+		for device, at := range current.lobbyLive {
+			if now.Sub(at) > lobbyMet {
+				delete(current.lobbyLive, device)
+			}
+		}
+	}
+}
+
+// lobbyLiveLocked: peer was met in the current epoch lobby lately.
+func (current *network) lobbyLiveLocked(peer DeviceID, now time.Time) bool {
+	if current.lobbyLiveFrom.IsZero() {
+		current.lobbyLiveFrom = now
+	}
+	if now.Sub(current.lobbyLiveFrom) < lobbyMetGrace {
+		return true
+	}
+	at, ok := current.lobbyLive[peer]
+	return ok && now.Sub(at) < lobbyMet
+}
+
 // publicScopesLocked: the scopes this device keeps on public relays. A pair
 // mailbox is kept only while the pair has no other path (a node room, a
-// direct path or a member relay), the epoch lobby and the data room only
+// direct path or a member relay) or the member is not met in the current
+// epoch lobby (lobbyLiveLocked), the epoch lobby and the data room only
 // while some member is not met in a node room.
 func (current *network) publicScopesLocked(scopes []RendezvousScope) []RendezvousScope {
 	if !current.publicEnabledLocked() || !current.lobbyEnabledLocked() {
 		return nil
 	}
+	now := time.Now()
 	state := current.membership.State()
 	needPeer := false
 	for device := range state.Members {
@@ -186,7 +225,12 @@ func (current *network) publicScopesLocked(scopes []RendezvousScope) []Rendezvou
 			if current.nodePeerLocked(scope.Peer) {
 				return true
 			}
-			return scope.Mailbox && state.HasMember(current.device) && link != nil && link.reachableLocked(scope.Peer)
+			// a pair mailbox is needed for a member out of reach, and for one
+			// reached but not met in this device's epoch lobby (it may be on
+			// another epoch, past the retained lobbies: the mailbox is where
+			// the two catch up)
+			return scope.Mailbox && state.HasMember(current.device) && link != nil && link.reachableLocked(scope.Peer) &&
+				current.lobbyLiveLocked(scope.Peer, now)
 		}
 		if !state.HasMember(current.device) || len(state.Members) <= 1 {
 			return false
