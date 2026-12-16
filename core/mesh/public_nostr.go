@@ -44,6 +44,7 @@ const (
 	nostrTimeout          = 10 * time.Second
 	nostrMaxSubscriptions = 8
 	nostrSlotTopics       = 24 // topics per subscription once they must share
+	nostrTopicRate        = 64 // events a second one topic may bring on a connection (rooms take 32)
 	nostrMaxInflight      = 32
 	nostrOKMisses         = 2       // publishes in a row without an OK end the connection
 	nostrUselessBudget    = 2 << 20 // bytes a minute of messages not for this connection
@@ -314,6 +315,7 @@ type nostrConn struct {
 	newKeys            *rate.Limiter // this connection's share of the ECDH budget
 	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
 	retained           map[string]bool
+	admit              map[string]*rate.Limiter // each topic's share of the connection (nostrTopicRate)
 
 	mu             sync.Mutex
 	topics         map[string]bool
@@ -793,11 +795,14 @@ var nostrStrangers = rate.NewLimiter(nostrStrangerRate, 2*nostrStrangerRate)
 // per relay connection, rarely. Each retained topic has a budget of its own
 // (a removed member who floods the topics it knows starves only those, not
 // the retained lobbies of later epochs, whose names it never learnt), all
-// of them within a node-wide cap no more retained lobbies than a device
-// keeps (16, two topics each across a period change) can reach.
+// of them within a node-wide cap. A removed member that knows every topic a
+// device keeps (maxRecoveryLobbies, 16, two topics each across a period
+// change: 32) drives at most 32 × 0.5 = 16 a second, half the cap, so the
+// topics it does not know keep theirs. Keep the two in step if
+// maxRecoveryLobbies grows.
 const (
-	nostrRetainedTopicRate  = 1 // ECDHs a second on one retained topic
-	nostrRetainedTopicBurst = 3
+	nostrRetainedTopicRate  = 0.5 // ECDHs a second on one retained topic
+	nostrRetainedTopicBurst = 2
 	nostrRetainedRate       = 32 // and on all of them, node-wide
 )
 
@@ -1135,6 +1140,9 @@ func (conn *nostrConn) read(ctx context.Context) {
 			conn.finish(err)
 			return
 		}
+		if conn.overShare(frame) {
+			continue // a flooded topic's event, dropped before it is parsed
+		}
 		var message []json.RawMessage
 		if json.Unmarshal(frame, &message) != nil || len(message) < 2 {
 			if conn.useless(len(frame)) {
@@ -1198,6 +1206,28 @@ func (conn *nostrConn) read(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// overShare: frame is an event for a watched topic whose share of the
+// connection is spent (looked up from its first "p" tag as relays write it,
+// without parsing the event; anything else is left to the full reading).
+func (conn *nostrConn) overShare(frame []byte) bool {
+	if !bytes.HasPrefix(frame, []byte(`["EVENT",`)) {
+		return false
+	}
+	at := bytes.Index(frame, []byte(`["p","`))
+	if at < 0 || len(frame) < at+6+64 {
+		return false
+	}
+	key := string(frame[at+6 : at+6+64])
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	role, ok := conn.keys[key]
+	if !ok {
+		return false
+	}
+	limiter := conn.admit[role.topic]
+	return limiter != nil && limiter.Tokens() < 1
 }
 
 func nostrString(raw json.RawMessage) string {
@@ -1283,11 +1313,26 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		}
 	}
 	var secret [32]byte
-	if found && role.client {
-		secret = conn.clients[role.topic][0]
+	admitted := false
+	if found {
+		if role.client {
+			secret = conn.clients[role.topic][0]
+		}
+		// a topic's share of this connection, before any hashing or
+		// decryption: one flooded topic (whoever holds its scope's key) is
+		// dropped here cheaply, and the connection keeps up with the others
+		limiter := conn.admit[role.topic]
+		if limiter == nil {
+			if conn.admit == nil || len(conn.admit) >= 4*nostrMaxSubscriptions*nostrSlotTopics {
+				conn.admit = make(map[string]*rate.Limiter)
+			}
+			limiter = rate.NewLimiter(nostrTopicRate, 2*nostrTopicRate)
+			conn.admit[role.topic] = limiter
+		}
+		admitted = limiter.Allow()
 	}
 	conn.mu.Unlock()
-	if !found {
+	if !found || !admitted {
 		return
 	}
 	id := event.digest()
