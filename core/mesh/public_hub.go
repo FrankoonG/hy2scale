@@ -33,6 +33,7 @@ var errLaneNotConnected = errors.New("public lane not connected")
 
 type laneHub struct {
 	owner    *publicTransport // nil: a standalone hub (OpenPublicLobby)
+	replays  *publicReplays   // the device's replay sets (nil: each room its own)
 	endpoint PublicEndpoint
 	lane     Lane
 	ctx      context.Context
@@ -54,6 +55,9 @@ func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicE
 	ctx, cancel := context.WithCancel(parent)
 	hub := &laneHub{owner: owner, endpoint: endpoint, lane: lane, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), emptySince: time.Now()}
+	if owner != nil {
+		hub.replays = &owner.replays
+	}
 	go hub.run()
 	return hub
 }
@@ -328,9 +332,13 @@ func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) e
 	hub.mu.Lock()
 	byTopic := make(map[string][]*publicLobby)
 	rank := make(map[string]int)
+	current := make(map[string]bool) // topics some room of the current epochs watches
 	for room := range hub.rooms {
 		for index, topic := range room.topics(now) {
 			byTopic[topic] = append(byTopic[topic], room)
+			if !room.scope.Historical {
+				current[topic] = true
+			}
 			// the current period's topic before the overlapping ones
 			order := 2*room.priority() + min(index, 1)
 			if previous, ok := rank[topic]; !ok || order < previous {
@@ -352,6 +360,15 @@ func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) e
 	}
 	ordered := slices.Clone(wanted)
 	slices.SortStableFunc(ordered, func(a, b string) int { return cmp.Compare(rank[a], rank[b]) })
+	if classer, ok := conn.(LaneRetainedTopics); ok {
+		retained := make(map[string]bool)
+		for _, topic := range wanted {
+			if !current[topic] {
+				retained[topic] = true
+			}
+		}
+		classer.SetRetained(retained)
+	}
 	if err := conn.Watch(ctx, ordered); err != nil {
 		return err
 	}

@@ -14,11 +14,19 @@ import (
 // WebSocket with one subscription for all topics) connect natively; a lane
 // that only implements Open is adapted, one session per topic (MQTTLane shares
 // its single broker connection across those sessions).
+//
+// A topic name (LaneTopic.Name, the topics of LaneConn) is secret material
+// of the network's members: a lane must never put it on the wire, in a
+// topic, tag, path or log a relay or an observer can see. It carries only a
+// one-way derivation of it (MQTTLane: a hash of it as the topic path;
+// NostrLane: the public key derived from its hash). Members' client keys
+// are marked with it (an HMAC under the name), which is worth nothing once
+// the name is known.
 type Lane interface {
 	Open(context.Context, LaneTopic) (LaneSession, error)
 }
 
-// LaneTopic names one topic. Kind is no longer used on the wire (every
+// LaneTopic names one topic (secret: see Lane). Kind is no longer used on the wire (every
 // Nostr event has the same kind); it is kept for source compatibility.
 type LaneTopic struct {
 	Name string
@@ -55,6 +63,15 @@ type LaneMessage struct {
 	// Binding names the lane key that authored the frame when the lane binds
 	// frames to their author (LaneSealer); empty otherwise.
 	Binding string
+}
+
+// LaneRetainedTopics is a connection told which of the topics it watches
+// belong only to retained lobbies (old epochs). Their names are known to
+// every device that was a member then, a removed one too, so work a new
+// correspondent costs there (Nostr: an ECDH) comes from a budget of their
+// own, not from the current members'.
+type LaneRetainedTopics interface {
+	SetRetained(topics map[string]bool)
 }
 
 // LaneSealer is a connection whose frames are bound to the lane key that

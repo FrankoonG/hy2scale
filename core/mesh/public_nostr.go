@@ -235,6 +235,7 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 		topics: make(map[string]bool), acks: make(map[string]chan error), clients: make(map[string][2][32]byte),
 		keys: make(map[string]nostrKeyRole), pending: make(map[string]chan error),
 		correspondents: make(map[string]map[string]time.Time), newKeys: nostrConnBudget(), strangers: rate.NewLimiter(nostrStrangerConnRate, 2*nostrStrangerConnRate),
+		retainedKeys: rate.NewLimiter(nostrRetainedConnRate, 2*nostrRetainedConnRate),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -313,6 +314,8 @@ type nostrConn struct {
 	okMisses           atomic.Int32
 	newKeys            *rate.Limiter // this connection's share of the ECDH budget
 	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
+	retainedKeys       *rate.Limiter // and of retained lobbies' (LaneRetainedTopics)
+	retained           map[string]bool
 
 	mu             sync.Mutex
 	topics         map[string]bool
@@ -780,12 +783,29 @@ const (
 	nostrBudgetOwn      nostrBudget = iota // this device's own publish
 	nostrBudgetMember                      // an author with the members' mark (or the topic key)
 	nostrBudgetStranger                    // any other author
+	nostrBudgetRetained                    // a marked author (or the topic key) on a retained lobby's topic
 
 	nostrStrangerRate     = 5 // ECDHs a second for strangers, node-wide
 	nostrStrangerConnRate = 2 // and on one connection
 )
 
 var nostrStrangers = rate.NewLimiter(nostrStrangerRate, 2*nostrStrangerRate)
+
+// retained lobbies (members back from old epochs: few, and rarely):
+// ECDHs a second node-wide, and on one connection
+const (
+	nostrRetainedRate     = 5
+	nostrRetainedConnRate = 2
+)
+
+var nostrRetainedKeys = rate.NewLimiter(nostrRetainedRate, 2*nostrRetainedRate)
+
+// SetRetained: the topics of retained lobbies only (LaneRetainedTopics).
+func (conn *nostrConn) SetRetained(topics map[string]bool) {
+	conn.mu.Lock()
+	conn.retained = topics
+	conn.mu.Unlock()
+}
 
 // nostrConnBudget: a new connection's share of the ECDH budget.
 func nostrConnBudget() *rate.Limiter {
@@ -813,6 +833,10 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget)
 		}
 	case nostrBudgetStranger:
 		if !(conn.strangers.Allow() && nostrStrangers.Allow()) {
+			return key, false, false
+		}
+	case nostrBudgetRetained:
+		if !(conn.retainedKeys.Allow() && nostrRetainedKeys.Allow()) {
 			return key, false, false
 		}
 	}
@@ -1267,6 +1291,13 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 	budget := nostrBudgetStranger
 	if role.client || nostrClientMarked(role.topic, author) {
 		budget = nostrBudgetMember
+		conn.mu.Lock()
+		if conn.retained[role.topic] {
+			// a retained lobby's name is known to its old epoch's members, a
+			// removed one too: its mark and topic key say nothing current
+			budget = nostrBudgetRetained
+		}
+		conn.mu.Unlock()
 	}
 	conversation, known, ok := conn.conversation(secret, author, budget)
 	if !ok {
