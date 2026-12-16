@@ -244,6 +244,17 @@ func (link *memberLink) routeDegradedLocked(device DeviceID, route linkRoute, st
 	// no other route was measured in the window, or one measured is sound,
 	// or one degraded too lost under half this one's share or answered
 	// lately while this one is silent.
+	// silent now (an outage): judged on current evidence, never spared by a
+	// route that answered after it fell silent and is not silent itself,
+	// whatever verdict that route still carries from earlier (another room's
+	// outage a moment ago leaves it degraded for its window)
+	if st.silentNow(now) {
+		for id, other := range others {
+			if id != route.id && other != nil && other.ack.After(st.ack) && now.Sub(other.ack) <= healthAnswering && !other.silentNow(now) {
+				return true
+			}
+		}
+	}
 	compared := false
 	for id, other := range others {
 		if id == route.id || other == nil || other.health.judgedAt.IsZero() || now.Sub(other.health.judgedAt) > healthWindow ||
@@ -257,6 +268,18 @@ func (link *memberLink) routeDegradedLocked(device DeviceID, route linkRoute, st
 		}
 	}
 	return !compared
+}
+
+// silentNow: the route's last healthLossMin probes went unanswered (a late
+// answer resets the count: a line holding answers back is not silent) and,
+// when it carries, no packet came back over it for a second or more of its
+// current window (a carrier lossy under its own load still gets packets).
+func (st *routeState) silentNow(now time.Time) bool {
+	if st.missed < healthLossMin {
+		return false
+	}
+	window := st.stall.silent
+	return window.from.IsZero() || window.received == 0 && now.Sub(window.from) >= time.Second
 }
 
 // ReasonDegraded: the path answers but is far worse than its usual round trip
