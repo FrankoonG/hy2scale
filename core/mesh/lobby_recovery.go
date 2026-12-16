@@ -5,11 +5,19 @@ import "time"
 // A retired epoch lobby is kept (listened to, see RunLobby for what a retained
 // lobby does) for the last few epochs and at most two weeks: long enough for a
 // member offline across a rotation to catch up there; a member away longer
-// catches up through its pair mailboxes.
+// catches up through its pair mailboxes. A member stuck on an epoch more
+// than maxRecoveryLobbies rotations back before it ever exchanged a pair
+// secret (a burst of more than 16 joins within a few minutes of its own) has
+// neither, and stays behind until it is invited again.
 const (
 	recoveryLobbyEpochs = 4
+	// ... or retired this recently, however many epochs came after: joins
+	// rotate the epoch, so admitting a dozen members in a minute moves it a
+	// dozen times, and a member that missed one rotation of the burst must
+	// still find a lobby that serves its epoch
+	recoveryLobbyRecent = 15 * time.Minute
 	recoveryLobbyAge    = 14 * 24 * time.Hour
-	maxRecoveryLobbies  = 64
+	maxRecoveryLobbies  = 16 // newest first: each is a lobby listened to
 )
 
 type RecoveryLobby struct {
@@ -25,7 +33,8 @@ func (lobby RecoveryLobby) scope() RendezvousScope {
 
 func (lobby RecoveryLobby) retained(epoch uint64, now time.Time) bool {
 	return lobby.Room != (RoomID{}) && lobby.Secret != ([32]byte{}) && lobby.Epoch > 0 && lobby.Epoch <= epoch &&
-		epoch-lobby.Epoch <= recoveryLobbyEpochs && lobby.RetiredAt > now.Add(-recoveryLobbyAge).UnixMilli()
+		(epoch-lobby.Epoch <= recoveryLobbyEpochs || lobby.RetiredAt > now.Add(-recoveryLobbyRecent).UnixMilli()) &&
+		lobby.RetiredAt > now.Add(-recoveryLobbyAge).UnixMilli()
 }
 
 func pruneRecoveryLobbies(lobbies []RecoveryLobby, epoch uint64, now time.Time) []RecoveryLobby {
