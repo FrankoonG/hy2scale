@@ -9,8 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"math"
 	mathrand "math/rand/v2"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -122,7 +125,7 @@ type publicLobby struct {
 	scope  RendezvousScope
 	tag    Tag
 	member bool
-	limit  *rate.Limiter
+	shares publicShares // each sender's fair share of limit
 	inbox  chan LaneMessage
 	closed chan struct{}
 	once   sync.Once
@@ -217,7 +220,7 @@ func PublicTopicsForTest(scope RendezvousScope, now time.Time) []string {
 }
 
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
-	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(32, 64),
+	room := &publicLobby{hub: hub, scope: scope, member: member,
 		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
 		keys: make(map[int64]publicPeriodKey)}
 	room.replay = &publicReplay{}
@@ -236,12 +239,145 @@ func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobb
 type publicReplay struct {
 	mu   sync.Mutex
 	seen map[[12]byte]time.Time
+	used time.Time // last frame recorded (or the set made)
 }
 
 const (
 	publicReplayLimit  = 8192 // nonces a scope's set holds (frames pass the room's rate limit first)
 	publicReplayScopes = 1024
 )
+
+// publicShares: a rate (a room's, a topic's on a connection) among its
+// senders. Whoever holds a scope's key (a removed member, in a retained
+// lobby) can send authentic frames at any rate. While the rate has room
+// (its limiter at least half full) every frame is taken; once it is
+// pressed, the rate is shared max-min fairly: each sender's rate of frames
+// taken (over about publicShareTau) is held to the level at which the
+// senders' rates, each capped there, fill the rate. A sender below it (a
+// visitor, a member's presence) always gets through; a single heavy sender
+// among light ones (a transfer) keeps nearly all of the rate; a few flooders
+// are held to an equal share each, of three quarters of the rate (the rest
+// stays free for light and new senders). A sender (an author's lane key where the
+// lane binds frames to one, else the authenticated sender tag) not heard
+// lately first needs a newcomer's token (a flood of fresh tags gets no more
+// than those).
+type publicShares struct {
+	rate     float64 // the rate shared (0: publicRoomRate)
+	mu       sync.Mutex
+	limit    *rate.Limiter
+	senders  map[string]*publicShare
+	newcomer *rate.Limiter
+	swept    time.Time
+	level    float64 // the fair level, computed at levelAt
+	levelAt  time.Time
+}
+
+type publicShare struct {
+	rate float64   // frames taken a second (a moving average), at at
+	at   time.Time // rate counted to
+	seen time.Time // last frame taken
+}
+
+const (
+	publicRoomRate      = 32              // authentic frames a second a room takes (burst 2x)
+	publicShareWindow   = 2 * time.Minute // a member speaks at least this often
+	publicShareTau      = 2 * time.Second // the moving average's time constant
+	publicNewcomerRate  = 4               // senders not heard lately, a second, while pressed
+	publicShareSenders  = 1024
+	publicShareHeadroom = 0.75 // of the rate the senders' levels fill while pressed: the rest stays for light and new senders
+)
+
+func (share *publicShare) rateAt(now time.Time) float64 {
+	return share.rate * math.Exp(-now.Sub(share.at).Seconds()/publicShareTau.Seconds())
+}
+
+// fairLevelLocked: the level at which the senders' rates, each capped
+// there, fill total (infinite when they do not reach it).
+func (shares *publicShares) fairLevelLocked(total float64, now time.Time) float64 {
+	if now.Sub(shares.levelAt) < 100*time.Millisecond {
+		return shares.level
+	}
+	rates := make([]float64, 0, len(shares.senders))
+	for _, share := range shares.senders {
+		if r := share.rateAt(now); r > 0.01 {
+			rates = append(rates, r)
+		}
+	}
+	slices.Sort(rates)
+	level, remaining := math.Inf(1), total
+	for i, r := range rates {
+		if r*float64(len(rates)-i) >= remaining {
+			level = remaining / float64(len(rates)-i)
+			break
+		}
+		remaining -= r
+	}
+	shares.level, shares.levelAt = level, now
+	return level
+}
+
+func (shares *publicShares) allow(sender string, now time.Time) bool {
+	shares.mu.Lock()
+	defer shares.mu.Unlock()
+	total := shares.rate
+	if total == 0 {
+		total = publicRoomRate
+	}
+	if shares.senders == nil {
+		shares.senders = make(map[string]*publicShare)
+		shares.limit = rate.NewLimiter(rate.Limit(total), int(2*total))
+		shares.newcomer = rate.NewLimiter(publicNewcomerRate, 2*publicNewcomerRate)
+	}
+	if now.Sub(shares.swept) >= time.Second {
+		shares.swept = now
+		for key, share := range shares.senders {
+			if now.Sub(share.seen) > publicShareWindow {
+				delete(shares.senders, key)
+			}
+		}
+	}
+	pressed := shares.limit.TokensAt(now) < total
+	share, ok := shares.senders[sender]
+	if !ok {
+		if pressed && !shares.newcomer.AllowN(now, 1) {
+			publicShareRefused.newcomer.Add(1)
+			return false
+		}
+		if len(shares.senders) >= publicShareSenders {
+			// full: the sender silent longest makes room
+			var oldest string
+			for key, item := range shares.senders {
+				if oldest == "" || item.seen.Before(shares.senders[oldest].seen) {
+					oldest = key
+				}
+			}
+			delete(shares.senders, oldest)
+		}
+		share = &publicShare{at: now, seen: now}
+		shares.senders[sender] = share
+	}
+	current := share.rateAt(now)
+	if pressed && current > 0 && current >= shares.fairLevelLocked(publicShareHeadroom*total, now) {
+		publicShareRefused.share.Add(1)
+		return false
+	}
+	if !shares.limit.AllowN(now, 1) {
+		publicShareRefused.rate.Add(1)
+		return false
+	}
+	share.rate, share.at, share.seen = current+1/publicShareTau.Seconds(), now, now
+	return true
+}
+
+// publicShareRefused counts the frames shares refused, process-wide (a
+// test's diagnostic).
+var publicShareRefused struct{ newcomer, share, rate atomic.Int64 }
+
+// PublicShareRefusedForTest: frames refused so far for want of a
+// newcomer's token, of the sender's share, of the whole rate. Test only.
+func PublicShareRefusedForTest() (newcomer, share, rate int64) {
+	return publicShareRefused.newcomer.Load(), publicShareRefused.share.Load(), publicShareRefused.rate.Load()
+}
 
 // publicReplays: a device's replay sets, by scope.
 type publicReplays struct {
@@ -256,12 +392,26 @@ func (replays *publicReplays) forScope(scope RendezvousScope) *publicReplay {
 	if set, ok := replays.sets[key]; ok {
 		return set
 	}
-	if replays.sets == nil || len(replays.sets) >= publicReplayScopes {
-		// the sets of scopes long gone are dropped (a live room keeps its own
-		// pointer to its set)
+	if replays.sets == nil {
 		replays.sets = make(map[[32]byte]*publicReplay)
 	}
-	set := &publicReplay{}
+	if len(replays.sets) >= publicReplayScopes {
+		// full: the set used longest ago makes room (one at a time, so the
+		// scopes in use keep theirs and no frame is taken twice)
+		var oldest [32]byte
+		var oldestUsed time.Time
+		first := true
+		for key, set := range replays.sets {
+			set.mu.Lock()
+			used := set.used
+			set.mu.Unlock()
+			if first || used.Before(oldestUsed) {
+				oldest, oldestUsed, first = key, used, false
+			}
+		}
+		delete(replays.sets, oldest)
+	}
+	set := &publicReplay{used: time.Now()}
 	replays.sets[key] = set
 	return set
 }
@@ -295,6 +445,7 @@ func (replay *publicReplay) add(nonce [12]byte, expires, now time.Time) bool {
 		}
 	}
 	replay.seen[nonce] = expires
+	replay.used = now
 	return true
 }
 
@@ -554,7 +705,11 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			clear(plain)
 			continue
 		}
-		if room.replay.known(nonce, now) || !room.limit.Allow() || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
+		senderKey := message.Binding
+		if senderKey == "" {
+			senderKey = string(sender[:])
+		}
+		if room.replay.known(nonce, now) || !room.shares.allow(senderKey, now) || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
 			clear(plain)
 			continue
 		}

@@ -44,6 +44,7 @@ const (
 	nostrTimeout          = 10 * time.Second
 	nostrMaxSubscriptions = 8
 	nostrSlotTopics       = 24 // topics per subscription once they must share
+	nostrTopicRate        = 64 // events a second one topic may bring on a connection (rooms take 32)
 	nostrMaxInflight      = 32
 	nostrOKMisses         = 2       // publishes in a row without an OK end the connection
 	nostrUselessBudget    = 2 << 20 // bytes a minute of messages not for this connection
@@ -314,6 +315,7 @@ type nostrConn struct {
 	newKeys            *rate.Limiter // this connection's share of the ECDH budget
 	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
 	retained           map[string]bool
+	admit              map[string]*nostrTopicShares // each topic's share of the connection (nostrTopicRate)
 
 	mu             sync.Mutex
 	topics         map[string]bool
@@ -793,11 +795,14 @@ var nostrStrangers = rate.NewLimiter(nostrStrangerRate, 2*nostrStrangerRate)
 // per relay connection, rarely. Each retained topic has a budget of its own
 // (a removed member who floods the topics it knows starves only those, not
 // the retained lobbies of later epochs, whose names it never learnt), all
-// of them within a node-wide cap no more retained lobbies than a device
-// keeps (16, two topics each across a period change) can reach.
+// of them within a node-wide cap. A removed member that knows every topic a
+// device keeps (maxRecoveryLobbies, 16, two topics each across a period
+// change: 32) drives at most 32 × 0.5 = 16 a second, half the cap, so the
+// topics it does not know keep theirs. Keep the two in step if
+// maxRecoveryLobbies grows.
 const (
-	nostrRetainedTopicRate  = 1 // ECDHs a second on one retained topic
-	nostrRetainedTopicBurst = 3
+	nostrRetainedTopicRate  = 0.5 // ECDHs a second on one retained topic
+	nostrRetainedTopicBurst = 2
 	nostrRetainedRate       = 32 // and on all of them, node-wide
 )
 
@@ -1135,6 +1140,10 @@ func (conn *nostrConn) read(ctx context.Context) {
 			conn.finish(err)
 			return
 		}
+		admitted, checked := conn.admitRaw(frame)
+		if checked && !admitted {
+			continue // over its author's share of the topic: dropped before it is parsed
+		}
 		var message []json.RawMessage
 		if json.Unmarshal(frame, &message) != nil || len(message) < 2 {
 			if conn.useless(len(frame)) {
@@ -1154,7 +1163,7 @@ func (conn *nostrConn) read(ctx context.Context) {
 		case "EVENT":
 			if len(message) == 3 && conn.ours(nostrString(message[1])) {
 				useful = true
-				conn.receiveEvent(message[2])
+				conn.receiveEvent(message[2], checked)
 			}
 		case "OK":
 			if len(message) == 4 {
@@ -1198,6 +1207,59 @@ func (conn *nostrConn) read(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// A topic's share of a connection: at most nostrTopicRate events a second,
+// shared among their authors as a room's rate is among its senders (a new
+// author first takes a newcomer's token). Applied before an event is hashed
+// or decrypted, and where it can be before it is parsed: one flooded topic,
+// or one flooding author within a topic, leaves the connection to the rest.
+// Authors with the members' mark (and the topic key) and the others have
+// shares of their own, so fresh keys from strangers never take a member's.
+func (conn *nostrConn) topicSharesLocked(role nostrKeyRole, author string) *publicShares {
+	shares := conn.admit[role.topic]
+	if shares == nil {
+		if conn.admit == nil || len(conn.admit) >= 4*nostrMaxSubscriptions*nostrSlotTopics {
+			conn.admit = make(map[string]*nostrTopicShares)
+		}
+		shares = &nostrTopicShares{members: publicShares{rate: nostrTopicRate}, strangers: publicShares{rate: nostrTopicRate}}
+		conn.admit[role.topic] = shares
+	}
+	var key [32]byte
+	if role.client || nostrDecodeHex(key[:], author) && nostrClientMarked(role.topic, key) {
+		return &shares.members
+	}
+	return &shares.strangers
+}
+
+type nostrTopicShares struct {
+	members, strangers publicShares
+}
+
+// admitRaw decides an event's admission from its first "p" tag and its
+// author as relays write them, without parsing it (checked); anything else
+// is left to the full reading.
+func (conn *nostrConn) admitRaw(frame []byte) (admitted, checked bool) {
+	if !bytes.HasPrefix(frame, []byte(`["EVENT",`)) {
+		return false, false
+	}
+	at := bytes.Index(frame, []byte(`["p","`))
+	author := bytes.Index(frame, []byte(`"pubkey":"`))
+	if at < 0 || len(frame) < at+6+64 || author < 0 || len(frame) < author+10+64 {
+		return false, false
+	}
+	key := string(frame[at+6 : at+6+64])
+	conn.mu.Lock()
+	role, ok := conn.keys[key]
+	var shares *publicShares
+	if ok {
+		shares = conn.topicSharesLocked(role, string(frame[author+10:author+10+64]))
+	}
+	conn.mu.Unlock()
+	if !ok {
+		return false, false
+	}
+	return shares.allow(string(frame[author+10:author+10+64]), time.Now()), true
 }
 
 func nostrString(raw json.RawMessage) string {
@@ -1261,7 +1323,7 @@ func (conn *nostrConn) useless(size int) bool {
 // under the members' scope key, authenticates a frame. NIP-44's MAC tells
 // only that the content was not altered and that the conversation key is
 // worth keeping.
-func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
+func (conn *nostrConn) receiveEvent(raw json.RawMessage, admitted bool) {
 	var event nostrEvent
 	if json.Unmarshal(raw, &event) != nil || event.Kind != nostrKind || event.CreatedAt <= 0 || len(event.Content) > nostrContentLimit {
 		return
@@ -1283,11 +1345,17 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		}
 	}
 	var secret [32]byte
-	if found && role.client {
-		secret = conn.clients[role.topic][0]
+	var shares *publicShares
+	if found {
+		if role.client {
+			secret = conn.clients[role.topic][0]
+		}
+		if !admitted {
+			shares = conn.topicSharesLocked(role, event.PublicKey)
+		}
 	}
 	conn.mu.Unlock()
-	if !found {
+	if !found || shares != nil && !shares.allow(event.PublicKey, time.Now()) {
 		return
 	}
 	id := event.digest()
