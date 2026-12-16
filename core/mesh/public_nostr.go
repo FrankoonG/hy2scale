@@ -235,7 +235,6 @@ func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 		topics: make(map[string]bool), acks: make(map[string]chan error), clients: make(map[string][2][32]byte),
 		keys: make(map[string]nostrKeyRole), pending: make(map[string]chan error),
 		correspondents: make(map[string]map[string]time.Time), newKeys: nostrConnBudget(), strangers: rate.NewLimiter(nostrStrangerConnRate, 2*nostrStrangerConnRate),
-		retainedKeys: rate.NewLimiter(nostrRetainedConnRate, 2*nostrRetainedConnRate),
 	}
 	go conn.read(lifetime)
 	return conn, nil
@@ -314,7 +313,6 @@ type nostrConn struct {
 	okMisses           atomic.Int32
 	newKeys            *rate.Limiter // this connection's share of the ECDH budget
 	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
-	retainedKeys       *rate.Limiter // and of retained lobbies' (LaneRetainedTopics)
 	retained           map[string]bool
 
 	mu             sync.Mutex
@@ -791,14 +789,37 @@ const (
 
 var nostrStrangers = rate.NewLimiter(nostrStrangerRate, 2*nostrStrangerRate)
 
-// retained lobbies (members back from old epochs: few, and rarely):
-// ECDHs a second node-wide, and on one connection
+// Retained lobbies: a member back from old epochs costs a listener one ECDH
+// per relay connection, rarely. Each retained topic has a budget of its own
+// (a removed member who floods the topics it knows starves only those, not
+// the retained lobbies of later epochs, whose names it never learnt), all
+// of them within a node-wide cap no more retained lobbies than a device
+// keeps (16, two topics each across a period change) can reach.
 const (
-	nostrRetainedRate     = 5
-	nostrRetainedConnRate = 2
+	nostrRetainedTopicRate  = 1 // ECDHs a second on one retained topic
+	nostrRetainedTopicBurst = 3
+	nostrRetainedRate       = 32 // and on all of them, node-wide
 )
 
-var nostrRetainedKeys = rate.NewLimiter(nostrRetainedRate, 2*nostrRetainedRate)
+var (
+	nostrRetainedKeys = rate.NewLimiter(nostrRetainedRate, 2*nostrRetainedRate)
+	nostrRetainedMu   sync.Mutex
+	nostrRetainedBy   = make(map[string]*rate.Limiter)
+)
+
+func nostrRetainedAllow(topic string) bool {
+	nostrRetainedMu.Lock()
+	limiter, ok := nostrRetainedBy[topic]
+	if !ok {
+		if len(nostrRetainedBy) >= 1024 {
+			clear(nostrRetainedBy)
+		}
+		limiter = rate.NewLimiter(nostrRetainedTopicRate, nostrRetainedTopicBurst)
+		nostrRetainedBy[topic] = limiter
+	}
+	nostrRetainedMu.Unlock()
+	return limiter.Allow() && nostrRetainedKeys.Allow()
+}
 
 // SetRetained: the topics of retained lobbies only (LaneRetainedTopics).
 func (conn *nostrConn) SetRetained(topics map[string]bool) {
@@ -821,7 +842,7 @@ func conversationIndex(secret, theirs [32]byte) [32]byte {
 // conversation: the NIP-44 key between our secret and their key; known when
 // it came from the cache. A fresh key (our own publish) is pinned at once;
 // any other enters probation, moving up as its frames authenticate.
-func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget) (key [32]byte, known, ok bool) {
+func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget, topic string) (key [32]byte, known, ok bool) {
 	index := conversationIndex(secret, theirs)
 	if key, ok := nostrConversations.get(index); ok {
 		return key, true, true
@@ -836,7 +857,7 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget)
 			return key, false, false
 		}
 	case nostrBudgetRetained:
-		if !(conn.retainedKeys.Allow() && nostrRetainedKeys.Allow()) {
+		if !nostrRetainedAllow(topic) {
 			return key, false, false
 		}
 	}
@@ -1009,7 +1030,7 @@ func (conn *nostrConn) PublishSealed(ctx context.Context, topic, to string, seal
 // sendEvent publishes a kind-24133 event from author to recipient, its
 // content plaintext encrypted with NIP-44, and waits for the relay's OK.
 func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipient [32]byte, plaintext []byte) error {
-	conversation, _, ok := conn.conversation(author, recipient, nostrBudgetOwn)
+	conversation, _, ok := conn.conversation(author, recipient, nostrBudgetOwn, "")
 	if !ok {
 		return errNostrKey
 	}
@@ -1299,7 +1320,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage) {
 		}
 		conn.mu.Unlock()
 	}
-	conversation, known, ok := conn.conversation(secret, author, budget)
+	conversation, known, ok := conn.conversation(secret, author, budget, role.topic)
 	if !ok {
 		return
 	}
