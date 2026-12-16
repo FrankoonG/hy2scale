@@ -176,13 +176,34 @@ func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now 
 	return room, nil
 }
 
+// OpenPublicRoomsForTest opens a lobby room for each scope on one connection
+// of lane, as one device's rooms are (sharing the device's replay sets).
+// Test only.
+func OpenPublicRoomsForTest(ctx context.Context, lane Lane, scopes []RendezvousScope) ([]MemberStream, error) {
+	hub := newLaneHub(context.Background(), nil, PublicEndpoint{}, lane)
+	hub.replays = &publicReplays{}
+	var rooms []MemberStream
+	for _, scope := range scopes {
+		room, err := openPublicRoom(ctx, hub, scope, time.Now(), false)
+		if err != nil {
+			for _, room := range rooms {
+				_ = room.Close()
+			}
+			hub.cancel()
+			return nil, err
+		}
+		rooms = append(rooms, room)
+	}
+	return rooms, nil
+}
+
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
 	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(32, 64),
 		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
 		keys: make(map[int64]publicPeriodKey)}
 	room.replay = &publicReplay{}
-	if hub != nil && hub.owner != nil {
-		room.replay = hub.owner.replays.forScope(scope)
+	if hub != nil && hub.replays != nil {
+		room.replay = hub.replays.forScope(scope)
 	}
 	rand.Read(room.tag[:])
 	return room

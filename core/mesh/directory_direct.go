@@ -412,31 +412,34 @@ type directoryHeld struct {
 }
 
 type directoryHeldConn struct {
-	connection *quic.Conn
-	source     netip.Addr
-	accepted   time.Time
-	gone       bool
+	close    func() // closes the connection
+	source   netip.Addr
+	accepted time.Time
+	gone     bool
 }
 
 // directorySource: what counts as one source: an IPv4 address, an IPv6 /64
 // (one host's addresses rotate within it).
-func directorySource(connection *quic.Conn) netip.Addr {
-	address, ok := connection.RemoteAddr().(*net.UDPAddr)
-	if !ok {
-		return netip.Addr{}
-	}
-	ip := address.AddrPort().Addr().Unmap()
+func directorySource(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
 	if ip.Is6() {
 		ip = netip.PrefixFrom(ip, 64).Masked().Addr()
 	}
 	return ip
 }
 
-func (held *directoryHeld) add(connection *quic.Conn) *directoryHeldConn {
-	now := time.Now()
-	entry := &directoryHeldConn{connection: connection, source: directorySource(connection), accepted: now}
+func (held *directoryHeld) addConn(connection *quic.Conn) *directoryHeldConn {
+	var ip netip.Addr
+	if address, ok := connection.RemoteAddr().(*net.UDPAddr); ok {
+		ip = address.AddrPort().Addr()
+	}
+	return held.add(ip, time.Now(), func() { _ = connection.CloseWithError(directoryHeldCloseCode, "") })
+}
+
+func (held *directoryHeld) add(ip netip.Addr, now time.Time, close func()) *directoryHeldConn {
+	entry := &directoryHeldConn{close: close, source: directorySource(ip), accepted: now}
 	source := entry.source
-	var evict []*quic.Conn
+	var evict []func()
 	held.mu.Lock()
 	if held.source == nil {
 		held.source = make(map[netip.Addr]int)
@@ -455,10 +458,36 @@ func (held *directoryHeld) add(connection *quic.Conn) *directoryHeldConn {
 	held.order = append(held.order, entry)
 	held.source[source]++
 	held.mu.Unlock()
-	for _, connection := range evict {
-		_ = connection.CloseWithError(directoryHeldCloseCode, "")
+	for _, close := range evict {
+		close()
 	}
 	return entry
+}
+
+// DirectoryHeldForTest drives a directory listener's admission of
+// unproved connections with synthetic sources and times (test only):
+// Admit returns the ids of the connections it closed to make room; Prove
+// takes one out as proved.
+type DirectoryHeldForTest struct {
+	held    directoryHeld
+	entries map[int]*directoryHeldConn
+	closed  []int
+}
+
+func NewDirectoryHeldForTest() *DirectoryHeldForTest {
+	return &DirectoryHeldForTest{entries: make(map[int]*directoryHeldConn)}
+}
+
+func (test *DirectoryHeldForTest) Admit(id int, source netip.Addr, at time.Time) []int {
+	test.closed = nil
+	test.entries[id] = test.held.add(source, at, func() { test.closed = append(test.closed, id) })
+	return test.closed
+}
+
+func (test *DirectoryHeldForTest) Prove(id int) {
+	if entry, ok := test.entries[id]; ok {
+		test.held.remove(entry)
+	}
 }
 
 // victimLocked: the connection to close when the listener is full: the
@@ -485,9 +514,9 @@ func (held *directoryHeld) remove(entry *directoryHeldConn) {
 	held.mu.Unlock()
 }
 
-func (held *directoryHeld) removeLocked(entry *directoryHeldConn) *quic.Conn {
+func (held *directoryHeld) removeLocked(entry *directoryHeldConn) func() {
 	if entry.gone {
-		return entry.connection
+		return func() {}
 	}
 	entry.gone = true
 	if i := slices.Index(held.order, entry); i >= 0 {
@@ -496,7 +525,7 @@ func (held *directoryHeld) removeLocked(entry *directoryHeldConn) *quic.Conn {
 	if held.source[entry.source]--; held.source[entry.source] <= 0 {
 		delete(held.source, entry.source)
 	}
-	return entry.connection
+	return entry.close
 }
 
 // serve reads each of the listener's connections for the scope's proof (its
@@ -511,7 +540,7 @@ func (direct *directoryDirect) serve(ctx context.Context, handle func(*directory
 		if err != nil {
 			return
 		}
-		entry := direct.held.add(connection)
+		entry := direct.held.addConn(connection)
 		running.Go(func() {
 			handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
 			room, err := direct.openLobbyStream(handshake, connection, true)
