@@ -149,8 +149,11 @@ func (h *healthTrack) judge(now time.Time) {
 	switch {
 	case !judged:
 		// a sparsely probed path (a degraded one backing off) gets two
-		// answers and no loss in the window at most: that clears it
-		if h.degraded && len(answers) >= 2 && lost == 0 {
+		// answers and no loss in the window at most: that clears it, when
+		// they came back in its usual time (a line holding answers back
+		// answers every sparse probe, late)
+		if h.degraded && len(answers) >= 2 && lost == 0 &&
+			float64(medianRTT(answers)) <= healthBadRatio*float64(h.baseline(now))+float64(healthBadExtra) {
 			h.degraded = false
 		}
 	case lossy:
