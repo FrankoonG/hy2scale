@@ -8,8 +8,13 @@ import "time"
 // catches up through its pair mailboxes.
 const (
 	recoveryLobbyEpochs = 4
+	// ... or retired this recently, however many epochs came after: joins
+	// rotate the epoch, so admitting a dozen members in a minute moves it a
+	// dozen times, and a member that missed one rotation of the burst must
+	// still find a lobby that serves its epoch
+	recoveryLobbyRecent = 15 * time.Minute
 	recoveryLobbyAge    = 14 * 24 * time.Hour
-	maxRecoveryLobbies  = 64
+	maxRecoveryLobbies  = 16 // newest first: each is a lobby listened to
 )
 
 type RecoveryLobby struct {
@@ -25,7 +30,8 @@ func (lobby RecoveryLobby) scope() RendezvousScope {
 
 func (lobby RecoveryLobby) retained(epoch uint64, now time.Time) bool {
 	return lobby.Room != (RoomID{}) && lobby.Secret != ([32]byte{}) && lobby.Epoch > 0 && lobby.Epoch <= epoch &&
-		epoch-lobby.Epoch <= recoveryLobbyEpochs && lobby.RetiredAt > now.Add(-recoveryLobbyAge).UnixMilli()
+		(epoch-lobby.Epoch <= recoveryLobbyEpochs || lobby.RetiredAt > now.Add(-recoveryLobbyRecent).UnixMilli()) &&
+		lobby.RetiredAt > now.Add(-recoveryLobbyAge).UnixMilli()
 }
 
 func pruneRecoveryLobbies(lobbies []RecoveryLobby, epoch uint64, now time.Time) []RecoveryLobby {
