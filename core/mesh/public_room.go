@@ -123,6 +123,7 @@ type publicLobby struct {
 	tag    Tag
 	member bool
 	limit  *rate.Limiter
+	shares publicShares // each sender's fair share of limit
 	inbox  chan LaneMessage
 	closed chan struct{}
 	once   sync.Once
@@ -217,7 +218,7 @@ func PublicTopicsForTest(scope RendezvousScope, now time.Time) []string {
 }
 
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
-	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(32, 64),
+	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(publicRoomRate, 2*publicRoomRate),
 		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
 		keys: make(map[int64]publicPeriodKey)}
 	room.replay = &publicReplay{}
@@ -236,12 +237,85 @@ func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobb
 type publicReplay struct {
 	mu   sync.Mutex
 	seen map[[12]byte]time.Time
+	used time.Time // last frame recorded (or the set made)
 }
 
 const (
 	publicReplayLimit  = 8192 // nonces a scope's set holds (frames pass the room's rate limit first)
 	publicReplayScopes = 1024
 )
+
+// publicShares: a room's rate among its senders. Whoever holds a scope's key
+// (a removed member, in a retained lobby) can send authentic frames at any
+// rate; one sender (an author's lane key where the lane binds frames to
+// one, else the authenticated sender tag) gets only its share of the room's
+// rate: the rate over the senders heard in the last publicShareWindow, with
+// a burst for a handshake. A sender not heard lately first needs a token
+// from the room's newcomers (a flood of fresh tags gets no more than that).
+type publicShares struct {
+	mu       sync.Mutex
+	senders  map[string]*publicShare
+	newcomer *rate.Limiter
+	swept    time.Time
+}
+
+type publicShare struct {
+	tokens float64
+	at     time.Time // tokens counted to
+	seen   time.Time // last frame taken
+}
+
+const (
+	publicRoomRate     = 32              // authentic frames a second a room takes (burst 2x)
+	publicShareWindow  = 2 * time.Minute // a member speaks at least this often
+	publicShareBurst   = 8
+	publicNewcomerRate = 4 // senders not heard lately, a second
+	publicShareSenders = 1024
+)
+
+func (shares *publicShares) allow(sender string, now time.Time) bool {
+	shares.mu.Lock()
+	defer shares.mu.Unlock()
+	if shares.senders == nil {
+		shares.senders = make(map[string]*publicShare)
+		shares.newcomer = rate.NewLimiter(publicNewcomerRate, 2*publicNewcomerRate)
+	}
+	if now.Sub(shares.swept) >= time.Second {
+		shares.swept = now
+		for key, share := range shares.senders {
+			if now.Sub(share.seen) > publicShareWindow {
+				delete(shares.senders, key)
+			}
+		}
+	}
+	share, ok := shares.senders[sender]
+	if !ok {
+		if !shares.newcomer.AllowN(now, 1) {
+			return false
+		}
+		if len(shares.senders) >= publicShareSenders {
+			// full: the sender silent longest makes room
+			var oldest string
+			for key, item := range shares.senders {
+				if oldest == "" || item.seen.Before(shares.senders[oldest].seen) {
+					oldest = key
+				}
+			}
+			delete(shares.senders, oldest)
+		}
+		share = &publicShare{tokens: publicShareBurst, at: now, seen: now}
+		shares.senders[sender] = share
+	}
+	perSender := float64(publicRoomRate) / float64(max(1, len(shares.senders)))
+	share.tokens = min(publicShareBurst, share.tokens+now.Sub(share.at).Seconds()*perSender)
+	share.at = now
+	if share.tokens < 1 {
+		return false
+	}
+	share.tokens--
+	share.seen = now
+	return true
+}
 
 // publicReplays: a device's replay sets, by scope.
 type publicReplays struct {
@@ -256,12 +330,26 @@ func (replays *publicReplays) forScope(scope RendezvousScope) *publicReplay {
 	if set, ok := replays.sets[key]; ok {
 		return set
 	}
-	if replays.sets == nil || len(replays.sets) >= publicReplayScopes {
-		// the sets of scopes long gone are dropped (a live room keeps its own
-		// pointer to its set)
+	if replays.sets == nil {
 		replays.sets = make(map[[32]byte]*publicReplay)
 	}
-	set := &publicReplay{}
+	if len(replays.sets) >= publicReplayScopes {
+		// full: the set used longest ago makes room (one at a time, so the
+		// scopes in use keep theirs and no frame is taken twice)
+		var oldest [32]byte
+		var oldestUsed time.Time
+		first := true
+		for key, set := range replays.sets {
+			set.mu.Lock()
+			used := set.used
+			set.mu.Unlock()
+			if first || used.Before(oldestUsed) {
+				oldest, oldestUsed, first = key, used, false
+			}
+		}
+		delete(replays.sets, oldest)
+	}
+	set := &publicReplay{used: time.Now()}
 	replays.sets[key] = set
 	return set
 }
@@ -295,6 +383,7 @@ func (replay *publicReplay) add(nonce [12]byte, expires, now time.Time) bool {
 		}
 	}
 	replay.seen[nonce] = expires
+	replay.used = now
 	return true
 }
 
@@ -554,7 +643,11 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			clear(plain)
 			continue
 		}
-		if room.replay.known(nonce, now) || !room.limit.Allow() || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
+		senderKey := message.Binding
+		if senderKey == "" {
+			senderKey = string(sender[:])
+		}
+		if room.replay.known(nonce, now) || !room.shares.allow(senderKey, now) || !room.limit.Allow() || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
 			clear(plain)
 			continue
 		}
