@@ -205,7 +205,8 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 		}
 		add(netip.AddrPortFrom(ip.Unmap(), uint16(pn)).String(), KindManual)
 	}
-	// the filtering is not probed (a reflector's packets from another port\n	// would follow the probe logins): unknown
+	// the filtering is not probed (a reflector's packets from another port
+	// would follow the probe logins): unknown
 	g.NAT.PortMap = g.Has(KindMap)
 	g.NAT.CGNAT = BehindCGNAT(host, routerExt)
 	return g, nil
