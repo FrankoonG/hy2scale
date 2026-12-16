@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
@@ -32,12 +33,16 @@ const (
 var errLaneNotConnected = errors.New("public lane not connected")
 
 type laneHub struct {
-	owner    *publicTransport // nil: a standalone hub (OpenPublicLobby)
-	endpoint PublicEndpoint
-	lane     Lane
-	ctx      context.Context
-	cancel   context.CancelFunc
-	done     chan struct{}
+	owner   *publicTransport // nil: a standalone hub (OpenPublicLobby)
+	replays *publicReplays   // the device's replay sets (nil: each room its own)
+
+	retained     map[string]bool // the topics of retained lobbies only, as last told to retainedConn
+	retainedConn LaneConn
+	endpoint     PublicEndpoint
+	lane         Lane
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
 
 	mu         sync.Mutex
 	rooms      map[*publicLobby]struct{}
@@ -54,6 +59,9 @@ func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicE
 	ctx, cancel := context.WithCancel(parent)
 	hub := &laneHub{owner: owner, endpoint: endpoint, lane: lane, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), emptySince: time.Now()}
+	if owner != nil {
+		hub.replays = &owner.replays
+	}
 	go hub.run()
 	return hub
 }
@@ -328,9 +336,13 @@ func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) e
 	hub.mu.Lock()
 	byTopic := make(map[string][]*publicLobby)
 	rank := make(map[string]int)
+	current := make(map[string]bool) // topics some room of the current epochs watches
 	for room := range hub.rooms {
 		for index, topic := range room.topics(now) {
 			byTopic[topic] = append(byTopic[topic], room)
+			if !room.scope.Historical {
+				current[topic] = true
+			}
 			// the current period's topic before the overlapping ones
 			order := 2*room.priority() + min(index, 1)
 			if previous, ok := rank[topic]; !ok || order < previous {
@@ -339,14 +351,28 @@ func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) e
 		}
 	}
 	wanted := make([]string, 0, len(byTopic))
+	retained := make(map[string]bool)
 	for topic := range byTopic {
 		wanted = append(wanted, topic)
+		if !current[topic] {
+			retained[topic] = true
+		}
 	}
 	slices.Sort(wanted)
 	same := slices.Equal(wanted, hub.watched)
+	// a topic's class can change with the same topics watched (an epoch's
+	// retained lobby opened before its current room closed): told apart
+	// from the watching
+	classChanged := hub.retainedConn != conn || !maps.Equal(retained, hub.retained)
+	if classChanged {
+		hub.retained, hub.retainedConn = retained, conn
+	}
 	// rooms joining an already watched topic are served at once
 	hub.byTopic = byTopic
 	hub.mu.Unlock()
+	if classer, ok := conn.(LaneRetainedTopics); ok && classChanged {
+		classer.SetRetained(maps.Clone(retained))
+	}
 	if same {
 		return nil
 	}

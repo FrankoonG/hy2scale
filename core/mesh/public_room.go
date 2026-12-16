@@ -176,27 +176,95 @@ func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now 
 	return room, nil
 }
 
+// PublicDeviceForTest is one device's public rooms on one connection of a
+// lane (sharing the device's replay sets; a scope with Historical set is a
+// retained lobby). Test only.
+type PublicDeviceForTest struct{ hub *laneHub }
+
+func NewPublicDeviceForTest(lane Lane) *PublicDeviceForTest {
+	hub := newLaneHub(context.Background(), nil, PublicEndpoint{}, lane)
+	hub.replays = &publicReplays{}
+	return &PublicDeviceForTest{hub: hub}
+}
+
+// Open opens a lobby room for scope; closing it takes it off the device.
+func (device *PublicDeviceForTest) Open(ctx context.Context, scope RendezvousScope) (MemberStream, error) {
+	return openPublicRoom(ctx, device.hub, scope, time.Now(), false)
+}
+
+// OpenPublicRoomsForTest opens a lobby room for each scope as one device's.
+// Test only.
+func OpenPublicRoomsForTest(ctx context.Context, lane Lane, scopes []RendezvousScope) ([]MemberStream, error) {
+	device := NewPublicDeviceForTest(lane)
+	var rooms []MemberStream
+	for _, scope := range scopes {
+		room, err := device.Open(ctx, scope)
+		if err != nil {
+			for _, room := range rooms {
+				_ = room.Close()
+			}
+			device.hub.cancel()
+			return nil, err
+		}
+		rooms = append(rooms, room)
+	}
+	return rooms, nil
+}
+
+// PublicTopicsForTest: the topic names a room of scope watches now. Test only.
+func PublicTopicsForTest(scope RendezvousScope, now time.Time) []string {
+	return newPublicRoom(nil, scope, false).topics(now)
+}
+
 func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobby {
 	room := &publicLobby{hub: hub, scope: scope, member: member, limit: rate.NewLimiter(32, 64),
 		inbox: make(chan LaneMessage, hubRoomQueue), closed: make(chan struct{}),
 		keys: make(map[int64]publicPeriodKey)}
 	room.replay = &publicReplay{}
-	if hub != nil && hub.owner != nil {
-		room.replay = &hub.owner.replay
+	if hub != nil && hub.replays != nil {
+		room.replay = hub.replays.forScope(scope)
 	}
 	rand.Read(room.tag[:])
 	return room
 }
 
-// publicReplay: the frames a device accepted lately (by nonce, until they
-// are stale), across all its rooms and lanes: a member's frame copied from
-// one lane to another is a replay too.
+// publicReplay: the frames of one scope a device accepted lately (by nonce,
+// until they are stale), across its rooms of that scope on every lane: a
+// member's frame copied from one lane to another is a replay too. One set
+// per scope: whoever holds one scope's key (a removed member, an old
+// epoch's) can fill only that scope's set.
 type publicReplay struct {
 	mu   sync.Mutex
 	seen map[[12]byte]time.Time
 }
 
-const publicReplayLimit = 16384
+const (
+	publicReplayLimit  = 8192 // nonces a scope's set holds (frames pass the room's rate limit first)
+	publicReplayScopes = 1024
+)
+
+// publicReplays: a device's replay sets, by scope.
+type publicReplays struct {
+	mu   sync.Mutex
+	sets map[[32]byte]*publicReplay
+}
+
+func (replays *publicReplays) forScope(scope RendezvousScope) *publicReplay {
+	key := publicLaneMaterial(scope, 0, "replay-set")
+	replays.mu.Lock()
+	defer replays.mu.Unlock()
+	if set, ok := replays.sets[key]; ok {
+		return set
+	}
+	if replays.sets == nil || len(replays.sets) >= publicReplayScopes {
+		// the sets of scopes long gone are dropped (a live room keeps its own
+		// pointer to its set)
+		replays.sets = make(map[[32]byte]*publicReplay)
+	}
+	set := &publicReplay{}
+	replays.sets[key] = set
+	return set
+}
 
 func (replay *publicReplay) known(nonce [12]byte, now time.Time) bool {
 	replay.mu.Lock()
@@ -486,11 +554,7 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			clear(plain)
 			continue
 		}
-		if !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
-			clear(plain)
-			continue
-		}
-		if !room.limit.Allow() {
+		if room.replay.known(nonce, now) || !room.limit.Allow() || !room.replay.add(nonce, stamp.Add(publicFreshness), now) {
 			clear(plain)
 			continue
 		}
