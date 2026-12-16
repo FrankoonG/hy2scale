@@ -9,8 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"math"
 	mathrand "math/rand/v2"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -247,12 +250,17 @@ const (
 // publicShares: a rate (a room's, a topic's on a connection) among its
 // senders. Whoever holds a scope's key (a removed member, in a retained
 // lobby) can send authentic frames at any rate. While the rate has room
-// (its limiter at least half full) every frame is taken and its sender
-// noted; once it is pressed, a sender (an author's lane key where the lane
-// binds frames to one, else the authenticated sender tag) gets only its
-// share: the rate over the senders heard in the last publicShareWindow,
-// and a sender not heard lately first needs a newcomer's token (a flood of
-// fresh tags gets no more than those).
+// (its limiter at least half full) every frame is taken; once it is
+// pressed, the rate is shared max-min fairly: each sender's rate of frames
+// taken (over about publicShareTau) is held to the level at which the
+// senders' rates, each capped there, fill the rate. A sender below it (a
+// visitor, a member's presence) always gets through; a single heavy sender
+// among light ones (a transfer) keeps nearly all of the rate; a few flooders
+// are held to an equal share each, of three quarters of the rate (the rest
+// stays free for light and new senders). A sender (an author's lane key where the
+// lane binds frames to one, else the authenticated sender tag) not heard
+// lately first needs a newcomer's token (a flood of fresh tags gets no more
+// than those).
 type publicShares struct {
 	rate     float64 // the rate shared (0: publicRoomRate)
 	mu       sync.Mutex
@@ -260,22 +268,53 @@ type publicShares struct {
 	senders  map[string]*publicShare
 	newcomer *rate.Limiter
 	swept    time.Time
+	level    float64 // the fair level, computed at levelAt
+	levelAt  time.Time
 }
 
 type publicShare struct {
-	tokens float64
-	at     time.Time // tokens counted to
-	seen   time.Time // last frame taken
+	rate float64   // frames taken a second (a moving average), at at
+	at   time.Time // rate counted to
+	seen time.Time // last frame taken
 }
 
 const (
-	publicRoomRate     = 32              // authentic frames a second a room takes (burst 2x)
-	publicShareWindow  = 2 * time.Minute // a member speaks at least this often
-	publicShareBurst   = 8
-	publicShareFirst   = 2 // a newcomer's tokens while the rate is pressed
-	publicNewcomerRate = 4 // senders not heard lately, a second, while pressed
-	publicShareSenders = 1024
+	publicRoomRate      = 32              // authentic frames a second a room takes (burst 2x)
+	publicShareWindow   = 2 * time.Minute // a member speaks at least this often
+	publicShareTau      = 2 * time.Second // the moving average's time constant
+	publicNewcomerRate  = 4               // senders not heard lately, a second, while pressed
+	publicShareSenders  = 1024
+	publicShareHeadroom = 0.75 // of the rate the senders' levels fill while pressed: the rest stays for light and new senders
 )
+
+func (share *publicShare) rateAt(now time.Time) float64 {
+	return share.rate * math.Exp(-now.Sub(share.at).Seconds()/publicShareTau.Seconds())
+}
+
+// fairLevelLocked: the level at which the senders' rates, each capped
+// there, fill total (infinite when they do not reach it).
+func (shares *publicShares) fairLevelLocked(total float64, now time.Time) float64 {
+	if now.Sub(shares.levelAt) < 100*time.Millisecond {
+		return shares.level
+	}
+	rates := make([]float64, 0, len(shares.senders))
+	for _, share := range shares.senders {
+		if r := share.rateAt(now); r > 0.01 {
+			rates = append(rates, r)
+		}
+	}
+	slices.Sort(rates)
+	level, remaining := math.Inf(1), total
+	for i, r := range rates {
+		if r*float64(len(rates)-i) >= remaining {
+			level = remaining / float64(len(rates)-i)
+			break
+		}
+		remaining -= r
+	}
+	shares.level, shares.levelAt = level, now
+	return level
+}
 
 func (shares *publicShares) allow(sender string, now time.Time) bool {
 	shares.mu.Lock()
@@ -301,6 +340,7 @@ func (shares *publicShares) allow(sender string, now time.Time) bool {
 	share, ok := shares.senders[sender]
 	if !ok {
 		if pressed && !shares.newcomer.AllowN(now, 1) {
+			publicShareRefused.newcomer.Add(1)
 			return false
 		}
 		if len(shares.senders) >= publicShareSenders {
@@ -313,21 +353,30 @@ func (shares *publicShares) allow(sender string, now time.Time) bool {
 			}
 			delete(shares.senders, oldest)
 		}
-		share = &publicShare{tokens: publicShareBurst, at: now, seen: now}
-		if pressed {
-			share.tokens = publicShareFirst
-		}
+		share = &publicShare{at: now, seen: now}
 		shares.senders[sender] = share
 	}
-	perSender := total / float64(max(1, len(shares.senders)))
-	share.tokens = min(publicShareBurst, share.tokens+now.Sub(share.at).Seconds()*perSender)
-	share.at = now
-	if pressed && share.tokens < 1 || !shares.limit.AllowN(now, 1) {
+	current := share.rateAt(now)
+	if pressed && current > 0 && current >= shares.fairLevelLocked(publicShareHeadroom*total, now) {
+		publicShareRefused.share.Add(1)
 		return false
 	}
-	share.tokens = max(0, share.tokens-1)
-	share.seen = now
+	if !shares.limit.AllowN(now, 1) {
+		publicShareRefused.rate.Add(1)
+		return false
+	}
+	share.rate, share.at, share.seen = current+1/publicShareTau.Seconds(), now, now
 	return true
+}
+
+// publicShareRefused counts the frames shares refused, process-wide (a
+// test's diagnostic).
+var publicShareRefused struct{ newcomer, share, rate atomic.Int64 }
+
+// PublicShareRefusedForTest: frames refused so far for want of a
+// newcomer's token, of the sender's share, of the whole rate. Test only.
+func PublicShareRefusedForTest() (newcomer, share, rate int64) {
+	return publicShareRefused.newcomer.Load(), publicShareRefused.share.Load(), publicShareRefused.rate.Load()
 }
 
 // publicReplays: a device's replay sets, by scope.
