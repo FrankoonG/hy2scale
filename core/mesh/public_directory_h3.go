@@ -1,98 +1,139 @@
 package mesh
 
 import (
+	"crypto/rand"
+	"errors"
 	"io"
 	mathrand "math/rand/v2"
 	"net/http"
+	"sync"
 	"time"
 
 	quic "github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/http3"
 )
 
-// What a directory listener answers on a connection that has not proved the
-// scope: what a hysteria server (no masquerade) answers, an HTTP/3 server
-// whose handler is net/http's NotFound, as apernet quic-go's http3 encodes
-// it: a request (a HEADERS frame) gets 404 "404 page not found", other
-// frames are skipped, nothing is closed.
+// A directory listener serves each connection as a hysteria server does:
+// quic-go's HTTP/3 server, whose handler answers hysteria's auth request
+// (233) when its Hysteria-Auth header proves the scope and anything else
+// with net/http's NotFound (a hysteria server without a masquerade), and
+// whose stream dispatcher takes a proved client's stream of a TCP request's
+// frame type as the lobby stream. A malformed request meets the HTTP/3
+// errors of the same server code a stock server runs.
+const (
+	directoryAuthHost   = "hysteria"
+	directoryAuthPath   = "/auth"
+	directoryAuthOK     = 233
+	directoryTCPRequest = 0x401
+)
 
-// hpackHuffman: the HPACK Huffman code (RFC 7541) of the printable ASCII
-// characters, code and length in bits.
-var hpackHuffman = [0x7f - 0x20]struct {
-	code uint32
-	bits uint8
-}{
-	{0x14, 6}, {0x3f8, 10}, {0x3f9, 10}, {0xffa, 12}, {0x1ff9, 13}, {0x15, 6},
-	{0xf8, 8}, {0x7fa, 11}, {0x3fa, 10}, {0x3fb, 10}, {0xf9, 8}, {0x7fb, 11},
-	{0xfa, 8}, {0x16, 6}, {0x17, 6}, {0x18, 6}, {0x0, 5}, {0x1, 5},
-	{0x2, 5}, {0x19, 6}, {0x1a, 6}, {0x1b, 6}, {0x1c, 6}, {0x1d, 6},
-	{0x1e, 6}, {0x1f, 6}, {0x5c, 7}, {0xfb, 8}, {0x7ffc, 15}, {0x20, 6},
-	{0xffb, 12}, {0x3fc, 10}, {0x1ffa, 13}, {0x21, 6}, {0x5d, 7}, {0x5e, 7},
-	{0x5f, 7}, {0x60, 7}, {0x61, 7}, {0x62, 7}, {0x63, 7}, {0x64, 7},
-	{0x65, 7}, {0x66, 7}, {0x67, 7}, {0x68, 7}, {0x69, 7}, {0x6a, 7},
-	{0x6b, 7}, {0x6c, 7}, {0x6d, 7}, {0x6e, 7}, {0x6f, 7}, {0x70, 7},
-	{0x71, 7}, {0x72, 7}, {0xfc, 8}, {0x73, 7}, {0xfd, 8}, {0x1ffb, 13},
-	{0x7fff0, 19}, {0x1ffc, 13}, {0x3ffc, 14}, {0x22, 6}, {0x7ffd, 15}, {0x3, 5},
-	{0x23, 6}, {0x4, 5}, {0x24, 6}, {0x5, 5}, {0x25, 6}, {0x26, 6},
-	{0x27, 6}, {0x6, 5}, {0x74, 7}, {0x75, 7}, {0x28, 6}, {0x29, 6},
-	{0x2a, 6}, {0x7, 5}, {0x2b, 6}, {0x76, 7}, {0x2c, 6}, {0x8, 5},
-	{0x9, 5}, {0x2d, 6}, {0x77, 7}, {0x78, 7}, {0x79, 7}, {0x7a, 7},
-	{0x7b, 7}, {0x7ffe, 15}, {0x7fc, 11}, {0x3ffd, 14}, {0x1ffd, 13},
+var errInvalidDirectoryLobby = errors.New("invalid directory lobby request")
+
+type directoryConnection struct {
+	direct     *directoryDirect
+	connection *quic.Conn
+	entry      *directoryHeldConn
+	handle     func(*directoryLobbyStream)
+	running    *sync.WaitGroup
+
+	mu     sync.Mutex
+	peer   Tag // the dialer's tag, once its auth request proved the scope
+	proved bool
+	lobby  bool // its lobby stream taken
 }
 
-// qpackInt appends i with an n-bit prefix, flags in the first byte.
-func qpackInt(dst []byte, n uint, flags byte, i uint64) []byte {
-	k := uint64(1)<<n - 1
-	if i < k {
-		return append(dst, flags|byte(i))
-	}
-	dst = append(dst, flags|byte(k))
-	for i -= k; i >= 128; i >>= 7 {
-		dst = append(dst, byte(0x80|i&0x7f))
-	}
-	return append(dst, byte(i))
-}
-
-// qpackHuffman: s (printable ASCII) as a Huffman string literal with its
-// 7-bit length prefix.
-func qpackHuffman(dst []byte, s string) []byte {
-	var encoded []byte
-	var acc uint64
-	var bits uint
-	for _, c := range []byte(s) {
-		code := hpackHuffman[c-0x20]
-		acc = acc<<code.bits | uint64(code.code)
-		bits += uint(code.bits)
-		for bits >= 8 {
-			bits -= 8
-			encoded = append(encoded, byte(acc>>bits))
+func (served *directoryConnection) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if request.Method == http.MethodPost && request.Host == directoryAuthHost && request.URL.Path == directoryAuthPath {
+		served.mu.Lock()
+		proved := served.proved
+		if !proved {
+			if tag, ok := served.direct.checkProof(request.Header.Get("Hysteria-Auth")); ok {
+				served.peer, served.proved, proved = tag, true, true
+			}
+		}
+		served.mu.Unlock()
+		if proved {
+			served.direct.held.remove(served.entry)
+			writer.Header().Set("Hysteria-UDP", "true")
+			writer.Header().Set("Hysteria-CC-RX", "0")
+			writer.Header().Set("Hysteria-Padding", directoryPadding(256, 2048))
+			writer.WriteHeader(directoryAuthOK)
+			return
 		}
 	}
-	if bits > 0 {
-		encoded = append(encoded, byte(acc<<(8-bits))|byte(0xff>>bits))
-	}
-	return append(qpackInt(dst, 7, 0x80, uint64(len(encoded))), encoded...)
+	http.NotFound(writer, request)
 }
 
-// directoryNotFound: the response stream of net/http's NotFound from
-// quic-go's http3 (its header fields after :status in Go's map order, a
-// fresh Date, the small body's Content-Length).
-func directoryNotFound(now time.Time) []byte {
-	const body = "404 page not found\n"
-	fields := [][]byte{
-		qpackHuffman([]byte{0x5f, 44 - 15}, "text/plain; charset=utf-8"), // content-type (name 44)
-		{0xc0 | 61}, // x-content-type-options: nosniff
-		qpackHuffman([]byte{0x50 | 6}, now.UTC().Format(http.TimeFormat)), // date (name 6)
-		qpackHuffman([]byte{0x50 | 4}, "19"),                              // content-length (name 4)
+// dispatch: a proved client's first stream of a TCP request's frame type is
+// the lobby stream; every other stream is HTTP/3's.
+func (served *directoryConnection) dispatch(kind http3.FrameType, stream *quic.Stream, err error) (bool, error) {
+	served.mu.Lock()
+	take := err == nil && served.proved && !served.lobby && kind == directoryTCPRequest
+	if take {
+		served.lobby = true
 	}
-	mathrand.Shuffle(len(fields), func(i, j int) { fields[i], fields[j] = fields[j], fields[i] })
-	block := []byte{0x00, 0x00, 0xc0 | 27} // prefix; :status 404
-	for _, field := range fields {
-		block = append(block, field...)
+	peer := served.peer
+	served.mu.Unlock()
+	if !take {
+		return false, nil
 	}
-	frame := quicVarint(quicVarint(nil, 0x01), uint64(len(block)))
-	frame = append(frame, block...)
-	frame = quicVarint(quicVarint(frame, 0x00), uint64(len(body)))
-	return append(frame, body...)
+	served.running.Go(func() {
+		room, err := served.direct.acceptLobby(served.connection, stream, peer)
+		if err != nil {
+			_ = served.connection.CloseWithError(0, "")
+			return
+		}
+		served.handle(room)
+	})
+	return true, nil
+}
+
+// acceptLobby reads the TCP request (frame type, address, padding), answers
+// as a hysteria server answers one (status, message, padding), then sends
+// this side's tag.
+func (direct *directoryDirect) acceptLobby(connection *quic.Conn, stream *quic.Stream, peer Tag) (*directoryLobbyStream, error) {
+	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
+	for _, limit := range []uint64{1 << 62, 2048, 4096} { // frame type, address, padding
+		value, rest, err := readQuicVarint(stream, nil)
+		if err != nil || len(rest) != 0 {
+			return nil, errInvalidDirectoryLobby
+		}
+		if limit == 1<<62 {
+			if value != directoryTCPRequest {
+				return nil, errInvalidDirectoryLobby
+			}
+			continue
+		}
+		if value > limit {
+			return nil, errInvalidDirectoryLobby
+		}
+		if _, err := io.CopyN(io.Discard, stream, int64(value)); err != nil {
+			return nil, err
+		}
+	}
+	result := &directoryLobbyStream{connection: connection, stream: stream, peer: peer}
+	for result.local == (Tag{}) || result.local == peer {
+		rand.Read(result.local[:])
+	}
+	padding := directoryPadding(128, 1024)
+	answer := append([]byte{0}, quicVarint(nil, 0)...)
+	answer = append(quicVarint(answer, uint64(len(padding))), padding...)
+	answer = append(answer, result.local[:]...)
+	if _, err := stream.Write(answer); err != nil {
+		return nil, err
+	}
+	_ = stream.SetDeadline(time.Time{})
+	return result, nil
+}
+
+// directoryPadding: a hysteria padding header or field of [min, max) bytes.
+func directoryPadding(min, max int) string {
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	padding := make([]byte, min+mathrand.N(max-min))
+	for i := range padding {
+		padding[i] = letters[mathrand.N(len(letters))]
+	}
+	return string(padding)
 }
 
 func quicVarint(dst []byte, i uint64) []byte {
@@ -136,47 +177,5 @@ func readQuicVarint(r io.Reader, first []byte) (uint64, []byte, error) {
 			return 0, nil, err
 		}
 		buf = append(buf, one[:]...)
-	}
-}
-
-// directoryHTTP3Request: the start of a stream is an HTTP/3 request (its
-// first frame a HEADERS frame). A member's proof never begins so.
-func directoryHTTP3Request(start []byte) bool {
-	v, n := quicVarintPrefix(start)
-	return n > 0 && v == 0x01
-}
-
-// answerStream: what an HTTP/3 server does with a request stream: frames
-// skipped until a HEADERS frame is complete, then the 404; the rest read
-// and dropped. read is what was taken from the stream already.
-func answerStream(stream *quic.Stream, read []byte) {
-	_ = stream.SetReadDeadline(time.Time{})
-	defer io.Copy(io.Discard, stream)
-	const skipLimit = 1 << 20
-	skipped := 0
-	for skipped < skipLimit {
-		kind, rest, err := readQuicVarint(stream, read)
-		if err != nil {
-			return
-		}
-		length, rest, err := readQuicVarint(stream, rest)
-		if err != nil || length > skipLimit {
-			return
-		}
-		if uint64(len(rest)) < length {
-			if _, err := io.CopyN(io.Discard, stream, int64(length)-int64(len(rest))); err != nil {
-				return
-			}
-			rest = nil
-		} else {
-			rest = rest[length:]
-		}
-		read = rest
-		skipped += int(length)
-		if kind == 0x01 {
-			_, _ = stream.Write(directoryNotFound(time.Now()))
-			_ = stream.Close()
-			return
-		}
 	}
 }

@@ -13,12 +13,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"io"
 	"math/big"
 	mathrand "math/rand/v2"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
 	"sync"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/FrankoonG/hy2scale/core/punch"
 	quic "github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/http3"
 )
 
 const directoryDirectLimit = 4
@@ -384,24 +387,14 @@ type directoryLobbyStream struct {
 	peer       Tag
 }
 
-// directoryControl: the control stream a hysteria server's HTTP/3 opens at
-// once: stream type 0, SETTINGS (max field section size 1 MiB, extended
-// CONNECT on).
-var directoryControl = []byte{0x00, 0x04, 0x07, 0x06, 0x80, 0x10, 0x00, 0x00, 0x08, 0x01}
-
 const (
-	directoryProofTime      = 500 * time.Millisecond // a dialer's proof (its first bytes) arrives this soon after the handshake
-	directoryProofWindow    = 5 * time.Minute        // and is this fresh (clocks drift)
-	directoryHeldLimit      = 256                    // unproved connections a listener keeps
-	directoryHeldPerSource  = 16                     // of them from one address
-	directoryHeldCloseCode  = 0x100                  // H3_NO_ERROR, as an HTTP/3 server closing a connection
-	directoryProofOpeningSz = len(Tag{}) + 8 + 32
+	directoryProofTime     = 500 * time.Millisecond // a dialer's auth request arrives about this soon after the handshake
+	directoryProofWindow   = 5 * time.Minute        // its proof is this fresh (clocks drift)
+	directoryHeldLimit     = 256                    // unproved connections a listener keeps
+	directoryHeldPerSource = 16                     // of them from one address
+	directoryHeldCloseCode = 0x100                  // H3_NO_ERROR, as an HTTP/3 server closing a connection
+	directoryProofSize     = len(Tag{}) + 8 + 32
 )
-
-// errDirectoryUnproved: an accepted connection without the scope's proof.
-// It is kept, answered as a hysteria server answers a stranger, until it
-// idles out or the listener needs the room (the caller must not close it).
-var errDirectoryUnproved = errors.New("directory peer did not prove the scope")
 
 // directoryHeld: the listener's unproved connections, oldest first; past the
 // limits (overall, per source, per network of sources) one is closed.
@@ -559,10 +552,10 @@ func (held *directoryHeld) removeLocked(entry *directoryHeldConn) func() {
 	return entry.close
 }
 
-// serve reads each of the listener's connections for the scope's proof (its
-// first bytes, due within the proof time) and hands each proved lobby
-// stream to handle, which owns its connection. Unproved connections are kept
-// as a hysteria server keeps them, within the held limits.
+// serve answers each of the listener's connections as a hysteria server
+// does (directoryConnection) and hands each proved lobby stream to handle,
+// which owns its connection. Unproved connections are kept, within the held
+// limits, until they idle out.
 func (direct *directoryDirect) serve(ctx context.Context, handle func(*directoryLobbyStream)) {
 	var running sync.WaitGroup
 	defer running.Wait()
@@ -571,137 +564,108 @@ func (direct *directoryDirect) serve(ctx context.Context, handle func(*directory
 		if err != nil {
 			return
 		}
-		entry := direct.held.addConn(connection)
+		served := &directoryConnection{direct: direct, connection: connection, entry: direct.held.addConn(connection), handle: handle, running: &running}
+		stop := context.AfterFunc(ctx, func() { _ = connection.CloseWithError(0, "") })
 		running.Go(func() {
-			handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
-			room, err := direct.openLobbyStream(handshake, connection, true)
-			cancel()
-			if errors.Is(err, errDirectoryUnproved) {
-				go func() {
-					<-connection.Context().Done()
-					direct.held.remove(entry)
-				}()
-				return
-			}
-			direct.held.remove(entry)
-			if err != nil {
-				_ = connection.CloseWithError(0, "")
-				return
-			}
-			handle(room)
+			defer stop()
+			server := http3.Server{Handler: served, StreamDispatcher: served.dispatch}
+			_ = server.ServeQUICConn(connection)
+			direct.held.remove(served.entry)
 		})
 	}
 }
 
-// unanswered: what a listener does with a connection that has not proved
-// the scope: what an HTTP/3 server (a hysteria server's) does with requests
-// it has no handler for: each request stream's frames skipped until a
-// request, answered 404; nothing closed. read is what was taken from stream
-// already.
-func (direct *directoryDirect) unanswered(connection *quic.Conn, stream *quic.Stream, read []byte) {
-	if stream != nil {
-		go answerStream(stream, read)
-	}
-	go func() {
-		for {
-			next, err := connection.AcceptStream(connection.Context())
-			if err != nil {
-				return
-			}
-			go answerStream(next, nil)
-		}
-	}()
-}
-
-// openLobbyStream opens (or accepts) the connection's lobby stream. The
-// listener, pinned by its key, says nothing before the dialer has proved it
-// holds the scope: the dialer opens with its tag, a timestamp and an HMAC of
-// both under a key derived from the scope (fresh within the proof window,
-// each tag once); then the listener answers with its tag. Before that the
-// listener has sent only what an HTTP/3 server sends at once (its control
-// stream); a connection whose proof is late or wrong is answered as a
-// stranger (errDirectoryUnproved: the caller must not close it).
+// openLobbyStream proves the scope to the listener and opens the lobby
+// stream, as a hysteria client authenticates and opens a TCP stream: an
+// HTTP/3 POST to https://hysteria/auth whose Hysteria-Auth header carries
+// the proof (the dialer's tag, a timestamp and an HMAC of both under a key
+// derived from the scope), answered 233; then a stream of a TCP request's
+// frame type, answered as one, after which the listener sends its tag.
 func (direct *directoryDirect) openLobbyStream(ctx context.Context, connection *quic.Conn, accept bool) (*directoryLobbyStream, error) {
 	if accept {
-		if control, err := connection.OpenUniStream(); err == nil {
-			_, _ = control.Write(directoryControl)
-		}
+		return nil, errors.New("a directory listener's lobby streams come from serve")
 	}
-	var stream *quic.Stream
-	var err error
-	proofBy := time.Now().Add(directoryProofTime)
-	if accept {
-		proofCtx, cancel := context.WithDeadline(ctx, proofBy)
-		stream, err = connection.AcceptStream(proofCtx)
-		cancel()
-		if err != nil && ctx.Err() == nil && connection.Context().Err() == nil {
-			direct.unanswered(connection, nil, nil)
-			return nil, errDirectoryUnproved
-		}
-	} else {
-		stream, err = connection.OpenStreamSync(ctx)
-	}
+	result := &directoryLobbyStream{connection: connection}
+	rand.Read(result.local[:])
+	stamp := binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()))
+	proof := append(append(append([]byte(nil), result.local[:]...), stamp...), direct.proof(result.local, stamp)...)
+	transport := &http3.Transport{Dial: func(context.Context, string, *tls.Config, *quic.Config) (*quic.Conn, error) {
+		return connection, nil
+	}}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+directoryAuthHost+directoryAuthPath, nil)
 	if err != nil {
 		return nil, err
 	}
-	result := &directoryLobbyStream{connection: connection, stream: stream}
-	for {
-		// a dialer's opening never reads as an HTTP/3 request
-		rand.Read(result.local[:])
-		if accept || !directoryHTTP3Request(result.local[:]) {
-			break
-		}
+	request.Header.Set("Hysteria-Auth", base64.StdEncoding.EncodeToString(proof))
+	request.Header.Set("Hysteria-CC-RX", "0")
+	request.Header.Set("Hysteria-Padding", directoryPadding(256, 2048))
+	response, err := transport.RoundTrip(request)
+	if err != nil {
+		return nil, err
 	}
+	_ = response.Body.Close()
+	if response.StatusCode != directoryAuthOK {
+		return nil, errors.New("directory listener did not take the scope proof")
+	}
+	stream, err := connection.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result.stream = stream
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
-	proof := func(dialer Tag, stamp []byte) []byte {
-		mac := hmac.New(sha256.New, direct.auth[:])
-		mac.Write(dialer[:])
-		mac.Write(stamp)
-		return mac.Sum(nil)
+	address, padding := "lobby:0", directoryPadding(64, 512)
+	opening := quicVarint(nil, directoryTCPRequest)
+	opening = append(quicVarint(opening, uint64(len(address))), address...)
+	opening = append(quicVarint(opening, uint64(len(padding))), padding...)
+	if _, err := stream.Write(opening); err != nil {
+		return nil, err
 	}
-	if accept {
-		_ = stream.SetReadDeadline(proofBy)
-		opening := make([]byte, 0, directoryProofOpeningSz)
-		var err error
-		for len(opening) < directoryProofOpeningSz && err == nil && !directoryHTTP3Request(opening) {
-			var n int
-			n, err = stream.Read(opening[len(opening):directoryProofOpeningSz])
-			opening = opening[:len(opening)+n]
+	// the TCP response: status, message, padding; then the listener's tag
+	var status [1]byte
+	if _, err := io.ReadFull(stream, status[:]); err != nil || status[0] != 0 {
+		return nil, errors.New("directory listener refused the lobby stream")
+	}
+	for _, limit := range []uint64{2048, 4096} {
+		length, rest, err := readQuicVarint(stream, nil)
+		if err != nil || length > limit || len(rest) != 0 {
+			return nil, errors.New("invalid directory lobby response")
 		}
-		if len(opening) < directoryProofOpeningSz || directoryHTTP3Request(opening) {
-			if connection.Context().Err() != nil {
-				return nil, connection.Context().Err()
-			}
-			direct.unanswered(connection, stream, opening)
-			return nil, errDirectoryUnproved
-		}
-		copy(result.peer[:], opening[:16])
-		stamp := time.Unix(int64(binary.BigEndian.Uint64(opening[16:24])), 0)
-		if !hmac.Equal(opening[24:], proof(result.peer, opening[16:24])) ||
-			time.Since(stamp).Abs() > directoryProofWindow || !direct.firstProof(result.peer, time.Now()) {
-			direct.unanswered(connection, stream, opening)
-			return nil, errDirectoryUnproved
-		}
-		_ = stream.SetDeadline(deadline)
-		if _, err := stream.Write(result.local[:]); err != nil {
+		if _, err := io.CopyN(io.Discard, stream, int64(length)); err != nil {
 			return nil, err
 		}
-	} else {
-		stamp := binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()))
-		opening := append(append(append([]byte(nil), result.local[:]...), stamp...), proof(result.local, stamp)...)
-		if _, err := stream.Write(opening); err != nil {
-			return nil, err
-		}
-		if _, err := io.ReadFull(stream, result.peer[:]); err != nil {
-			return nil, err
-		}
+	}
+	if _, err := io.ReadFull(stream, result.peer[:]); err != nil {
+		return nil, err
 	}
 	_ = stream.SetDeadline(time.Time{})
 	if result.peer == (Tag{}) || result.peer == result.local {
 		return nil, errors.New("invalid directory stream peer tag")
 	}
 	return result, nil
+}
+
+// proof: the HMAC of a dialer's tag and timestamp under the scope's key.
+func (direct *directoryDirect) proof(dialer Tag, stamp []byte) []byte {
+	mac := hmac.New(sha256.New, direct.auth[:])
+	mac.Write(dialer[:])
+	mac.Write(stamp)
+	return mac.Sum(nil)
+}
+
+// checkProof: value (a Hysteria-Auth header) proves the scope, fresh and
+// first seen; the dialer's tag.
+func (direct *directoryDirect) checkProof(value string) (Tag, bool) {
+	proof, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(proof) != directoryProofSize {
+		return Tag{}, false
+	}
+	tag := Tag(proof[:16])
+	stamp := time.Unix(int64(binary.BigEndian.Uint64(proof[16:24])), 0)
+	if !hmac.Equal(proof[24:], direct.proof(tag, proof[16:24])) || time.Since(stamp).Abs() > directoryProofWindow || !direct.firstProof(tag, time.Now()) {
+		return Tag{}, false
+	}
+	return tag, true
 }
 
 // firstProof: a dialer's tag not proved before within the proof window (a
