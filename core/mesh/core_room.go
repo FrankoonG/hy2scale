@@ -3,7 +3,9 @@ package mesh
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -15,7 +17,8 @@ import (
 func JoinCoreRoom(ctx context.Context, id RoomID, wire net.Conn) (MemberStream, error) {
 	finished := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { wire.Close(); close(finished) })
-	conn, _, err := coreroom.Join(wire, coreroom.ID(id))
+	counted := &frameWire{Conn: wire}
+	conn, _, err := coreroom.Join(counted, coreroom.ID(id))
 	if !stop() {
 		<-finished
 		return nil, ctx.Err()
@@ -23,7 +26,37 @@ func JoinCoreRoom(ctx context.Context, id RoomID, wire net.Conn) (MemberStream, 
 	if err != nil {
 		return nil, err
 	}
-	return &coreRoomStream{wire: wire, conn: conn}, nil
+	return &coreRoomStream{wire: counted, conn: conn, progress: time.Now()}, nil
+}
+
+// A room stream's write that misses its time is not the end of the stream:
+// under this device's own load the line to the room fills now and then, and
+// a member's traffic, probes and presence would all go with it. A frame not
+// begun is dropped (as a full queue drops a packet); one begun is finished
+// within coreRoomFinish. The stream is given up only when a frame cannot be
+// finished, or nothing went out for coreRoomStuck.
+const (
+	coreRoomFinish = time.Second
+	coreRoomStuck  = 3 * time.Second
+)
+
+// frameWire notes how much of the last write went out (stream.mu held for
+// every write after the join).
+type frameWire struct {
+	net.Conn
+	last    []byte
+	written int
+}
+
+func (wire *frameWire) Write(b []byte) (int, error) {
+	n, err := wire.Conn.Write(b)
+	wire.last, wire.written = b, n
+	return n, err
+}
+
+func timedOut(err error) bool {
+	var timeout interface{ Timeout() bool }
+	return errors.Is(err, os.ErrDeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout()
 }
 
 func RoomTag(tag coreroom.Tag) (mapped Tag) {
@@ -36,10 +69,11 @@ func CoreTag(tag Tag) (coreroom.Tag, bool) {
 }
 
 type coreRoomStream struct {
-	wire   net.Conn
-	conn   *coreroom.Conn
-	mu     sync.Mutex
-	closed bool
+	wire     *frameWire
+	conn     *coreroom.Conn
+	mu       sync.Mutex
+	closed   bool
+	progress time.Time // the last frame that went out
 }
 
 func (stream *coreRoomStream) Tag() Tag { return RoomTag(stream.conn.Tag()) }
@@ -65,11 +99,26 @@ func (stream *coreRoomStream) Send(ctx context.Context, to Tag, body []byte) err
 		deadline = limit
 	}
 	stream.wire.SetWriteDeadline(deadline)
-	if err := stream.conn.Send(tag, body); err != nil {
+	stream.wire.last, stream.wire.written = nil, 0
+	err := stream.conn.Send(tag, body)
+	if wire := stream.wire; err != nil && timedOut(err) {
+		switch {
+		case wire.written > 0 && wire.written < len(wire.last):
+			// begun: finished, or the stream is given up
+			wire.SetWriteDeadline(time.Now().Add(coreRoomFinish))
+			_, err = wire.Conn.Write(wire.last[wire.written:])
+		case wire.written > 0:
+			err = nil // it went out
+		case time.Since(stream.progress) < coreRoomStuck:
+			return ErrRoomBackpressure // not begun: dropped, the stream kept
+		}
+	}
+	if err != nil {
 		stream.closed = true
 		stream.wire.Close()
 		return err
 	}
+	stream.progress = time.Now()
 	return nil
 }
 
