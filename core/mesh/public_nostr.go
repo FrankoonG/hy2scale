@@ -331,6 +331,27 @@ type nostrConn struct {
 	uselessFrom    time.Time
 	uselessBytes   int
 	retryDelay     time.Duration
+	retired        [nostrRetiredSubs]string // subscription ids this connection closed lately (a ring)
+	retiredNext    int
+}
+
+// nostrRetiredSubs: how many closed subscription ids a connection still
+// takes events under (for the keys it watches).
+const nostrRetiredSubs = 32
+
+func (conn *nostrConn) retireLocked(id string) {
+	if id == "" {
+		return
+	}
+	conn.retired[conn.retiredNext] = id
+	conn.retiredNext = (conn.retiredNext + 1) % len(conn.retired)
+}
+
+// retiredSub: sub is a subscription this connection closed lately.
+func (conn *nostrConn) retiredSub(sub string) bool {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	return sub != "" && slices.Contains(conn.retired[:], sub)
 }
 
 // nostrSub: a group of topics, asked for in two subscriptions: id for the
@@ -540,6 +561,7 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 				if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", id}); err == nil {
 					frames = append(frames, frame)
 				}
+				conn.retireLocked(id)
 			}
 			sub.open = false
 		}
@@ -1152,7 +1174,13 @@ func (conn *nostrConn) read(ctx context.Context) {
 			continue
 		}
 		// what is not for this connection (a NOTICE, an unknown verb, an
-		// event outside its subscriptions) counts against a small budget
+		// event outside its subscriptions) counts against a small budget. An
+		// event for a key the connection watches (checked) under a
+		// subscription it closed lately is taken as under an open one: a
+		// relay goes on delivering under a closed one for a while, or for
+		// good if it ignores CLOSE, once the topics are regrouped (a room
+		// opened, a period turned). Counting those would let a flood of one
+		// such topic end the connection, and with it every room on the relay.
 		useful := false
 		switch nostrString(message[0]) {
 		case "EOSE":
@@ -1161,7 +1189,7 @@ func (conn *nostrConn) read(ctx context.Context) {
 				conn.settle(nostrString(message[1]), nil)
 			}
 		case "EVENT":
-			if len(message) == 3 && conn.ours(nostrString(message[1])) {
+			if sub := nostrString(message[1]); len(message) == 3 && (conn.ours(sub) || checked && conn.retiredSub(sub)) {
 				useful = true
 				conn.receiveEvent(message[2], checked)
 			}
