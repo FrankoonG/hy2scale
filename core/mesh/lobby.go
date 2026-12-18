@@ -159,9 +159,10 @@ func jittered(base, jitter time.Duration) time.Duration {
 const (
 	historicalStartEvery = 5 * time.Second
 	historicalTagOnce    = 30 * time.Second
-	historicalFallback   = 2 * time.Second // the next member's turn to answer
-	historicalReply      = time.Second     // a beacon this soon after ours answers it
-	lobbyRotationRepeat  = 4 * time.Second // a rotation offer counts while 8 s fresh
+	historicalFallback   = 2 * time.Second  // the next member's turn to answer
+	historicalReply      = time.Second      // a beacon this soon after ours answers it
+	historicalAnswerOnce = 20 * time.Second // a tag answered this lately is not answered again
+	lobbyRotationRepeat  = 4 * time.Second  // a rotation offer counts while 8 s fresh
 	// a quiet peer (reached another way, hooks.Quiet) is sent packets only
 	// when they change and is kept this long without hearing from it
 	quietIdle = 15 * time.Minute
@@ -342,6 +343,22 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 		mac := sessionMAC(endpoint.state.macKey, local, tag, body)
 		_ = stream.Send(ctx, tag, append(body, mac[:]...))
 	}
+	// tellRemoval: a device refused in a retained lobby (shown in a
+	// handshake, or its session no longer authorized) gets the entry of its
+	// own removal, if it was removed (hooks.RemovalNotice)
+	tellRemoval := func(tag Tag, device DeviceID, stamp time.Time) {
+		if scope.Historical && hooks.RemovalNotice != nil {
+			if entry := hooks.RemovalNotice(device); entry != nil {
+				notice(tag, entry, stamp)
+			}
+		}
+	}
+	// observer: the room tells which tags a retained lobby's answer went to
+	observer, _ := stream.(interface{ answeredSince(Tag, time.Time) bool })
+	// deferred: beacons in a retained lobby this device answers only if no
+	// other member has by its turn (the room tells which tags others wrote
+	// to), or once its handshake budget allows
+	deferred := make(map[Tag]deferredBeacon)
 	// startHistorical answers a beacon in a retained lobby: the removals
 	// made up to that epoch (hooks.Notices: a device removed then learns its
 	// removal, and of nothing later) go to whoever beacons there, without a
@@ -355,7 +372,24 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				delete(historicalTags, tag)
 			}
 		}
-		if _, tried := historicalTags[sender]; tried || len(historicalTags) >= 4*hooks.PeerLimit+16 || !historicalStarts.AllowN(stamp, 1) {
+		if _, tried := historicalTags[sender]; tried || len(historicalTags) >= 4*hooks.PeerLimit+16 ||
+			observer != nil && observer.answeredSince(sender, stamp.Add(-historicalAnswerOnce)) {
+			// one answer per beaconer however many members hold the lobby:
+			// a tag answered lately, by this device or by another member
+			// (whatever turn each took, however lately it opened the lobby
+			// or took the beacon in), is not answered again until
+			// historicalAnswerOnce has passed
+			return
+		}
+		if !historicalStarts.AllowN(stamp, 1) {
+			// the handshake budget is spent (a lobby opening is answered
+			// by every device still on its epoch at once): the answer waits
+			// for it rather than for the beaconer's next beacon, 30-60 s
+			// on, while a member behind on the epochs still takes a device
+			// removed there for a member
+			if _, waiting := deferred[sender]; !waiting && len(deferred) < 4*hooks.PeerLimit+16 {
+				deferred[sender] = deferredBeacon{since: stamp, due: stamp.Add(historicalStartEvery), body: bytes.Clone(beaconBody)}
+			}
 			return
 		}
 		historicalTags[sender] = stamp
@@ -391,10 +425,6 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			peers[sender] = &lobbyPeer{initiator: start, started: stamp, seen: stamp}
 		}
 	}
-	// deferred: beacons in a retained lobby this device answers only if no
-	// other member has by its turn (the room tells which tags others wrote to)
-	deferred := make(map[Tag]deferredBeacon)
-	observer, _ := stream.(interface{ answeredSince(Tag, time.Time) bool })
 	beacon()
 	nextBeacon := now().Add(jittered(pacing.beacon, pacing.beaconJitter))
 	var lastAnswer time.Time
@@ -449,7 +479,15 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				} else if quiet(peer) {
 					idle = quietIdle
 				}
-				if stamp.Sub(peer.seen) > idle || stamp.Sub(peer.started) > 15*time.Minute || peer.session != nil && !hooks.Authorize(peer.session.Peer()) {
+				if stamp.Sub(peer.seen) > idle || stamp.Sub(peer.started) > 15*time.Minute {
+					remove(tag, peer)
+					continue
+				}
+				if peer.session != nil && !hooks.Authorize(peer.session.Peer()) {
+					// the session ends; in a retained lobby a member removed
+					// meanwhile is told so (one behind on the epochs gets it
+					// at once, not at its next beacon)
+					tellRemoval(tag, peer.session.Peer(), stamp)
 					remove(tag, peer)
 					continue
 				}
@@ -615,10 +653,8 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 						hooks.Opened(session)
 					}
 				} else {
-					if err == nil && !authorized && scope.Historical && hooks.RemovalNotice != nil {
-						if entry := hooks.RemovalNotice(session.Peer()); entry != nil {
-							notice(frame.Sender, entry, stamp)
-						}
+					if err == nil && !authorized {
+						tellRemoval(frame.Sender, session.Peer(), stamp)
 					}
 					remove(frame.Sender, peer)
 				}

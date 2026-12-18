@@ -188,6 +188,20 @@ func restoreMembership(room RoomID, key ed25519.PrivateKey, state MembershipConf
 	return ledger, state, nil
 }
 
+// toldRemovedLocked: this device was told, by a signed entry it could not
+// merge yet (it is behind on the epochs), that it was removed; it stays out
+// of every lobby. A join in progress (invited again) clears it.
+func (current *network) toldRemovedLocked() bool {
+	if current.toldRemoved == nil {
+		return false
+	}
+	if current.membershipState.PendingJoin != nil {
+		current.toldRemoved = nil
+		return false
+	}
+	return true
+}
+
 func (current *network) memberLocked(device DeviceID) bool {
 	return current.membership != nil && current.roles[device] != "" && (device != current.device || !current.membershipState.Left)
 }
@@ -203,7 +217,7 @@ func (current *network) lobbyEnabledLocked() bool {
 		return len(current.membership.Entries()) != 0
 	}
 	_, departed := current.membership.departure(current.device)
-	return current.wantedEnabled && !departed
+	return current.wantedEnabled && !departed && !current.toldRemovedLocked()
 }
 
 func (current *network) lobbyHintsLocked() []string {

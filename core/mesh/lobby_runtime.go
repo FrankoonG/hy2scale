@@ -28,11 +28,30 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			defer manager.rangeTxnMu.Unlock()
 			current.mu.Lock()
 			defer current.mu.Unlock()
-			if current.membershipState.PendingJoin != nil || current.membershipState.Left ||
-				!current.membership.acceptRemoval(current.device, entry) {
+			if current.membershipState.PendingJoin != nil || current.membershipState.Left {
 				return
 			}
-			manager.refreshMembershipLocked(current)
+			if current.membership.acceptRemoval(current.device, entry) {
+				manager.refreshMembershipLocked(current)
+				return
+			}
+			// one this device cannot merge yet (it is behind on the epochs;
+			// a retained lobby tells a beaconer the removals of its epoch):
+			// removed itself, it no longer speaks for the network in any
+			// lobby; another member removed, it refuses that device until
+			// its ledger decides
+			target, ok := current.membership.toldRemoval(entry)
+			switch {
+			case !ok:
+			case target == current.device:
+				current.toldRemoved = &entry
+				manager.refreshMembershipLocked(current)
+			case current.toldRemovedPeers[target] == (MembershipHash{}) && len(current.toldRemovedPeers) < MaxMembers:
+				if current.toldRemovedPeers == nil {
+					current.toldRemovedPeers = make(map[DeviceID]MembershipHash)
+				}
+				current.toldRemovedPeers[target] = entry.Hash()
+			}
 		},
 		Quiet: func(peer DeviceID) bool {
 			current.mu.Lock()
@@ -128,9 +147,10 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			}
 			return notices
 		}
-		// a device refused there learns its own removal, if it was removed
-		// and was not told already (one made in a later epoch; never
-		// another's): one answer carries one notice
+		// a device refused there (shown in a handshake, or its session ended
+		// by its removal) learns its own removal, if it was removed and was
+		// not told already (one made in a later epoch; never another's): one
+		// answer carries one notice
 		hooks.RemovalNotice = func(peer DeviceID) []byte {
 			current.mu.Lock()
 			defer current.mu.Unlock()
@@ -168,7 +188,7 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 }
 
 func (current *network) authorizeLobbyLocked(peer DeviceID, scope RendezvousScope) bool {
-	if current.ctx.Err() != nil || !current.lobbyEnabledLocked() || scope.Peer != "" && peer != scope.Peer {
+	if current.ctx.Err() != nil || !current.lobbyEnabledLocked() || scope.Peer != "" && peer != scope.Peer || current.peerToldRemovedLocked(peer) {
 		return false
 	}
 	state := current.membership.State()
@@ -201,6 +221,20 @@ func (current *network) authorizeLobbyLocked(peer DeviceID, scope RendezvousScop
 		return false
 	}
 	return removedPeer || state.HasMember(peer) && (state.HasMember(current.device) || current.membershipState.Left && !scope.Mailbox)
+}
+
+// peerToldRemovedLocked: this device was told peer's removal (a signed entry
+// it could not merge yet) and its ledger has not taken that entry in since.
+func (current *network) peerToldRemovedLocked(peer DeviceID) bool {
+	hash, ok := current.toldRemovedPeers[peer]
+	if !ok {
+		return false
+	}
+	if current.membership.knows(hash) || current.membershipState.PendingJoin != nil {
+		delete(current.toldRemovedPeers, peer)
+		return false
+	}
+	return true
 }
 
 // retainedNoticesLocked: the removals a retained lobby of scope tells any

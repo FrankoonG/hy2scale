@@ -137,18 +137,15 @@ type publicLobby struct {
 
 	replay *publicReplay // the device's, shared by its rooms on every lane
 
-	mu      sync.Mutex
-	keys    map[int64]publicPeriodKey
-	from    map[Tag]string    // a device's lane key, from its last authentic frame
-	answers map[Tag]time.Time // tags another device last wrote to
+	mu   sync.Mutex
+	keys map[int64]publicPeriodKey
+	from map[Tag]string // a device's lane key, from its last authentic frame
 }
 
-// answeredSince: another device wrote to tag after since.
+// answeredSince: a retained lobby's answer (this device's or another
+// member's) went to tag after since.
 func (room *publicLobby) answeredSince(tag Tag, since time.Time) bool {
-	room.mu.Lock()
-	defer room.mu.Unlock()
-	at, ok := room.answers[tag]
-	return ok && !at.Before(since)
+	return room.replay.answeredSince(tag, since)
 }
 
 // OpenPublicLobby adapts one lane to the authenticated membership lobby for
@@ -240,6 +237,29 @@ type publicReplay struct {
 	mu   sync.Mutex
 	seen map[[12]byte]time.Time
 	used time.Time // last frame recorded (or the set made)
+	// answers: the beacon tags a retained lobby's answer (it begins with a
+	// notice frame) went to lately, this device's or another member's, as
+	// any of the device's rooms of the scope saw them: a room opened later
+	// (the epoch just retired here, or the relay connection renewed) knows
+	// them too
+	answers map[Tag]time.Time
+}
+
+// noteAnswer: a retained lobby's answer went to tag at now.
+func (replay *publicReplay) noteAnswer(tag Tag, now time.Time) {
+	replay.mu.Lock()
+	defer replay.mu.Unlock()
+	if replay.answers == nil || len(replay.answers) >= 1024 {
+		replay.answers = make(map[Tag]time.Time)
+	}
+	replay.answers[tag] = now
+}
+
+func (replay *publicReplay) answeredSince(tag Tag, since time.Time) bool {
+	replay.mu.Lock()
+	defer replay.mu.Unlock()
+	at, ok := replay.answers[tag]
+	return ok && !at.Before(since)
 }
 
 const (
@@ -642,6 +662,9 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 		sealed, _ := seal("")
 		return room.direct.Send(ctx, sealed)
 	}
+	if room.scope.Historical && to != (Tag{}) && len(body) >= 2 && body[0] == SessionVersion && body[1] == lobbyNotice {
+		room.replay.noteAnswer(to, now) // this device's rooms of the scope answer it once
+	}
 	via := ""
 	// a retained lobby's answer goes to the topic, not as a reply to the
 	// beaconer's own key: the other members must see it was answered
@@ -753,12 +776,7 @@ func (room *publicLobby) Receive(ctx context.Context) (Frame, error) {
 			// answers a beacon only when no other member has
 			body := plain[publicHeader : publicHeader+length]
 			if len(body) >= 2 && body[0] == SessionVersion && body[1] == lobbyNotice {
-				room.mu.Lock()
-				if room.answers == nil || len(room.answers) >= 1024 {
-					room.answers = make(map[Tag]time.Time)
-				}
-				room.answers[dest] = now
-				room.mu.Unlock()
+				room.replay.noteAnswer(dest, now)
 			}
 			clear(plain)
 			continue
