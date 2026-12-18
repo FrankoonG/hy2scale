@@ -20,7 +20,9 @@ const (
 	// but starts one when answered with a beacon
 	lobbyRetainedBeacon byte = 8
 	// lobbyNotice: a retained lobby's copy of a signed removal entry, sent to
-	// a beacon (MAC'd with the lobby key, no handshake)
+	// a beacon (MAC'd with the lobby key, no handshake) or to the removed
+	// device once it showed itself in a handshake; an empty one marks a
+	// beacon answered
 	lobbyNotice     byte = 9
 	lobbyNoticeMax       = 2048
 	lobbyChunk           = MemoryRoomMaxFrameSize - 4 - SessionRecordOverhead
@@ -85,9 +87,12 @@ type LobbyHooks struct {
 	// on public relays its session is then kept without keepalives
 	Quiet func(DeviceID) bool
 	// Notices: in a retained lobby, the removal entries (JSON) to send to a
-	// device beaconing there; Notice receives one in a current lobby.
-	Notices func() [][]byte
-	Notice  func([]byte)
+	// device beaconing there before any handshake; RemovalNotice: the entry
+	// of a device that showed itself in a handshake there and is not
+	// authorized (nil: none). Notice receives one in a current lobby.
+	Notices       func() [][]byte
+	RemovalNotice func(DeviceID) []byte
+	Notice        func([]byte)
 	// ResponderRank: in a retained lobby, this device's turn to answer a
 	// beacon from tag now (0 at once; n after n·historicalFallback, only when
 	// no other member has answered by then; negative: never). One member
@@ -326,10 +331,24 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			delete(peers, tag)
 		}
 	}
-	// startHistorical answers a beacon in a retained lobby: removals made
-	// since that epoch go to whoever beacons there, without a handshake (a
-	// removed device learns its removal and nothing of who sent it), then a
-	// handshake only a current member completes
+	// notice: a notice frame to tag (entry empty: only a mark that the
+	// beacon was answered, ignored on receipt)
+	notice := func(tag Tag, entry []byte, stamp time.Time) {
+		if len(entry) > lobbyNoticeMax {
+			return
+		}
+		body := append(sessionHeaderFor(lobbyNotice, [32]byte{}, stamp), entry...)
+		rand.Read(body[10:sessionHeader])
+		mac := sessionMAC(endpoint.state.macKey, local, tag, body)
+		_ = stream.Send(ctx, tag, append(body, mac[:]...))
+	}
+	// startHistorical answers a beacon in a retained lobby: the removals
+	// made up to that epoch (hooks.Notices: a device removed then learns its
+	// removal, and of nothing later) go to whoever beacons there, without a
+	// handshake, then a handshake only a current member completes. The
+	// beaconer shows its identity first: a device refused then gets the
+	// entry of its own removal (one made in a later epoch too) and nothing
+	// else, nor who sent it
 	startHistorical := func(sender Tag, beaconBody []byte, stamp time.Time) {
 		for tag, at := range historicalTags {
 			if stamp.Sub(at) >= historicalTagOnce {
@@ -347,17 +366,15 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 		if hooks.Notices != nil {
 			notices = hooks.Notices()
 		}
-		sent := false
-		for _, entry := range append(notices, nil) {
-			if len(entry) > lobbyNoticeMax || entry == nil && sent {
-				continue
+		sent := 0
+		for _, entry := range notices {
+			if len(entry) <= lobbyNoticeMax {
+				notice(sender, entry, stamp)
+				sent++
 			}
-			body := append(sessionHeaderFor(lobbyNotice, [32]byte{}, stamp), entry...)
-			rand.Read(body[10:sessionHeader])
-			mac := sessionMAC(endpoint.state.macKey, local, sender, body)
-			if stream.Send(ctx, sender, append(body, mac[:]...)) == nil {
-				sent = true
-			}
+		}
+		if sent == 0 {
+			notice(sender, nil, stamp)
 		}
 		if endpoint.state.admit(stamp, &sessionHello{from: sender, id: [32]byte(beaconBody[10:sessionHeader])}, sessionTimestamp(beaconBody)) != nil {
 			return
@@ -591,13 +608,18 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					continue
 				}
 				session, body, err := peer.initiator.Finish(frame.Sender, frame.Body)
-				if err == nil && hooks.Authorize(session.Peer()) &&
-					stream.Send(ctx, frame.Sender, body) == nil {
+				authorized := err == nil && hooks.Authorize(session.Peer())
+				if authorized && stream.Send(ctx, frame.Sender, body) == nil {
 					peer.session, peer.initiator, peer.seen = session, nil, stamp
 					if hooks.Opened != nil {
 						hooks.Opened(session)
 					}
 				} else {
+					if err == nil && !authorized && scope.Historical && hooks.RemovalNotice != nil {
+						if entry := hooks.RemovalNotice(session.Peer()); entry != nil {
+							notice(frame.Sender, entry, stamp)
+						}
+					}
 					remove(frame.Sender, peer)
 				}
 			case SessionB4:

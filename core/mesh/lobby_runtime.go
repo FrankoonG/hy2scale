@@ -112,6 +112,11 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			}
 			return rank
 		}
+		// to any beaconer: the removals made in that epoch or before (each
+		// entry names the epoch it was made in), which every device of that
+		// epoch knew or was told then; a removal made in a later epoch is
+		// none of theirs (one of a member removed there goes in its own
+		// epoch's lobby, which those removed earlier never knew)
 		hooks.Notices = func() [][]byte {
 			current.mu.Lock()
 			defer current.mu.Unlock()
@@ -119,9 +124,19 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 				return nil
 			}
 			state := current.membership.State()
+			entries := current.membership.Entries()
+			epochs := make(map[MembershipHash]uint64)
+			for _, entry := range entries {
+				if entry.Epoch != nil {
+					epochs[entry.Epoch.Commitment] = entry.Epoch.Number
+				}
+			}
 			var notices [][]byte
-			for _, entry := range current.membership.Entries() {
+			for _, entry := range entries {
 				if entry.Change.Kind != MembershipRemove || state.HasMember(entry.Change.Target) {
+					continue
+				}
+				if number, ok := epochs[entry.PriorEpoch]; entry.PriorEpoch != (MembershipHash{}) && (!ok || number > scope.Epoch) {
 					continue
 				}
 				if raw, err := json.Marshal(entry); err == nil {
@@ -129,6 +144,21 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 				}
 			}
 			return notices[max(0, len(notices)-8):]
+		}
+		// a device refused there learns its own removal, if it was removed
+		// (one made in a later epoch too; never another's)
+		hooks.RemovalNotice = func(peer DeviceID) []byte {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			entry := current.removalNoticeLocked(peer, scope)
+			if entry == nil || current.membership.State().HasMember(peer) {
+				return nil
+			}
+			raw, err := json.Marshal(*entry)
+			if err != nil {
+				return nil
+			}
+			return raw
 		}
 	}
 	if !scope.Historical && !scope.Mailbox && scope.Invite == (MembershipHash{}) {
