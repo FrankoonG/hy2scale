@@ -6,14 +6,17 @@ import (
 )
 
 // Route health: a route that still answers can be far worse than usual —
-// several times its usual round trip, or losing probes. It is judged against
-// its own long-term baseline only (never against the other routes), as the
-// node judges its exit paths: degraded above BadRatio × baseline + BadExtra
-// (the median of the last three answers), or when at least healthLossMin and
-// healthBadLoss of the probes in healthWindow went unanswered. A degraded
-// route is left like an unusable one and taken back by the same rules once it
-// recovers; while it carries this device's traffic heavily, its own queue
-// explains its round trips and it is not judged.
+// several times its usual round trip, or losing probes. Its verdict comes
+// from its own long-term baseline, as the node judges its exit paths:
+// degraded above BadRatio × baseline + BadExtra (the median of the last three
+// answers), or when at least healthLossMin and healthBadLoss of the probes in
+// healthWindow went unanswered. Whether that verdict takes the route out is
+// then weighed against the other routes measured in the window (a carrier
+// degraded by its own load is not left for one no better); a route silent now
+// is never spared by one answering after it. A degraded route is left like an
+// unusable one and taken back by the same rules once it recovers; while it
+// carries this device's traffic heavily, its own queue explains its round
+// trips and it is not judged.
 const (
 	healthWindow    = 20 * time.Second
 	healthBaseline  = 30 * time.Minute

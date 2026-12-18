@@ -44,7 +44,7 @@ import (
 // the inner envelope a relay carries is masked under the pair key of its two
 // ends (maskRelayed), every envelope on a room or direct line under the pair
 // key of that line's two members (lineMasked), and probes, answers and
-// refusals take sizes drawn like data's (member_shape.go). The data itself
+// refusals take small, acknowledgement-like sizes (member_shape.go). The data itself
 // is watched end to end too: a route whose QUIC packets go unacknowledged
 // while its probes pass is left (member_stall.go).
 const (
