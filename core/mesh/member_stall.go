@@ -14,12 +14,12 @@ import (
 // the route chosen at the time):
 //
 //   - fast: at least half of 20 or more packets sent in 2 s were declared
-//     lost, or a fifth when the loss is the route's own (as the sustained
-//     rule judges it below: a line dropping a share of the full-size
-//     packets is left in seconds, not after 10 s, and again in seconds each
-//     time it is tried after its penalty), or, over two 3 s windows in a
-//     row, 3 or more packets were sent
-//     (some in the later) and none came back (not even an acknowledgement:
+//     lost, or a fifth when its probes pass and the loss is the route's own
+//     (as the sustained rule judges it below: a line dropping a share of
+//     the full-size packets is left in seconds, not after 10 s, and again
+//     in seconds each time it is tried after its penalty), or, over two
+//     3 s windows in a row, 3 or more packets were sent (some in the
+//     later) and none came back (not even an acknowledgement:
 //     a line dropping everything one way, or everything of the sizes a
 //     slow interactive flow sends; one window alone could be a short
 //     blackout of the route the peer replies on);
@@ -104,6 +104,14 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		}
 	}
 	link.mu.Unlock()
+	// the direct path's verdict comes from its own probes, not its route
+	// state (routeDegradedLocked)
+	var direct directVerdict
+	if path, _, _ := link.direct(device); path != nil {
+		path.mu.Lock()
+		direct = directVerdict{path.health.degraded, path.ack}
+		path.mu.Unlock()
+	}
 	deltas := make(map[string]stallCounters)
 	link.steer.mu.Lock()
 	defer link.steer.mu.Unlock()
@@ -193,10 +201,16 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		if !track.fast.from.IsZero() && now.Sub(track.fast.from) >= stallFastWindow {
 			if track.fast.sent >= stallFastSent {
 				share := track.fast.share()
-				// a share every route loses is not this one's fault
-				// (sharedLossLocked); half or more is left whatever the
-				// others show
-				if share >= stallFastShare || share >= stallFastLossy && !dest.sharedLossLocked(id, share, now) {
+				// half or more is left whatever the others show; a fifth when
+				// its probes pass (one losing probes too is judged by them,
+				// against the other routes: a carrier losing a share of
+				// everything by its own load is not taken out on top) and
+				// the others do not lose as much (sharedLossLocked)
+				probesLost := st.health.degraded
+				if id == RouteDirect {
+					probesLost = direct.degraded
+				}
+				if share >= stallFastShare || share >= stallFastLossy && !probesLost && !dest.sharedLossLocked(id, share, now, direct) {
 					track.stall(now)
 				}
 			}
@@ -226,7 +240,7 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			if !(window.sent >= stallBulkSent && share > stallBulkShare || window.sent >= stallSlowSent && share >= stallSlowShare) {
 				continue
 			}
-			if !dest.sharedLossLocked(id, share, now) {
+			if !dest.sharedLossLocked(id, share, now, direct) {
 				track.stall(now)
 			}
 		}
@@ -238,14 +252,22 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 // measured lately and none clearly less (under half the share). One
 // answering but degraded now (its probes lost or slow, its data stalled) is
 // measured and no better, whatever it measured before: the loss this route
-// carries is no reason to move to it.
-func (dest *destState) sharedLossLocked(id string, share float64, now time.Time) bool {
+// carries is no reason to move to it (a direct path: its own probes'
+// verdict, direct).
+func (dest *destState) sharedLossLocked(id string, share float64, now time.Time, direct directVerdict) bool {
 	compared := false
+	if id != RouteDirect && direct.degraded && now.Sub(direct.ack) <= healthAnswering {
+		compared = true
+	}
 	for other, ost := range dest.routes {
 		if other == id {
 			continue
 		}
-		if (ost.stalled(now) || ost.health.degraded) && now.Sub(ost.ack) <= healthAnswering {
+		degraded, ack := ost.health.degraded, ost.ack
+		if other == RouteDirect {
+			degraded, ack = direct.degraded, direct.ack
+		}
+		if (ost.stalled(now) || degraded) && now.Sub(ack) <= healthAnswering {
 			compared = true
 			continue
 		}
@@ -258,6 +280,12 @@ func (dest *destState) sharedLossLocked(id string, share float64, now time.Time)
 		compared = true
 	}
 	return compared
+}
+
+// directVerdict: a direct path's probe verdict and last answer.
+type directVerdict struct {
+	degraded bool
+	ack      time.Time
 }
 
 func countUp(now, before uint64) uint64 {
