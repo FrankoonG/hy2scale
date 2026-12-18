@@ -49,6 +49,7 @@ const (
 	stallSettle       = time.Second // after a route change, received packets are not counted
 	stallMax          = 5 * time.Minute
 	stallForget       = 10 * time.Minute // a route clean this long starts over
+	stallAgain        = stallFirst       // judged again this soon after its penalty: the next one grows faster
 	stallOutageQuiet  = 3 * time.Second  // no answer at all this long: an outage, not penalised
 )
 
@@ -301,6 +302,11 @@ func (track *stallTrack) stall(now time.Time) {
 	}
 	if now.Sub(track.last) > stallForget {
 		track.count = 0
+	} else if now.Sub(track.until) < stallAgain {
+		// judged again as soon as it was taken back: a line that loses
+		// whenever it carries, kept out four times as long each time (not
+		// twice), so the steering does not keep returning to it
+		track.count++
 	}
 	penalty := min(stallMax, stallFirst<<min(track.count, 8))
 	track.until, track.last = now.Add(penalty), now
