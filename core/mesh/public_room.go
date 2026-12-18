@@ -261,31 +261,62 @@ const (
 // lane binds frames to one, else the authenticated sender tag) not heard
 // lately first needs a newcomer's token (a flood of fresh tags gets no more
 // than those).
+//
+// Whoever holds the key can also make a sender of every frame (a fresh tag
+// each time, where nothing binds frames to a lane key: MQTT). So the level
+// counts a sender on its own only once it has settled (frames taken at
+// least publicShareSettle apart); until then its frames count together with
+// every other unsettled sender's, as one sender. A flood of fresh tags is
+// then one heavy sender in the level (each of its frames still needs a
+// newcomer's token while pressed), and neither drags the level of the
+// members who speak steadily down nor evicts them from the table.
 type publicShares struct {
-	rate     float64 // the rate shared (0: publicRoomRate)
-	mu       sync.Mutex
-	limit    *rate.Limiter
-	senders  map[string]*publicShare
-	newcomer *rate.Limiter
-	swept    time.Time
-	level    float64 // the fair level, computed at levelAt
-	levelAt  time.Time
+	rate      float64 // the rate shared (0: publicRoomRate)
+	uncounted bool    // not counted in publicShareRefused (not a room's)
+	mu        sync.Mutex
+	limit     *rate.Limiter
+	senders   map[string]*publicShare
+	unsettled publicShare // the unsettled senders' frames, together
+	newcomer  *rate.Limiter
+	swept     time.Time
+	level     float64 // the fair level, computed at levelAt
+	levelAt   time.Time
 }
 
 type publicShare struct {
-	rate float64   // frames taken a second (a moving average), at at
-	at   time.Time // rate counted to
-	seen time.Time // last frame taken
+	rate    float64   // frames taken a second (a moving average), at at
+	at      time.Time // rate counted to
+	seen    time.Time // last frame taken
+	first   time.Time // first frame taken
+	settled bool
 }
 
 const (
 	publicRoomRate      = 32              // authentic frames a second a room takes (burst 2x)
 	publicShareWindow   = 2 * time.Minute // a member speaks at least this often
 	publicShareTau      = 2 * time.Second // the moving average's time constant
+	publicShareSettle   = time.Second     // a sender's frames this far apart settle it
 	publicNewcomerRate  = 4               // senders not heard lately, a second, while pressed
 	publicShareSenders  = 1024
 	publicShareHeadroom = 0.75 // of the rate the senders' levels fill while pressed: the rest stays for light and new senders
 )
+
+// setRate changes the rate shared.
+func (shares *publicShares) setRate(total float64) {
+	shares.mu.Lock()
+	defer shares.mu.Unlock()
+	shares.rate = total
+	if shares.limit != nil {
+		shares.limit.SetLimit(rate.Limit(total))
+		shares.limit.SetBurst(int(2 * total))
+	}
+}
+
+func (shares *publicShares) refused(counter *atomic.Int64) {
+	if !shares.uncounted {
+		counter.Add(1)
+	}
+}
 
 func (share *publicShare) rateAt(now time.Time) float64 {
 	return share.rate * math.Exp(-now.Sub(share.at).Seconds()/publicShareTau.Seconds())
@@ -297,11 +328,14 @@ func (shares *publicShares) fairLevelLocked(total float64, now time.Time) float6
 	if now.Sub(shares.levelAt) < 100*time.Millisecond {
 		return shares.level
 	}
-	rates := make([]float64, 0, len(shares.senders))
+	rates := make([]float64, 0, len(shares.senders)+1)
 	for _, share := range shares.senders {
-		if r := share.rateAt(now); r > 0.01 {
+		if r := share.rateAt(now); share.settled && r > 0.01 {
 			rates = append(rates, r)
 		}
+	}
+	if r := shares.unsettled.rateAt(now); r > 0.01 {
+		rates = append(rates, r)
 	}
 	slices.Sort(rates)
 	level, remaining := math.Inf(1), total
@@ -332,6 +366,9 @@ func (shares *publicShares) allow(sender string, now time.Time) bool {
 		shares.swept = now
 		for key, share := range shares.senders {
 			if now.Sub(share.seen) > publicShareWindow {
+				if !share.settled {
+					shares.leaveUnsettledLocked(share, now)
+				}
 				delete(shares.senders, key)
 			}
 		}
@@ -340,33 +377,54 @@ func (shares *publicShares) allow(sender string, now time.Time) bool {
 	share, ok := shares.senders[sender]
 	if !ok {
 		if pressed && !shares.newcomer.AllowN(now, 1) {
-			publicShareRefused.newcomer.Add(1)
+			shares.refused(&publicShareRefused.newcomer)
 			return false
 		}
 		if len(shares.senders) >= publicShareSenders {
-			// full: the sender silent longest makes room
+			// full: the unsettled sender silent longest makes room, else the
+			// sender silent longest
 			var oldest string
 			for key, item := range shares.senders {
-				if oldest == "" || item.seen.Before(shares.senders[oldest].seen) {
+				if old := shares.senders[oldest]; oldest == "" || old.settled && !item.settled ||
+					old.settled == item.settled && item.seen.Before(old.seen) {
 					oldest = key
 				}
 			}
+			if old := shares.senders[oldest]; !old.settled {
+				shares.leaveUnsettledLocked(old, now)
+			}
 			delete(shares.senders, oldest)
 		}
-		share = &publicShare{at: now, seen: now}
+		share = &publicShare{at: now, seen: now, first: now}
 		shares.senders[sender] = share
 	}
+	// each sender is held to the level by its own rate (an unsettled one
+	// too: one that sent a burst on arrival is not held back by another's)
 	current := share.rateAt(now)
 	if pressed && current > 0 && current >= shares.fairLevelLocked(publicShareHeadroom*total, now) {
-		publicShareRefused.share.Add(1)
+		shares.refused(&publicShareRefused.share)
 		return false
 	}
 	if !shares.limit.AllowN(now, 1) {
-		publicShareRefused.rate.Add(1)
+		shares.refused(&publicShareRefused.rate)
 		return false
 	}
-	share.rate, share.at, share.seen = current+1/publicShareTau.Seconds(), now, now
+	// each sender's own rate is kept, and the unsettled ones' sum besides
+	// (moving averages add up): a sender settling takes its part out
+	share.rate, share.at, share.seen = share.rateAt(now)+1/publicShareTau.Seconds(), now, now
+	if !share.settled {
+		shares.unsettled.rate, shares.unsettled.at = shares.unsettled.rateAt(now)+1/publicShareTau.Seconds(), now
+		if now.Sub(share.first) >= publicShareSettle {
+			share.settled = true
+			shares.leaveUnsettledLocked(share, now)
+		}
+	}
 	return true
+}
+
+// leaveUnsettledLocked takes an unsettled sender's part out of their sum.
+func (shares *publicShares) leaveUnsettledLocked(share *publicShare, now time.Time) {
+	shares.unsettled.rate, shares.unsettled.at = max(0, shares.unsettled.rateAt(now)-share.rateAt(now)), now
 }
 
 // publicShareRefused counts the frames shares refused, process-wide (a
