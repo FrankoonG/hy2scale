@@ -159,9 +159,10 @@ func jittered(base, jitter time.Duration) time.Duration {
 const (
 	historicalStartEvery = 5 * time.Second
 	historicalTagOnce    = 30 * time.Second
-	historicalFallback   = 2 * time.Second // the next member's turn to answer
-	historicalReply      = time.Second     // a beacon this soon after ours answers it
-	lobbyRotationRepeat  = 4 * time.Second // a rotation offer counts while 8 s fresh
+	historicalFallback   = 2 * time.Second  // the next member's turn to answer
+	historicalReply      = time.Second      // a beacon this soon after ours answers it
+	historicalAnswerOnce = 20 * time.Second // a tag answered this lately is not answered again
+	lobbyRotationRepeat  = 4 * time.Second  // a rotation offer counts while 8 s fresh
 	// a quiet peer (reached another way, hooks.Quiet) is sent packets only
 	// when they change and is kept this long without hearing from it
 	quietIdle = 15 * time.Minute
@@ -371,7 +372,13 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				delete(historicalTags, tag)
 			}
 		}
-		if _, tried := historicalTags[sender]; tried || len(historicalTags) >= 4*hooks.PeerLimit+16 {
+		if _, tried := historicalTags[sender]; tried || len(historicalTags) >= 4*hooks.PeerLimit+16 ||
+			observer != nil && observer.answeredSince(sender, stamp.Add(-historicalAnswerOnce)) {
+			// one answer per beaconer however many members hold the lobby:
+			// a tag answered lately, by this device or by another member
+			// (whatever turn each took, however lately it opened the lobby
+			// or took the beacon in), is not answered again until
+			// historicalAnswerOnce has passed
 			return
 		}
 		if !historicalStarts.AllowN(stamp, 1) {
