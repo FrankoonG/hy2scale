@@ -120,39 +120,28 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 		hooks.Notices = func() [][]byte {
 			current.mu.Lock()
 			defer current.mu.Unlock()
-			if current.membershipState.Left || !current.membership.State().HasMember(current.device) {
-				return nil
-			}
-			state := current.membership.State()
-			entries := current.membership.Entries()
-			epochs := make(map[MembershipHash]uint64)
-			for _, entry := range entries {
-				if entry.Epoch != nil {
-					epochs[entry.Epoch.Commitment] = entry.Epoch.Number
-				}
-			}
 			var notices [][]byte
-			for _, entry := range entries {
-				if entry.Change.Kind != MembershipRemove || state.HasMember(entry.Change.Target) {
-					continue
-				}
-				if number, ok := epochs[entry.PriorEpoch]; entry.PriorEpoch != (MembershipHash{}) && (!ok || number > scope.Epoch) {
-					continue
-				}
+			for _, entry := range current.retainedNoticesLocked(scope) {
 				if raw, err := json.Marshal(entry); err == nil {
 					notices = append(notices, raw)
 				}
 			}
-			return notices[max(0, len(notices)-8):]
+			return notices
 		}
 		// a device refused there learns its own removal, if it was removed
-		// (one made in a later epoch too; never another's)
+		// and was not told already (one made in a later epoch; never
+		// another's): one answer carries one notice
 		hooks.RemovalNotice = func(peer DeviceID) []byte {
 			current.mu.Lock()
 			defer current.mu.Unlock()
 			entry := current.removalNoticeLocked(peer, scope)
 			if entry == nil || current.membership.State().HasMember(peer) {
 				return nil
+			}
+			for _, told := range current.retainedNoticesLocked(scope) {
+				if told.Hash() == entry.Hash() {
+					return nil
+				}
 			}
 			raw, err := json.Marshal(*entry)
 			if err != nil {
@@ -212,6 +201,34 @@ func (current *network) authorizeLobbyLocked(peer DeviceID, scope RendezvousScop
 		return false
 	}
 	return removedPeer || state.HasMember(peer) && (state.HasMember(current.device) || current.membershipState.Left && !scope.Mailbox)
+}
+
+// retainedNoticesLocked: the removals a retained lobby of scope tells any
+// beaconer: those made in its epoch or before (an entry names the epoch it
+// was made in), the last 8.
+func (current *network) retainedNoticesLocked(scope RendezvousScope) []MembershipEntry {
+	if current.membershipState.Left || !current.membership.State().HasMember(current.device) {
+		return nil
+	}
+	state := current.membership.State()
+	entries := current.membership.Entries()
+	epochs := make(map[MembershipHash]uint64)
+	for _, entry := range entries {
+		if entry.Epoch != nil {
+			epochs[entry.Epoch.Commitment] = entry.Epoch.Number
+		}
+	}
+	var notices []MembershipEntry
+	for _, entry := range entries {
+		if entry.Change.Kind != MembershipRemove || state.HasMember(entry.Change.Target) {
+			continue
+		}
+		if number, ok := epochs[entry.PriorEpoch]; entry.PriorEpoch != (MembershipHash{}) && (!ok || number > scope.Epoch) {
+			continue
+		}
+		notices = append(notices, entry)
+	}
+	return notices[max(0, len(notices)-8):]
 }
 
 func (current *network) removalNoticeLocked(peer DeviceID, scope RendezvousScope) *MembershipEntry {
