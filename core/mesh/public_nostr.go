@@ -1406,9 +1406,7 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage, admitted bool) {
 		if _, known := nostrConversations.get(conversationIndex(secret, author)); !known {
 			// a new author on a retained topic waits for its turn
 			parked := &nostrParked{conn: conn, role: role, secret: secret, author: author, from: from, content: event.Content}
-			if turn := nostrRetainedTurn(role.topic, parked, time.Now()); turn != nil {
-				turn.conn.open(turn.role, turn.secret, turn.author, turn.from, turn.content, nostrBudgetGranted)
-			}
+			nostrOpenTurn(nostrRetainedTurn(role.topic, parked, time.Now()))
 			return
 		}
 	}

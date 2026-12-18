@@ -33,7 +33,7 @@ const (
 	nostrRetainedTopicBurst = 2
 	nostrRetainedRate       = 32 // and on all of them, node-wide
 
-	nostrParkedPerTopic = 8                      // new authors' events waiting on one topic
+	nostrParkedPerTopic = 16                     // new authors' events waiting on one topic
 	nostrParkedContent  = 4096                   // the largest content kept waiting (a beacon's is about 450)
 	nostrParkedAge      = publicFreshness        // a waiting event this old is dropped
 	nostrAskAgain       = 500 * time.Millisecond // an author asking again after this pause asked twice
@@ -70,10 +70,12 @@ var (
 	nostrRetainedBy   = make(map[string]*nostrRetainedTopic)
 )
 
-// nostrRetainedTurn parks entry (a new author's event on a retained topic)
-// and, when the topic's budget allows an ECDH now, takes the waiting event
-// whose turn it is (entry itself, another one, or nil: none yet).
-func nostrRetainedTurn(topic string, entry *nostrParked, now time.Time) *nostrParked {
+// nostrRetainedTurn parks entry (a new author's event on a retained topic,
+// as one connection got it) and, when the topic's budget allows an ECDH now,
+// takes the waiting events whose turn it is: one author's, as each
+// connection got it (one ECDH serves them all), entry's or another's; none
+// yet when the budget does not allow it.
+func nostrRetainedTurn(topic string, entry *nostrParked, now time.Time) []*nostrParked {
 	nostrRetainedMu.Lock()
 	defer nostrRetainedMu.Unlock()
 	state := nostrRetainedBy[topic]
@@ -85,17 +87,21 @@ func nostrRetainedTurn(topic string, entry *nostrParked, now time.Time) *nostrPa
 		nostrRetainedBy[topic] = state
 	}
 	entry.at, entry.again = now, state.askLocked(entry.author, now)
-	state.parked = slices.DeleteFunc(state.parked, func(parked *nostrParked) bool {
-		return parked.author == entry.author
-	})
 	state.parkLocked(entry)
 	return state.takeLocked(now)
 }
 
-// takeLocked: the waiting event whose turn it is now, if the budget allows
+// nostrOpenTurn opens the events a turn took.
+func nostrOpenTurn(turn []*nostrParked) {
+	for _, parked := range turn {
+		parked.conn.open(parked.role, parked.secret, parked.author, parked.from, parked.content, nostrBudgetGranted)
+	}
+}
+
+// takeLocked: the waiting events whose turn it is now, if the budget allows
 // an ECDH; while events wait and it does not, a timer takes the next turn
 // when it does.
-func (state *nostrRetainedTopic) takeLocked(now time.Time) *nostrParked {
+func (state *nostrRetainedTopic) takeLocked(now time.Time) []*nostrParked {
 	state.parked = slices.DeleteFunc(state.parked, func(parked *nostrParked) bool {
 		return now.Sub(parked.at) > nostrParkedAge || parked.conn.failure() != nil
 	})
@@ -111,9 +117,7 @@ func (state *nostrRetainedTopic) takeLocked(now time.Time) *nostrParked {
 				state.waiting = false
 				turn := state.takeLocked(time.Now())
 				nostrRetainedMu.Unlock()
-				if turn != nil {
-					turn.conn.open(turn.role, turn.secret, turn.author, turn.from, turn.content, nostrBudgetGranted)
-				}
+				nostrOpenTurn(turn)
 			})
 		}
 		return nil
@@ -124,8 +128,15 @@ func (state *nostrRetainedTopic) takeLocked(now time.Time) *nostrParked {
 	if pick < 0 {
 		pick = mathrand.N(len(state.parked))
 	}
-	turn := state.parked[pick]
-	state.parked = slices.Delete(state.parked, pick, pick+1)
+	author := state.parked[pick].author
+	var turn []*nostrParked
+	state.parked = slices.DeleteFunc(state.parked, func(parked *nostrParked) bool {
+		if parked.author == author {
+			turn = append(turn, parked)
+			return true
+		}
+		return false
+	})
 	return turn
 }
 
@@ -172,16 +183,28 @@ func (state *nostrRetainedTopic) forgetLocked(now time.Time) {
 	delete(state.asks, any)
 }
 
-// parkLocked keeps entry waiting: in place of its author's earlier event,
-// else in a free place, else in place of a random one that asked once (one
-// that asked again gives way only to another such).
+// parkLocked keeps entry waiting: in place of its author's earlier event on
+// the same connection, else in a free place, else in place of a random one
+// that asked once (one that asked again gives way only to another such).
+// The same author's event on another connection waits beside it (another
+// device's, in a process holding several).
 func (state *nostrRetainedTopic) parkLocked(entry *nostrParked) {
 	if len(entry.content) > nostrParkedContent {
 		return
 	}
-	if i := slices.IndexFunc(state.parked, func(parked *nostrParked) bool { return parked.author == entry.author }); i >= 0 {
+	if i := slices.IndexFunc(state.parked, func(parked *nostrParked) bool {
+		return parked.author == entry.author && parked.conn == entry.conn
+	}); i >= 0 {
 		state.parked[i] = entry
 		return
+	}
+	if entry.again {
+		// its author asked again: its earlier events elsewhere count so too
+		for _, parked := range state.parked {
+			if parked.author == entry.author {
+				parked.again = true
+			}
+		}
 	}
 	if len(state.parked) < nostrParkedPerTopic {
 		state.parked = append(state.parked, entry)
