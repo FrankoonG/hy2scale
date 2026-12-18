@@ -391,13 +391,20 @@ const (
 	directoryProofTime     = 500 * time.Millisecond // a dialer's auth request arrives about this soon after the handshake
 	directoryProofWindow   = 5 * time.Minute        // its proof is this fresh (clocks drift)
 	directoryHeldLimit     = 256                    // unproved connections a listener keeps
-	directoryHeldPerSource = 16                     // of them from one address
+	directoryHeldPerSource = 16                     // of them from one address, past their proof time
+	directoryHeldProving   = directoryHeldLimit / 2 // of them from one address or network, still in it
 	directoryHeldCloseCode = 0x100                  // H3_NO_ERROR, as an HTTP/3 server closing a connection
 	directoryProofSize     = len(Tag{}) + 8 + 32
 )
 
 // directoryHeld: the listener's unproved connections, oldest first; past the
-// limits (overall, per source, per network of sources) one is closed.
+// limits (overall, per source, per network of sources) one is closed. The
+// per-source and per-network limits close connections past their proof
+// time first (strangers, held only as a server would); one still within it
+// is closed for its source or network only past directoryHeldProving, so
+// members sharing an address with a flooder (a CGNAT) are not closed while
+// they prove unless the flood opens directoryHeldProving connections within
+// one proof time. A proved connection is no longer held at all.
 type directoryHeld struct {
 	mu        sync.Mutex
 	order     []*directoryHeldConn
@@ -453,18 +460,13 @@ func (held *directoryHeld) add(ip netip.Addr, now time.Time, close func()) *dire
 		held.source, held.aggregate = make(map[netip.Addr]int), make(map[netip.Addr]int)
 	}
 	if held.source[source] >= directoryHeldPerSource {
-		for _, old := range held.order {
-			if old.source == source {
-				evict = append(evict, held.removeLocked(old))
-				break
-			}
+		if old := held.oldestLocked(now, func(old *directoryHeldConn) bool { return old.source == source }, held.source[source]); old != nil {
+			evict = append(evict, held.removeLocked(old))
 		}
-	} else if held.aggregate[aggregate] >= directoryHeldPerAggregate {
-		for _, old := range held.order {
-			if old.aggregate == aggregate {
-				evict = append(evict, held.removeLocked(old))
-				break
-			}
+	}
+	if len(evict) == 0 && held.aggregate[aggregate] >= directoryHeldPerAggregate {
+		if old := held.oldestLocked(now, func(old *directoryHeldConn) bool { return old.aggregate == aggregate }, held.aggregate[aggregate]); old != nil {
+			evict = append(evict, held.removeLocked(old))
 		}
 	}
 	if len(held.order) >= directoryHeldLimit {
@@ -504,6 +506,28 @@ func (test *DirectoryHeldForTest) Prove(id int) {
 	if entry, ok := test.entries[id]; ok {
 		test.held.remove(entry)
 	}
+}
+
+// oldestLocked: the oldest connection that matches and is past its proof
+// time; when none is, the oldest that matches if count (theirs) has reached
+// directoryHeldProving; else nil.
+func (held *directoryHeld) oldestLocked(now time.Time, match func(*directoryHeldConn) bool, count int) *directoryHeldConn {
+	var first *directoryHeldConn
+	for _, old := range held.order {
+		if !match(old) {
+			continue
+		}
+		if now.Sub(old.accepted) > directoryProofTime {
+			return old
+		}
+		if first == nil {
+			first = old
+		}
+	}
+	if count >= directoryHeldProving {
+		return first
+	}
+	return nil
 }
 
 // victimLocked: the connection to close when the listener is full: the
