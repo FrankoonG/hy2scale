@@ -7,7 +7,7 @@ import (
 )
 
 func (current *network) publicEnabledLocked() bool {
-	if current.membership == nil || current.membershipState.Left {
+	if current.membership == nil || current.membershipState.Left || current.toldRemovedLocked() {
 		return false
 	}
 	if _, departed := current.membership.departure(current.device); departed {

@@ -138,6 +138,8 @@ type network struct {
 	membershipLobbyEpoch                MembershipEpoch
 	membershipLobbyScope                RendezvousScope
 	lobby                               lobbyRuntime
+	toldRemoved                         *MembershipEntry            // a signed removal of this device it could not merge (lobby_runtime.go)
+	toldRemovedPeers                    map[DeviceID]MembershipHash // the same, of other members
 	directoryPeers                      map[DeviceID]directoryAdvertisement
 	directoryMemberCtx                  context.Context
 	stopDirectoryMember                 context.CancelFunc
@@ -330,7 +332,12 @@ func (manager *Manager) List() []NetworkView {
 		config := current.cfg
 		view := NetworkView{ID: current.id.RoomID.String(), Name: config.Name, Enabled: config.Enabled, AllowExit: config.AllowExit, AllowRelay: config.AllowRelay,
 			Exit: config.Exit, Device: current.device, IPv4Prefix: current.id.IPv4, IPv6Prefix: current.id.IPv6, State: "off", Members: []MemberView{}, DERP: append([]string{}, config.DERP...)}
-		if entry, departed := current.membership.departure(current.device); departed || current.membershipState.Left {
+		entry, departed := current.membership.departure(current.device)
+		if !departed && !current.membershipState.Left && current.toldRemovedLocked() {
+			// told by a signed entry this device cannot merge yet
+			entry, departed = *current.toldRemoved, true
+		}
+		if departed || current.membershipState.Left {
 			view.State = "left"
 			if departed {
 				if entry.Change.Kind == MembershipRemove {

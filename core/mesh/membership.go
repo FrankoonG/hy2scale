@@ -678,6 +678,41 @@ func (ledger *Membership) acceptRemoval(target DeviceID, entry MembershipEntry) 
 	return true
 }
 
+func (entry MembershipEntry) signatureValid() bool {
+	public, ok := parseDevice(entry.Author)
+	return ok && membershipEntryShape(entry) && ed25519.Verify(public, entry.signaturePayload(), entry.Signature)
+}
+
+// toldRemoval: entry, new to this ledger, removes a member and is signed by
+// a member whose role may remove the target's as the ledger stands. A device
+// behind on the epochs learns so from a lobby notice before it can merge the
+// entry (it lacks what the entry follows; taking it in alone would also have
+// it start a rotation of an epoch the others retired). The target, or false.
+func (ledger *Membership) toldRemoval(entry MembershipEntry) (DeviceID, bool) {
+	target := entry.Change.Target
+	if entry.Change.Kind != MembershipRemove || target == entry.Author || !entry.signatureValid() {
+		return "", false
+	}
+	ledger.mu.RLock()
+	defer ledger.mu.RUnlock()
+	if _, known := ledger.entries[entry.Hash()]; known || entry.NetworkID != ledger.state.NetworkID {
+		return "", false
+	}
+	author, role := ledger.state.Members[entry.Author], ledger.state.Members[target]
+	if role == "" || !author.Allows(MembershipRemove) || !slices.Contains(membershipRolePolicies[author].removeTargets, role) {
+		return "", false
+	}
+	return target, true
+}
+
+// knows: the ledger holds the entry (it then decides what the entry did).
+func (ledger *Membership) knows(hash MembershipHash) bool {
+	ledger.mu.RLock()
+	defer ledger.mu.RUnlock()
+	_, known := ledger.entries[hash]
+	return known
+}
+
 // Entries returns all authenticated entries, including entries with no effect, for persistence and sync.
 func (ledger *Membership) Entries() []MembershipEntry {
 	ledger.mu.RLock()
