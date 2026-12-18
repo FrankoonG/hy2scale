@@ -312,7 +312,7 @@ type nostrConn struct {
 	once               sync.Once
 	terminal, closeErr error
 	okMisses           atomic.Int32
-	newKeys            *rate.Limiter // this connection's share of the ECDH budget
+	newKeys            *publicShares // this connection's share of the ECDH budget, by topic
 	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
 	retained           map[string]bool
 	admit              map[string]*nostrTopicShares // each topic's share of the connection (nostrTopicRate)
@@ -751,17 +751,21 @@ func (conn *nostrConn) anyOpen() bool {
 // An author not yet known costs an ECDH from two budgets: its connection's
 // (a relay flooding one connection spends only that one's) within the
 // node's, both sized by the ECDH cost measured on this device (at most a
-// tenth of a core; a slow CPU gets a smaller budget).
+// tenth of a core; a slow CPU gets a smaller budget). Each is shared among
+// the topics as a room's rate is among its senders (publicShares): whoever
+// knows one topic's name can make marked keys for it, and a flood of them
+// is held to that topic's share, leaving the rest to the other topics (other
+// networks') on the connection and on the node.
 var nostrConversations = conversationTiers{
 	pinned: newConversationCache(4096), repeated: newConversationCache(1024), probation: newConversationCache(1024),
+	failed: newConversationCache(1024),
 }
 
 var (
 	nostrBudgetOnce sync.Once
 	nostrBudgetMu   sync.Mutex
-	nostrNewKeys    *rate.Limiter
-	nostrConnRate   rate.Limit
-	nostrConnBurst  int
+	nostrNewKeys    = &publicShares{uncounted: true} // the node's, by topic
+	nostrConnRate   float64
 )
 
 // nostrBudgets sizes the ECDH budgets from the measured cost of one (after
@@ -787,14 +791,9 @@ func nostrSizeBudgets(crypto NostrCrypto) {
 	slices.Sort(costs[:])
 	cost := max(costs[len(costs)/2], 10*time.Microsecond)
 	node := min(100, max(10, float64(100*time.Millisecond)/float64(cost)))
+	nostrNewKeys.setRate(node)
 	nostrBudgetMu.Lock()
-	if nostrNewKeys == nil {
-		nostrNewKeys = rate.NewLimiter(rate.Limit(node), int(2*node))
-	} else {
-		nostrNewKeys.SetLimit(rate.Limit(node))
-		nostrNewKeys.SetBurst(int(2 * node))
-	}
-	nostrConnRate, nostrConnBurst = rate.Limit(node/3), int(2*node/3)
+	nostrConnRate = node / 3
 	nostrBudgetMu.Unlock()
 }
 
@@ -806,47 +805,13 @@ const (
 	nostrBudgetMember                      // an author with the members' mark (or the topic key)
 	nostrBudgetStranger                    // any other author
 	nostrBudgetRetained                    // a marked author (or the topic key) on a retained lobby's topic
+	nostrBudgetGranted                     // an ECDH a retained topic's turn gave (nostrRetainedTurn)
 
 	nostrStrangerRate     = 5 // ECDHs a second for strangers, node-wide
 	nostrStrangerConnRate = 2 // and on one connection
 )
 
 var nostrStrangers = rate.NewLimiter(nostrStrangerRate, 2*nostrStrangerRate)
-
-// Retained lobbies: a member back from old epochs costs a listener one ECDH
-// per relay connection, rarely. Each retained topic has a budget of its own
-// (a removed member who floods the topics it knows starves only those, not
-// the retained lobbies of later epochs, whose names it never learnt), all
-// of them within a node-wide cap. A removed member that knows every topic a
-// device keeps (maxRecoveryLobbies, 16, two topics each across a period
-// change: 32) drives at most 32 × 0.5 = 16 a second, half the cap, so the
-// topics it does not know keep theirs. Keep the two in step if
-// maxRecoveryLobbies grows.
-const (
-	nostrRetainedTopicRate  = 0.5 // ECDHs a second on one retained topic
-	nostrRetainedTopicBurst = 2
-	nostrRetainedRate       = 32 // and on all of them, node-wide
-)
-
-var (
-	nostrRetainedKeys = rate.NewLimiter(nostrRetainedRate, 2*nostrRetainedRate)
-	nostrRetainedMu   sync.Mutex
-	nostrRetainedBy   = make(map[string]*rate.Limiter)
-)
-
-func nostrRetainedAllow(topic string) bool {
-	nostrRetainedMu.Lock()
-	limiter, ok := nostrRetainedBy[topic]
-	if !ok {
-		if len(nostrRetainedBy) >= 1024 {
-			clear(nostrRetainedBy)
-		}
-		limiter = rate.NewLimiter(nostrRetainedTopicRate, nostrRetainedTopicBurst)
-		nostrRetainedBy[topic] = limiter
-	}
-	nostrRetainedMu.Unlock()
-	return limiter.Allow() && nostrRetainedKeys.Allow()
-}
 
 // SetRetained: the topics of retained lobbies only (LaneRetainedTopics).
 func (conn *nostrConn) SetRetained(topics map[string]bool) {
@@ -855,11 +820,11 @@ func (conn *nostrConn) SetRetained(topics map[string]bool) {
 	conn.mu.Unlock()
 }
 
-// nostrConnBudget: a new connection's share of the ECDH budget.
-func nostrConnBudget() *rate.Limiter {
+// nostrConnBudget: a new connection's share of the ECDH budget, by topic.
+func nostrConnBudget() *publicShares {
 	nostrBudgetMu.Lock()
 	defer nostrBudgetMu.Unlock()
-	return rate.NewLimiter(nostrConnRate, nostrConnBurst)
+	return &publicShares{rate: nostrConnRate, uncounted: true}
 }
 
 func conversationIndex(secret, theirs [32]byte) [32]byte {
@@ -868,7 +833,9 @@ func conversationIndex(secret, theirs [32]byte) [32]byte {
 
 // conversation: the NIP-44 key between our secret and their key; known when
 // it came from the cache. A fresh key (our own publish) is pinned at once;
-// any other enters probation, moving up as its frames authenticate.
+// any other enters probation, moving up as its frames authenticate (or to
+// the failed tier when its first frame does not). Retained topics' keys come
+// by turns (nostrRetainedTurn), as nostrBudgetGranted.
 func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget, topic string) (key [32]byte, known, ok bool) {
 	index := conversationIndex(secret, theirs)
 	if key, ok := nostrConversations.get(index); ok {
@@ -876,7 +843,8 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget,
 	}
 	switch budget {
 	case nostrBudgetMember:
-		if !(conn.newKeys.Allow() && nostrNewKeys.Allow()) {
+		now := time.Now()
+		if !(conn.newKeys.allow(topic, now) && nostrNewKeys.allow(topic, now)) {
 			return key, false, false
 		}
 	case nostrBudgetStranger:
@@ -884,9 +852,7 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget,
 			return key, false, false
 		}
 	case nostrBudgetRetained:
-		if !nostrRetainedAllow(topic) {
-			return key, false, false
-		}
+		return key, false, false // only by turns
 	}
 	fresh := budget == nostrBudgetOwn
 	key, err := nip44Conversation(conn.lane.crypto, secret, theirs)
@@ -901,12 +867,17 @@ func (conn *nostrConn) conversation(secret, theirs [32]byte, budget nostrBudget,
 	return key, false, true
 }
 
+// conversationTiers: pinned (authors the room authenticated, and this
+// device's own keys), repeated (MAC passed twice), probation (computed, MAC
+// passed once or not yet checked) and failed (the first frame's MAC failed:
+// kept so a key replayed with junk costs no new ECDH, apart from probation
+// so a flood of junk keys never evicts a key whose frames were sound).
 type conversationTiers struct {
-	pinned, repeated, probation *conversationCache
+	pinned, repeated, probation, failed *conversationCache
 }
 
 func (tiers conversationTiers) get(index [32]byte) ([32]byte, bool) {
-	for _, tier := range []*conversationCache{tiers.pinned, tiers.repeated, tiers.probation} {
+	for _, tier := range []*conversationCache{tiers.pinned, tiers.repeated, tiers.probation, tiers.failed} {
 		if entry := tier.get(index); entry != nil {
 			return entry.key, true
 		}
@@ -921,12 +892,26 @@ func (tiers conversationTiers) valid(index, key [32]byte) {
 	}
 	entry := tiers.probation.take(index)
 	if entry == nil {
+		entry = tiers.failed.take(index)
+	}
+	if entry == nil {
 		entry = &conversationEntry{index: index, key: key}
 	}
 	if entry.valid++; entry.valid >= 2 {
 		tiers.repeated.put(entry)
 	} else {
 		tiers.probation.put(entry)
+	}
+}
+
+// invalid: a frame under index failed its MAC; a key no frame has passed
+// under moves from probation to the failed tier.
+func (tiers conversationTiers) invalid(index [32]byte) {
+	if entry := tiers.probation.get(index); entry == nil || entry.valid > 0 {
+		return
+	}
+	if entry := tiers.probation.take(index); entry != nil {
+		tiers.failed.put(entry)
 	}
 }
 
@@ -937,6 +922,7 @@ func (tiers conversationTiers) pin(index, key [32]byte) {
 	}
 	tiers.repeated.take(index)
 	tiers.probation.take(index)
+	tiers.failed.take(index)
 	tiers.pinned.put(&conversationEntry{index: index, key: key})
 }
 
@@ -1416,17 +1402,31 @@ func (conn *nostrConn) receiveEvent(raw json.RawMessage, admitted bool) {
 		}
 		conn.mu.Unlock()
 	}
-	conversation, known, ok := conn.conversation(secret, author, budget, role.topic)
+	if budget == nostrBudgetRetained {
+		if _, known := nostrConversations.get(conversationIndex(secret, author)); !known {
+			// a new author on a retained topic waits for its turn
+			parked := &nostrParked{conn: conn, role: role, secret: secret, author: author, from: from, content: event.Content}
+			nostrOpenTurn(nostrRetainedTurn(role.topic, parked, time.Now()))
+			return
+		}
+	}
+	conn.open(role, secret, author, from, event.Content, budget)
+}
+
+// open decrypts an event's content (from author, under secret) and hands its
+// frame on.
+func (conn *nostrConn) open(role nostrKeyRole, secret, author [32]byte, from, content string, budget nostrBudget) {
+	conversation, _, ok := conn.conversation(secret, author, budget, role.topic)
 	if !ok {
 		return
 	}
-	plain, err := NIP44Decrypt(event.Content, conversation)
+	index := conversationIndex(secret, author)
+	plain, err := NIP44Decrypt(content, conversation)
 	if err != nil {
+		nostrConversations.invalid(index)
 		return
 	}
-	if !known {
-		nostrConversations.valid(conversationIndex(secret, author), conversation)
-	}
+	nostrConversations.valid(index, conversation)
 	data, err := base64.StdEncoding.Strict().DecodeString(string(plain))
 	if err != nil || len(data) > NostrPayloadLimit {
 		return
