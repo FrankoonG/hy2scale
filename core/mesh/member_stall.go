@@ -14,7 +14,11 @@ import (
 // the route chosen at the time):
 //
 //   - fast: at least half of 20 or more packets sent in 2 s were declared
-//     lost, or, over two 3 s windows in a row, 3 or more packets were sent
+//     lost, or a fifth when the loss is the route's own (as the sustained
+//     rule judges it below: a line dropping a share of the full-size
+//     packets is left in seconds, not after 10 s, and again in seconds each
+//     time it is tried after its penalty), or, over two 3 s windows in a
+//     row, 3 or more packets were sent
 //     (some in the later) and none came back (not even an acknowledgement:
 //     a line dropping everything one way, or everything of the sizes a
 //     slow interactive flow sends; one window alone could be a short
@@ -32,6 +36,7 @@ const (
 	stallFastWindow   = 2 * time.Second
 	stallFastSent     = 20
 	stallFastShare    = 0.5
+	stallFastLossy    = 0.2 // each lost packet counted once (congestion.LossCounter)
 	stallSilentWindow = 3 * time.Second
 	stallSilentSent   = 3
 	stallWindow       = 10 * time.Second
@@ -186,8 +191,14 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 		// passing probes is not silent and is penalised
 		track.outage = st.silentNow(now) && now.Sub(st.ack) > stallOutageQuiet
 		if !track.fast.from.IsZero() && now.Sub(track.fast.from) >= stallFastWindow {
-			if track.fast.sent >= stallFastSent && track.fast.share() >= stallFastShare {
-				track.stall(now)
+			if track.fast.sent >= stallFastSent {
+				share := track.fast.share()
+				// a share every route loses is not this one's fault
+				// (sharedLossLocked); half or more is left whatever the
+				// others show
+				if share >= stallFastShare || share >= stallFastLossy && !dest.sharedLossLocked(id, share, now) {
+					track.stall(now)
+				}
 			}
 			track.fast.reset()
 		}
@@ -215,30 +226,38 @@ func (link *memberLink) sampleStalls(device DeviceID, now time.Time) {
 			if !(window.sent >= stallBulkSent && share > stallBulkShare || window.sent >= stallSlowSent && share >= stallSlowShare) {
 				continue
 			}
-			// loss every route shows (a lossy last hop) is not this one's
-			compared, better := false, false
-			for other, ost := range dest.routes {
-				if other == id {
-					continue
-				}
-				// one answering but degraded now (its probes lost or slow, its
-				// data stalled) is measured and no better, whatever it measured
-				// before: the loss this route carries is no reason to move to it
-				if (ost.stalled(now) || ost.health.degraded) && now.Sub(ost.ack) <= healthAnswering {
-					compared = true
-					continue
-				}
-				if ost.stall.measured.IsZero() || now.Sub(ost.stall.measured) > stallCompare {
-					continue
-				}
-				compared = true
-				better = better || ost.stall.share < share/2
-			}
-			if !compared || better {
+			if !dest.sharedLossLocked(id, share, now) {
 				track.stall(now)
 			}
 		}
 	}
+}
+
+// sharedLossLocked: route id's lost share is what the destination's other
+// routes show too (a lossy last hop), not its own fault: another route was
+// measured lately and none clearly less (under half the share). One
+// answering but degraded now (its probes lost or slow, its data stalled) is
+// measured and no better, whatever it measured before: the loss this route
+// carries is no reason to move to it.
+func (dest *destState) sharedLossLocked(id string, share float64, now time.Time) bool {
+	compared := false
+	for other, ost := range dest.routes {
+		if other == id {
+			continue
+		}
+		if (ost.stalled(now) || ost.health.degraded) && now.Sub(ost.ack) <= healthAnswering {
+			compared = true
+			continue
+		}
+		if ost.stall.measured.IsZero() || now.Sub(ost.stall.measured) > stallCompare {
+			continue
+		}
+		if ost.stall.share < share/2 {
+			return false
+		}
+		compared = true
+	}
+	return compared
 }
 
 func countUp(now, before uint64) uint64 {
