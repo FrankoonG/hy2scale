@@ -106,7 +106,11 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	if _, t, _ := proto.ParseVia(fwd); proto.IsRelayStream(t) && !proto.IsMsessAddr(t) &&
 		t != proto.StreamRoom && t != proto.StreamReflect {
 		if t == proto.StreamPunch {
-			return o.stampPunch(o.relayPipe(fwd, peerAddr, ""), user, g.Mode != proto.ModeFull), nil
+			// the user is the requester: the relay stamps its address
+			// (core/node punchstamp.go)
+			c1, c2 := net.Pipe()
+			go o.n.HandleStream(o.ctx, fwd, &PeerAddrConn{Conn: c1, Peer: peerAddr, Punch: peerAddr != ""})
+			return o.stampPunch(c2, user, g.Mode != proto.ModeFull), nil
 		}
 		return o.relayPipe(fwd, peerAddr, ""), nil // control stream: not metered
 	}
@@ -338,6 +342,7 @@ func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn
 			return
 		}
 		m.Requester = requester
+		m.Observed, m.ObservedBy = "", "" // never the user's (the relay stamps)
 		if credsOnly {
 			m.CredsOnly = true
 		}

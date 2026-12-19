@@ -147,6 +147,66 @@ type Msg struct {
 	// user wrote is replaced). A target keys its limits on it when the
 	// request reaches it from a node; never taken from anyone else.
 	Requester string `json:"requester,omitempty"`
+	// Observed, ObservedBy: punch: the requester's address (an IP) as the
+	// node next to it saw its stream, and that node's name: written by that
+	// node (RelayHop.Stamp) when the target is its own next hop; whatever
+	// the requester wrote is cleared. A target takes it only from the node
+	// that delivered the request and names itself here (StampedObserved).
+	Observed   string `json:"observed,omitempty"`
+	ObservedBy string `json:"observed_by,omitempty"`
+}
+
+// RelayHop is what a node relaying a punch request toward its target knows
+// of it.
+type RelayHop struct {
+	Self string // this node's name
+	// Prev: the mesh peer the request came from, as this node
+	// authenticated it ("" = none)
+	Prev string
+	// User: the request comes from a node-access user of this node (the
+	// requester itself)
+	User bool
+	Src  netip.Addr // the address the request's stream comes from
+	// Deliver: the target is this node's next hop; Takes: the target takes
+	// stamps (it publishes proto.AttrPunchObserved)
+	Deliver, Takes bool
+}
+
+// Stamp rewrites a request's Observed and ObservedBy. The node next to the
+// requester (a mesh peer asking for itself, or a node-access user) clears
+// what the requester wrote and, for a birthday request whose target is its
+// own next hop and takes stamps, writes the requester's address and its own
+// name. A node further along leaves another node's stamp as it is and
+// clears one naming itself (it never wrote it), and one from a source it
+// does not know. It reports whether anything changed.
+func (h RelayHop) Stamp(m *Msg) bool {
+	obs, by := m.Observed, m.ObservedBy
+	switch {
+	case h.User || (h.Prev != "" && m.From == h.Prev && m.Requester == ""):
+		m.Observed, m.ObservedBy = "", ""
+		if src := h.Src.Unmap().WithZone(""); h.Deliver && h.Takes && h.Self != "" && m.Op == "punch" && m.Birthday &&
+			src.IsValid() && !src.IsUnspecified() {
+			m.Observed, m.ObservedBy = src.String(), h.Self
+		}
+	case h.Prev == "" || m.ObservedBy == h.Self:
+		m.Observed, m.ObservedBy = "", ""
+	}
+	return m.Observed != obs || m.ObservedBy != by
+}
+
+// StampedObserved: the requester's address a request carries when hop, the
+// node that delivered it, stamped it (invalid: none). The caller checks hop
+// takes part (proto.AttrPunchObserved): an older node passes on whatever the
+// requester wrote.
+func StampedObserved(req Msg, hop string) netip.Addr {
+	if hop == "" || req.ObservedBy != hop || req.Op != "punch" {
+		return netip.Addr{}
+	}
+	a, err := netip.ParseAddr(req.Observed)
+	if err != nil || a.Zone() != "" || a.IsUnspecified() {
+		return netip.Addr{}
+	}
+	return a.Unmap()
 }
 
 // Hard: a side behind a hard NAT taking part in the birthday method.

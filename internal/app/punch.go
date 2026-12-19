@@ -35,6 +35,7 @@ import (
 
 	coreclient "github.com/FrankoonG/hy2scale/core/client"
 	relay "github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/core/punch"
 	"github.com/FrankoonG/hy2scale/core/punch/portmap"
 )
@@ -299,13 +300,14 @@ func (m *punchManager) serve(stream net.Conn) {
 	bind, err := punchBindFor(cfg.PunchBind)
 	// the stream's address: the client of a direct stream, the previous hop
 	// of one relayed through the mesh
-	addr, source := streamSource(stream)
-	key, direct := PunchRequester(stream, m.a.node.PeerNameAt, req)
-	// the requester's own address only when the stream comes from it: the
-	// birthday spray never goes to a hop that merely relays
-	var observed netip.Addr
-	if direct {
-		observed = addr
+	_, source := streamSource(stream)
+	key, _ := PunchRequester(stream, m.a.node.PeerNameAt, req)
+	observed := PunchObserved(stream, m.a.node.PeerNameAt, req, func(peer string) bool {
+		return m.a.node.PeerHasAttr(peer, proto.AttrPunchObserved)
+	})
+	if req.Op == "punch" && req.Birthday && !observed.IsValid() {
+		log.Printf("[punch] request from %q (%s, %s): requester's address unknown (stamp %q by %q not taken)",
+			req.From, source, m.a.node.StreamPeer(stream), req.Observed, req.ObservedBy)
 	}
 	certHash := ""
 	if c := m.a.serverCert.Load(); c != nil && len(c.Certificate) > 0 {
@@ -389,6 +391,29 @@ func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.
 		return "req:" + clip(req.Requester), false
 	}
 	return "node:" + clip(hop), req.From == hop && req.Requester == ""
+}
+
+// PunchObserved: the requester's address the birthday method may go to
+// (invalid: none): the stream's own when it comes from the requester
+// itself; else the address the node delivering the request stamped as the
+// requester's next hop (core/punch RelayHop), when that node takes part
+// (takes: it publishes proto.AttrPunchObserved; an older one passes on
+// whatever the requester wrote). Never an address the requester names.
+func PunchObserved(stream net.Conn, peerAt func(addr string) string, req punch.Msg, takes func(peer string) bool) netip.Addr {
+	if _, direct := PunchRequester(stream, peerAt, req); direct {
+		addr, _ := streamSource(stream)
+		return addr
+	}
+	hop := ""
+	if c, ok := stream.(interface{ PeerName() string }); ok {
+		hop = c.PeerName()
+	} else if ra := stream.RemoteAddr(); ra != nil && peerAt != nil {
+		hop = peerAt(ra.String())
+	}
+	if a := punch.StampedObserved(req, hop); a.IsValid() && takes != nil && takes(hop) {
+		return a
+	}
+	return netip.Addr{}
 }
 
 // streamSource: the address a stream comes from (its IP; invalid when it

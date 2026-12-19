@@ -1140,6 +1140,12 @@ func (n *Node) StartRateTicker(ctx context.Context) {
 
 // NewNode creates a node.
 func NewNode(name string, exitNode bool) *Node {
+	n := newNode(name, exitNode)
+	n.SetAttr(proto.AttrPunchObserved, json.RawMessage("true")) // punchstamp.go
+	return n
+}
+
+func newNode(name string, exitNode bool) *Node {
 	return &Node{
 		name:             name,
 		exit:             exitNode,
@@ -1935,6 +1941,13 @@ func (n *Node) handleVia(ctx context.Context, peerName, targetAddr string, strea
 	}
 
 	af := n.BeginTransit(stream, peerName, actualAddr)
+	if actualAddr == StreamPunch {
+		// the request's observed address (punchstamp.go)
+		if stream = n.stampPunchVia(stream, peerName); stream == nil {
+			af.End(errPunchRequest)
+			return
+		}
+	}
 	exitConn, err := n.dialChain(ctx, peerName, actualAddr)
 	if err != nil {
 		af.End(err)

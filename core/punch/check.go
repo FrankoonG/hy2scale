@@ -769,7 +769,11 @@ const maxBirthdayPeers = 2
 
 // birthdayPeers: the other (easy) side's addresses of family its spray
 // comes from: its mappings (srflx, map, manual) or a public host address;
-// at most maxBirthdayPeers. Never its predictions or private addresses.
+// at most maxBirthdayPeers. Never its predictions or private host
+// addresses. A mapping in a private range (a NAT behind another, a
+// reflector on the same provider network) counts: theirs has been through
+// sameSite, which keeps private addresses only when both sides look to be
+// on one site or this side knows no public address of its own.
 func birthdayPeers(theirs []Cand, family string) []*net.UDPAddr {
 	var out []*net.UDPAddr
 	for _, pass := range [][]string{{KindSrflx, KindMap}, {KindManual}, {KindHost}} {
@@ -778,7 +782,8 @@ func birthdayPeers(theirs []Cand, family string) []*net.UDPAddr {
 				return out
 			}
 			a, err := netip.ParseAddrPort(c.Addr)
-			if err != nil || !slices.Contains(pass, c.Kind) || FamilyOf(a.Addr()) != family || PrivateAddr(a.Addr()) {
+			if err != nil || !slices.Contains(pass, c.Kind) || FamilyOf(a.Addr()) != family ||
+				(c.Kind == KindHost && PrivateAddr(a.Addr())) {
 				continue
 			}
 			ua := net.UDPAddrFromAddrPort(checkDst(a))
