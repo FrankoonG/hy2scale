@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2529,6 +2530,22 @@ func (n *Node) HasPeer(name string) bool {
 	defer n.mu.RUnlock()
 	_, ok := n.peers[name]
 	return ok
+}
+
+// Attached reports whether client is registered as a connection of some
+// peer (its own connection, or an extra one): dials to that peer can take
+// it from now on.
+func (n *Node) Attached(client hyclient.Client) bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for _, m := range []map[string]*peer{n.peers, n.peersAlt} {
+		for _, p := range m {
+			if p.client == client || slices.Contains(p.extraConns, client) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // AddPeerConn adds an extra QUIC connection to an existing peer.
