@@ -29,14 +29,14 @@ import (
 	coreclient "github.com/FrankoonG/hy2scale/core/client"
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/netfilter"
-	"github.com/FrankoonG/hy2scale/core/publist"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/publist"
 	"github.com/FrankoonG/hy2scale/core/server"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
-	"github.com/FrankoonG/hy2scale/internal/history"
 	"github.com/FrankoonG/hy2scale/core/udphop"
+	"github.com/FrankoonG/hy2scale/internal/history"
 	"github.com/FrankoonG/hy2scale/internal/vpnmux"
 	hyclient "github.com/apernet/hysteria/core/v2/client"
 	hyserver "github.com/apernet/hysteria/core/v2/server"
@@ -44,7 +44,7 @@ import (
 
 type ClientEntry struct {
 	Name     string   `yaml:"name" json:"name"`
-	Addr     string   `yaml:"addr" json:"addr"`           // primary address (backward compat)
+	Addr     string   `yaml:"addr" json:"addr"`                       // primary address (backward compat)
 	Addrs    []string `yaml:"addrs,omitempty" json:"addrs,omitempty"` // all addresses (including primary)
 	Password string   `yaml:"password" json:"password"`
 
@@ -115,27 +115,27 @@ type SOCKS5Config struct {
 }
 
 type Config struct {
-	NodeID     string                `yaml:"node_id" json:"node_id"`
+	NodeID string `yaml:"node_id" json:"node_id"`
 	// Legacy `name` field, retained ONLY for one-version migration: when
 	// loading an older config that had `name` divergent from `node_id`,
 	// LoadOrInitConfig adopts Name as the new NodeID and clears Name. New
 	// configs never write this field (omitempty + always blank after
 	// migration). Kept off JSON entirely — the API exposes only node_id.
-	Name       string                `yaml:"name,omitempty" json:"-"`
-	ExitNode     bool                  `yaml:"exit_node" json:"exit_node"`
-	Hy2UserAuth  bool                  `yaml:"hy2_user_auth,omitempty" json:"hy2_user_auth"`
-	Server     *ServerConfig         `yaml:"server" json:"server"`
-	Clients    []ClientEntry         `yaml:"clients" json:"clients"`
-	Peers      map[string]PeerConfig `yaml:"peers" json:"peers"`
-	SOCKS5     *SOCKS5Config         `yaml:"socks5,omitempty" json:"-"`
-	Users      []UserConfig          `yaml:"users" json:"users"`
-	Proxies    []ProxyConfig         `yaml:"proxies" json:"proxies"`
-	SS         *SSConfig             `yaml:"ss,omitempty" json:"ss,omitempty"`
-	Trojan     *TrojanConfig         `yaml:"trojan,omitempty" json:"trojan,omitempty"`
-	L2TP       *L2TPConfig           `yaml:"l2tp,omitempty" json:"l2tp,omitempty"`
-	IKEv2      *IKEv2Config          `yaml:"ikev2,omitempty" json:"ikev2,omitempty"`
-	WireGuard  *WireGuardConfig      `yaml:"wireguard,omitempty" json:"wireguard,omitempty"`
-	OpenVPN    *OpenVPNConfig        `yaml:"openvpn,omitempty" json:"openvpn,omitempty"`
+	Name        string                `yaml:"name,omitempty" json:"-"`
+	ExitNode    bool                  `yaml:"exit_node" json:"exit_node"`
+	Hy2UserAuth bool                  `yaml:"hy2_user_auth,omitempty" json:"hy2_user_auth"`
+	Server      *ServerConfig         `yaml:"server" json:"server"`
+	Clients     []ClientEntry         `yaml:"clients" json:"clients"`
+	Peers       map[string]PeerConfig `yaml:"peers" json:"peers"`
+	SOCKS5      *SOCKS5Config         `yaml:"socks5,omitempty" json:"-"`
+	Users       []UserConfig          `yaml:"users" json:"users"`
+	Proxies     []ProxyConfig         `yaml:"proxies" json:"proxies"`
+	SS          *SSConfig             `yaml:"ss,omitempty" json:"ss,omitempty"`
+	Trojan      *TrojanConfig         `yaml:"trojan,omitempty" json:"trojan,omitempty"`
+	L2TP        *L2TPConfig           `yaml:"l2tp,omitempty" json:"l2tp,omitempty"`
+	IKEv2       *IKEv2Config          `yaml:"ikev2,omitempty" json:"ikev2,omitempty"`
+	WireGuard   *WireGuardConfig      `yaml:"wireguard,omitempty" json:"wireguard,omitempty"`
+	OpenVPN     *OpenVPNConfig        `yaml:"openvpn,omitempty" json:"openvpn,omitempty"`
 	// Rules: the pre-policy routing rules, read once for migration into
 	// Policy (policy.go) and then dropped.
 	Rules []RoutingRule `yaml:"rules,omitempty" json:"rules,omitempty"`
@@ -145,9 +145,9 @@ type Config struct {
 	// Interfaces: child interfaces on physical NICs; Egress: where direct
 	// flows leave (nil = never chosen: the system routes, as before 1.4.0);
 	// PublicIP: public address detection. See ifaces.go / egress.go.
-	Interfaces []InterfaceConfig     `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
-	Egress     *EgressConfig         `yaml:"egress,omitempty" json:"egress,omitempty"`
-	PublicIP   *PublicIPConfig       `yaml:"public_ip,omitempty" json:"public_ip,omitempty"`
+	Interfaces []InterfaceConfig `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
+	Egress     *EgressConfig     `yaml:"egress,omitempty" json:"egress,omitempty"`
+	PublicIP   *PublicIPConfig   `yaml:"public_ip,omitempty" json:"public_ip,omitempty"`
 	// PeerEgress: the interfaces other nodes may choose to leave through
 	// when this node is their exit (exit_ifaces.go); none by default.
 	PeerEgress []string `yaml:"peer_egress,omitempty" json:"peer_egress,omitempty"`
@@ -160,15 +160,15 @@ type Config struct {
 	// Storage: logs and audit records kept on disk (storage.go); nil = both off.
 	Storage *StorageConfig `yaml:"storage,omitempty" json:"storage,omitempty"`
 	// GeoIP: how the GeoIP databases are kept (geoip.go); nil = manual.
-	GeoIP *GeoIPConfig `yaml:"geoip,omitempty" json:"geoip,omitempty"`
-	UIListen    string                `yaml:"ui_listen,omitempty" json:"ui_listen,omitempty"`
-	UIBasePath  string                `yaml:"ui_base_path,omitempty" json:"ui_base_path,omitempty"`
-	WebUsername string                `yaml:"web_username,omitempty" json:"web_username,omitempty"`
-	WebPassword string                `yaml:"web_password,omitempty" json:"web_password,omitempty"`
-	DNS         string                `yaml:"dns,omitempty" json:"dns,omitempty"`
-	ForceHTTPS  bool                  `yaml:"force_https,omitempty" json:"force_https,omitempty"` // ignored: the web UI is always https
-	HTTPSCertID     string                `yaml:"https_cert_id,omitempty" json:"https_cert_id,omitempty"`
-	SessionTimeoutH int                   `yaml:"session_timeout_h,omitempty" json:"session_timeout_h,omitempty"` // hours, default 12
+	GeoIP           *GeoIPConfig `yaml:"geoip,omitempty" json:"geoip,omitempty"`
+	UIListen        string       `yaml:"ui_listen,omitempty" json:"ui_listen,omitempty"`
+	UIBasePath      string       `yaml:"ui_base_path,omitempty" json:"ui_base_path,omitempty"`
+	WebUsername     string       `yaml:"web_username,omitempty" json:"web_username,omitempty"`
+	WebPassword     string       `yaml:"web_password,omitempty" json:"web_password,omitempty"`
+	DNS             string       `yaml:"dns,omitempty" json:"dns,omitempty"`
+	ForceHTTPS      bool         `yaml:"force_https,omitempty" json:"force_https,omitempty"` // ignored: the web UI is always https
+	HTTPSCertID     string       `yaml:"https_cert_id,omitempty" json:"https_cert_id,omitempty"`
+	SessionTimeoutH int          `yaml:"session_timeout_h,omitempty" json:"session_timeout_h,omitempty"` // hours, default 12
 	// WrittenBy: the version that last saved this file (an older version
 	// rewriting it drops the field).
 	WrittenBy string `yaml:"written_by,omitempty" json:"-"`
@@ -232,6 +232,9 @@ type Config struct {
 	// overrides it) and on those other nodes and clients open to its hy2
 	// server. "" = standard.
 	BBRProfile string `yaml:"bbr_profile,omitempty" json:"bbr_profile,omitempty"`
+	// ServerMaxStreams: concurrent streams each connection to this node's
+	// hy2 server may open (0 = 1024, stock hysteria's; 2048 or 4096).
+	ServerMaxStreams int `yaml:"server_max_streams,omitempty" json:"server_max_streams,omitempty"`
 	// DERP: this node serves rooms of access clients that reach it through
 	// the mesh, and reflects their probes (core/proto/room.go). Off by
 	// default.
@@ -303,14 +306,14 @@ type proxyHandle struct {
 type App struct {
 	reroute rerouteState // configuration changes reaching live connections (reroute.go)
 	// DevLimits: the users' signed-in devices and their limits (device_limit.go)
-	DevLimits *deviceGate
+	DevLimits    *deviceGate
 	persisters   sync.WaitGroup // shutdown-time flushers (see WaitPersisted)
 	store        *ConfigStore
 	node         *relay.Node
 	exit         *exit.Engine
 	pol          *policy.Engine // condition / policy sets (policy.go)
-	tree         *relay.Tree // nested discovery
-	primaryDial  sync.Map    // client identity (Addr) → address its primary connection dials
+	tree         *relay.Tree    // nested discovery
+	primaryDial  sync.Map       // client identity (Addr) → address its primary connection dials
 	tls          *TLSStore
 	dataDir      string
 	appCtx       context.Context
@@ -319,7 +322,7 @@ type App struct {
 
 	hist *history.Store
 
-	acc   *accessState
+	acc *accessState
 
 	mesh *meshNode // member networks (mesh_node.go)
 
@@ -327,25 +330,25 @@ type App struct {
 	publist *publist.Updater
 
 	// Track last successful exit path per primary exit_via (for UI display)
-	proxyHandles map[string]*proxyHandle
-	srvCancel    context.CancelFunc
-	ssListener   net.Listener
-	ssCancel     context.CancelFunc
+	proxyHandles    map[string]*proxyHandle
+	srvCancel       context.CancelFunc
+	ssListener      net.Listener
+	ssCancel        context.CancelFunc
 	trojanMu        sync.Mutex // guards trojan
 	trojanRestartMu sync.Mutex // serializes RestartTrojan
 	trojan          *trojanServer
-	serverCert   atomic.Pointer[tls.Certificate] // the hy2 server's certificate (punch listeners reuse it)
-	punch        *punchManager
-	vpnMu        sync.Mutex // guards vpn and vpnMux (IKEv2 / L2TP / OpenVPN servers)
-	vpn          map[string]*vpnInstance
-	vpnMux       *vpnmux.Mux
-	usersMu       sync.RWMutex
-	userIndex     map[string]*UserConfig           // username → user (for fast auth lookup)
-	ratesMu       sync.RWMutex
-	rates         map[string]*userRate // per-user rate limits (ratelimit.go)
-	pwConflicted  map[string]map[string]bool       // username → proxy → conflicted
-	pwConflictAll map[string]map[string][]string   // proxy → password → []usernames (for API)
-	trafficDirty  sync.Map                         // username → true (needs flush)
+	serverCert      atomic.Pointer[tls.Certificate] // the hy2 server's certificate (punch listeners reuse it)
+	punch           *punchManager
+	vpnMu           sync.Mutex // guards vpn and vpnMux (IKEv2 / L2TP / OpenVPN servers)
+	vpn             map[string]*vpnInstance
+	vpnMux          *vpnmux.Mux
+	usersMu         sync.RWMutex
+	userIndex       map[string]*UserConfig // username → user (for fast auth lookup)
+	ratesMu         sync.RWMutex
+	rates           map[string]*userRate           // per-user rate limits (ratelimit.go)
+	pwConflicted    map[string]map[string]bool     // username → proxy → conflicted
+	pwConflictAll   map[string]map[string][]string // proxy → password → []usernames (for API)
+	trafficDirty    sync.Map                       // username → true (needs flush)
 	// shared users (shared_users.go): the hybrid logical clock, and the
 	// sync told of every change (set by the api server)
 	hlcMu        sync.Mutex
@@ -353,7 +356,7 @@ type App struct {
 	SharedNotify func(gid string)
 	Sessions     *SessionManager
 
-	ifaces *ifaceManager  // child interfaces, public address detection
+	ifaces *ifaceManager // child interfaces, public address detection
 
 	peerEgress *peerEgressProber // egress of peers that do not report it (peer_egress.go)
 
@@ -426,7 +429,7 @@ func New(dataDir string) (*App, error) {
 func (a *App) Store() *ConfigStore { return a.store }
 func (a *App) Node() *relay.Node   { return a.node }
 func (a *App) Tree() *relay.Tree   { return a.tree }
-func (a *App) TLS() *TLSStore     { return a.tls }
+func (a *App) TLS() *TLSStore      { return a.tls }
 
 // WaitPersisted waits (at most d) for the shutdown flush of traffic counters
 // and path history after Run's context ended, so a stop or restart doesn't
@@ -439,7 +442,7 @@ func (a *App) WaitPersisted(d time.Duration) {
 	case <-time.After(d):
 	}
 }
-func (a *App) DataDir() string     { return a.dataDir }
+func (a *App) DataDir() string         { return a.dataDir }
 func (a *App) History() *history.Store { return a.hist }
 
 func (a *App) GetConfig() Config { return a.store.Get() }
@@ -1596,10 +1599,11 @@ func (a *App) newHy2Server(ctx context.Context, conn net.PacketConn, cert tls.Ce
 	return server.New(ctx, a.node, a.exit, server.Config{
 		Conn: conn, Cert: cert, Auth: auth, Events: events,
 		BBRProfile: a.store.Get().BBRProfile,
+		MaxStreams: a.store.Get().ServerMaxStreams,
 		Users:      &nodeOutbound{app: a, node: a.node, ctx: ctx},
-		LocalTCP: a.relayLocalTCP,
-		Access:   accessGrants{a},
-		MaxChain: func() int { return a.tree.Limits().MaxDepth },
+		LocalTCP:   a.relayLocalTCP,
+		Access:     accessGrants{a},
+		MaxChain:   func() int { return a.tree.Limits().MaxDepth },
 		WrapAPI: func(c net.Conn, authID string) net.Conn {
 			return &RelayAuthConn{Conn: c, AuthID: authID}
 		},
@@ -1913,7 +1917,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 	// hyserver.QUICConfig above. Per-peer overrides via cl.InitStreamWindow
 	// etc. let an operator restore the old 64 MB behaviour for a
 	// specific high-BDP link if needed.
-	isw := uint64(8388608)  // 8MB
+	isw := uint64(8388608) // 8MB
 	msw := uint64(8388608)
 	icw := uint64(20971520) // 20MB, stock hysteria's
 	mcw := uint64(20971520)
@@ -2522,7 +2526,6 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
 	}
 }
 
-
 // --- helpers ---
 
 // nodeOutbound serves the streams of hy2 users (core/server.Users): their
@@ -2754,8 +2757,8 @@ func loadCert(certFile, keyFile string) (tls.Certificate, error) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), NotBefore: time.Now(),
-		NotAfter: time.Now().Add(10 * 365 * 24 * time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature,
+		NotAfter:    time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)

@@ -8,6 +8,7 @@ package api
 
 import (
 	"encoding/json"
+	coreserver "github.com/FrankoonG/hy2scale/core/server"
 	"net"
 	"net/http"
 	"strings"
@@ -64,16 +65,17 @@ func (s *Server) nodeSettings(cfg app.Config) map[string]any {
 		// quality/aggregate: seconds a connection survives with no path (effective value)
 		"path_loss_grace_s": int(s.app.PathLossGrace() / time.Second),
 		// Nested-discovery hard limits — hot-reloadable, no restart.
-		"max_nested_depth":   lim.MaxDepth,
-		"max_response_nodes": lim.MaxResponseNodes,
-		"max_cache_entries":  lim.MaxCacheEntries,
-		"max_response_bytes": lim.MaxResponseBytes,
-		"max_fetch_fan_out":  lim.MaxFetchFanOut,
-		"accept_punch":       cfg.AcceptPunch,
-		"derp":               cfg.DERP,
-		"punch_portmap":      !cfg.PunchNoPortMap,
-		"punch_birthday":     !cfg.PunchNoBirthday,
-		"bbr_profile":        cfg.BBRProfile,
+		"max_nested_depth":    lim.MaxDepth,
+		"max_response_nodes":  lim.MaxResponseNodes,
+		"max_cache_entries":   lim.MaxCacheEntries,
+		"max_response_bytes":  lim.MaxResponseBytes,
+		"max_fetch_fan_out":   lim.MaxFetchFanOut,
+		"accept_punch":        cfg.AcceptPunch,
+		"derp":                cfg.DERP,
+		"punch_portmap":       !cfg.PunchNoPortMap,
+		"punch_birthday":      !cfg.PunchNoBirthday,
+		"bbr_profile":         cfg.BBRProfile,
+		"server_max_streams":  serverMaxStreams(cfg.ServerMaxStreams),
 		"accept_shared_users": cfg.AcceptSharedUsers,
 		// automatic update (autoupdate.go)
 		"auto_update_enabled":    cfg.AutoUpdate.Enabled,
@@ -160,6 +162,7 @@ type settingsBody struct {
 	PunchPortmap          *bool   `json:"punch_portmap"`
 	PunchBirthday         *bool   `json:"punch_birthday"`
 	BBRProfile            *string `json:"bbr_profile"`
+	ServerMaxStreams      *int    `json:"server_max_streams"`
 	AcceptSharedUsers     *bool   `json:"accept_shared_users"`
 	AutoUpdateEnabled     *bool   `json:"auto_update_enabled"`
 	AutoUpdateTime        *string `json:"auto_update_time"`
@@ -230,7 +233,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	if own&ownNode == 0 {
 		body.DNS, body.PathLossGraceS, body.AcceptPunch, body.RelayAdminPassthrough = nil, nil, nil, nil
 		body.AcceptSharedUsers = nil
-		body.PunchPortmap, body.PunchBirthday, body.BBRProfile = nil, nil, nil
+		body.PunchPortmap, body.PunchBirthday, body.BBRProfile, body.ServerMaxStreams = nil, nil, nil, nil
 		body.AutoUpdateEnabled, body.AutoUpdateTime, body.AutoUpdateFromPeers = nil, nil, nil
 		body.MaxNestedDepth, body.MaxResponseNodes, body.MaxCacheEntries, body.MaxResponseBytes, body.MaxFetchFanOut = nil, nil, nil, nil, nil
 		body.DNSResolverEnabled, body.DNSResolverCacheTTL, body.DNSResolverNegativeTTL = nil, nil, nil
@@ -266,6 +269,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		return
 	}
 	bbrChanged := body.BBRProfile != nil && *body.BBRProfile != s.app.Store().Get().BBRProfile
+	if body.ServerMaxStreams != nil && (*body.ServerMaxStreams == 0 || !coreserver.ValidMaxStreams(*body.ServerMaxStreams)) {
+		http.Error(w, `server_max_streams must be 1024, 2048 or 4096`, 400)
+		return
+	}
+	streamsChanged := body.ServerMaxStreams != nil && *body.ServerMaxStreams != serverMaxStreams(s.app.Store().Get().ServerMaxStreams)
 	if body.AutoUpdateTime != nil {
 		if _, err := time.Parse("15:04", *body.AutoUpdateTime); err != nil || len(*body.AutoUpdateTime) != 5 {
 			http.Error(w, "auto_update_time must be HH:MM", 400)
@@ -330,6 +338,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		if body.BBRProfile != nil {
 			c.BBRProfile = *body.BBRProfile
+		}
+		if body.ServerMaxStreams != nil {
+			c.ServerMaxStreams = *body.ServerMaxStreams
+			if c.ServerMaxStreams == coreserver.DefaultMaxStreams {
+				c.ServerMaxStreams = 0
+			}
 		}
 		if body.AcceptSharedUsers != nil {
 			c.AcceptSharedUsers = *body.AcceptSharedUsers
@@ -401,6 +415,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	}
 	if bbrChanged {
 		go s.app.ApplyBBRProfile() // connections reconnect with the new profile
+	} else if streamsChanged {
+		go s.app.RestartServer() // new connections get the new limit
 	}
 	if body.MDNSEnabled != nil || body.MDNSName != nil {
 		go s.app.ApplyMDNS()
@@ -433,4 +449,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		note = "listen / base_path require restart to take effect"
 	}
 	writeJSON(w, map[string]string{"status": "ok", "note": note})
+}
+
+// serverMaxStreams: the effective stream limit of the hy2 server (0 = default).
+func serverMaxStreams(n int) int {
+	if n == 0 {
+		return coreserver.DefaultMaxStreams
+	}
+	return n
 }

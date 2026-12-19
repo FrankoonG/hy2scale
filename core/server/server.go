@@ -66,11 +66,31 @@ type Config struct {
 	// BBRProfile: the BBR profile the server sends with to a client that
 	// asked for no Brutal rate ("" = standard).
 	BBRProfile string
+	// MaxStreams: concurrent streams each client connection may open
+	// (0 = DefaultMaxStreams). Clients read it in the handshake.
+	MaxStreams int
+}
+
+// DefaultMaxStreams is stock hysteria's limit; other values are visible to
+// any client that completes a handshake.
+const DefaultMaxStreams = 1024
+
+// ValidMaxStreams: a stream limit a server may be given (0 = default).
+func ValidMaxStreams(n int) bool {
+	switch n {
+	case 0, 1024, 2048, 4096:
+		return true
+	}
+	return false
 }
 
 // New builds the server; ctx bounds the streams it serves.
 func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyserver.Server, error) {
 	ob := &outbound{n: n, ex: ex, cfg: cfg, ctx: ctx}
+	streams := int64(cfg.MaxStreams)
+	if !ValidMaxStreams(cfg.MaxStreams) || streams == 0 {
+		streams = DefaultMaxStreams
+	}
 	return hyserver.NewServer(&hyserver.Config{
 		Conn:        cfg.Conn,
 		TLSConfig:   hyserver.TLSConfig{Certificates: []tls.Certificate{cfg.Cert}},
@@ -85,7 +105,7 @@ func New(ctx context.Context, n *relay.Node, ex *exit.Engine, cfg Config) (hyser
 			MaxStreamReceiveWindow:         8388608,
 			InitialConnectionReceiveWindow: 20971520,
 			MaxConnectionReceiveWindow:     20971520,
-			MaxIncomingStreams:             1024, // stock hysteria's (countable by any client); clients wait for a slot
+			MaxIncomingStreams:             streams, // stock hysteria's by default (countable by any client); clients wait for a slot
 		},
 		Authenticator:    cfg.Auth,
 		Outbound:         ob,

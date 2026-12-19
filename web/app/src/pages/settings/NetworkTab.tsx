@@ -34,6 +34,15 @@ export default function NetworkTab({ sys, settings }: { sys: SystemForm; setting
             ]}
             data-testid="bbr-profile-node" />
         </FormGroup>
+        <FormGroup label={t('settings.serverMaxStreams')} hint={t('settings.serverMaxStreamsDesc')}>
+          <Select value={v.server_max_streams} onChange={(e) => set('server_max_streams', e.target.value)}
+            options={[
+              { value: '1024', label: t('settings.serverMaxStreamsDefault') },
+              { value: '2048', label: '2048' },
+              { value: '4096', label: '4096' },
+            ]}
+            data-testid="server-max-streams" />
+        </FormGroup>
         <FormGroup label={t('settings.derp')} hint={t('settings.derpDesc')}>
           <Toggle checked={v.derp} onChange={(e) => set('derp', e.target.checked)} data-testid="derp" />
         </FormGroup>

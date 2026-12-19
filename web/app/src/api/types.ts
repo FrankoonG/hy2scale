@@ -478,6 +478,7 @@ export interface UISettings {
   punch_portmap?: boolean;
   punch_birthday?: boolean;
   bbr_profile?: string;
+  server_max_streams?: number;
   accept_shared_users?: boolean;
   // DNS resolver (relay-routed) — reroutes hy2scale's own internal name
   // lookups (rules-engine domain rules etc.) through a clean upstream
