@@ -39,6 +39,10 @@ type Gate struct {
 	// BirthdayEvery: a requester's birthday attempts: one per BirthdayEvery
 	// after a burst of 2 (default 1 min)
 	BirthdayEvery time.Duration
+	// BirthdayNodeEvery: the node's birthday attempts from all requesters:
+	// one per BirthdayNodeEvery after a burst of 4 (default 20 s). Requester
+	// keys a relaying peer names (its users) cannot multiply them.
+	BirthdayNodeEvery time.Duration
 	// ReflectEvery, ReflectBurst: reflector requests (probe_token,
 	// probe_result) of one requester: one per ReflectEvery after a burst of
 	// ReflectBurst (default 250 ms, 32)
@@ -46,6 +50,7 @@ type Gate struct {
 	ReflectBurst int
 
 	bdKeys   map[string]*gateKey
+	bdNode   *gateKey
 	reflKeys map[string]*gateKey
 	srcRate  map[string]*gateKey
 	// groups (AdmitIn, AdmitReflectIn): their rates and first slots
@@ -305,7 +310,8 @@ func (g *Gate) AdmitReflectIn(key, group string) bool {
 
 // AdmitBirthday takes a slot for a birthday attempt of requester key (as
 // given to Admit): Birthday at once in all, and per requester one per
-// BirthdayEvery after a burst of 2.
+// BirthdayEvery after a burst of 2, and the node's at most one per
+// BirthdayNodeEvery after a burst of 4.
 func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
 	_, _, _, _, _, birthday := g.limits()
 	every := g.BirthdayEvery
@@ -342,6 +348,20 @@ func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
 	if k.tokens < 1 {
 		return nil, false
 	}
+	nodeEvery := g.BirthdayNodeEvery
+	if nodeEvery <= 0 {
+		nodeEvery = 20 * time.Second
+	}
+	const nodeBurst = 4
+	if g.bdNode == nil {
+		g.bdNode = &gateKey{tokens: nodeBurst, at: now}
+	}
+	g.bdNode.tokens = refill(g.bdNode.tokens, g.bdNode.at, now, nodeEvery, nodeBurst)
+	g.bdNode.at = now
+	if g.bdNode.tokens < 1 {
+		return nil, false
+	}
+	g.bdNode.tokens--
 	k.tokens--
 	g.birthday++
 	var once sync.Once
