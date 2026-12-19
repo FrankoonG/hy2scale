@@ -305,6 +305,10 @@ func (m *punchManager) serve(stream net.Conn) {
 	observed := PunchObserved(stream, m.a.node.PeerNameAt, req, func(peer string) bool {
 		return m.a.node.PeerHasAttr(peer, proto.AttrPunchObserved)
 	})
+	if req.Op == "punch" && req.Birthday && !observed.IsValid() {
+		log.Printf("[punch] request from %q (%s, %s): requester's address unknown (stamp %q by %q not taken)",
+			req.From, source, m.a.node.StreamPeer(stream), req.Observed, req.ObservedBy)
+	}
 	certHash := ""
 	if c := m.a.serverCert.Load(); c != nil && len(c.Certificate) > 0 {
 		sum := sha256.Sum256(c.Certificate[0])

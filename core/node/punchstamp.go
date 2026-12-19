@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/netip"
 	"strings"
@@ -77,9 +78,15 @@ func (n *Node) stampPunchVia(stream net.Conn, chain string) net.Conn {
 			stream.Close()
 			return nil
 		}
-	} else if h.Stamp(&m) {
-		out, _ := json.Marshal(m)
-		line = append(out, '\n')
+	} else {
+		if h.Stamp(&m) {
+			out, _ := json.Marshal(m)
+			line = append(out, '\n')
+		}
+		if m.Op == "punch" && m.Birthday {
+			log.Printf("[punch] relaying %q's request to %s (from %q %v, first-hop user=%v, takes=%v): observed %q by %q",
+				m.From, chain, h.Prev, h.Src, h.User, h.Takes, m.Observed, m.ObservedBy)
+		}
 	}
 	return &prefixedConn{Conn: stream, head: append(line, rest...)}
 }
