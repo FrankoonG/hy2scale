@@ -370,10 +370,16 @@ type PeerAddrConn struct {
 	net.Conn
 	Peer          string
 	Inbound, User string
+	// Punch: a node-access user's punch request relayed on: the user is
+	// the requester (core/node PunchFirstHop)
+	Punch bool
 }
 
 // AuditIdentity: the client identity the stream carries (audit.Carrier).
 func (c *PeerAddrConn) AuditIdentity() (string, string) { return c.Inbound, c.User }
+
+// PunchFirstHop: the stream is a node-access user's punch request.
+func (c *PeerAddrConn) PunchFirstHop() bool { return c.Punch }
 
 // Unwrap: the pipe.
 func (c *PeerAddrConn) Unwrap() net.Conn { return c.Conn }

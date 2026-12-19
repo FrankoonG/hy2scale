@@ -54,3 +54,11 @@ func DERPOf(a Attrs) (DERPInfo, bool) {
 // (core/punch Msg.CredsOnly): it then offers no one-time token. A gateway
 // forwards a restricted access user's punch request only to such a node.
 const AttrPunchCreds = "punch_creds"
+
+// AttrPunchObserved: the node stamps the punch requests it relays as the
+// first hop with the requester's address as it sees it (core/punch
+// Msg.Observed, ObservedBy), clears any stamp a request names it in that it
+// did not write, and as a target takes the stamp of the node delivering a
+// request. A relay stamps only toward a target that publishes it; a target
+// takes a stamp only from a hop that publishes it.
+const AttrPunchObserved = "punch_observed"
