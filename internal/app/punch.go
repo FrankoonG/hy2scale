@@ -689,8 +689,10 @@ func (m *punchManager) setStatusLocked(addr, state, reason, mapping string) {
 	}
 }
 
-// Connected marks a punched route up (called by the dial loop once the
-// connection is established) and resets its backoff.
+// connected counts a punched connection established (called by the dial
+// loop once its handshake is done) and resets the route's backoff. The
+// route reads connected from attached on: until the node has registered
+// the connection, a flow to the peer would still take the relays.
 func (m *punchManager) connected(addr string, res *punch.Result) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -698,10 +700,38 @@ func (m *punchManager) connected(addr string, res *punch.Result) {
 	if res != nil {
 		m.held[addr] = append(m.held[addr], res)
 	}
-	m.setStatusLocked(addr, "connected", "", "")
 	delete(m.next, addr)
 	if st := m.status[addr]; st != nil {
 		st.Retries = 0
+	}
+}
+
+// attached marks a punched route connected: one of its connections is
+// registered with the node, so dials to the peer take it.
+func (m *punchManager) attached(addr string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.live[addr] > 0 {
+		m.setStatusLocked(addr, "connected", "", "")
+	}
+}
+
+// attachedWhen calls attached once registered reports true, checking until
+// stop is closed (the connection ended).
+func (m *punchManager) attachedWhen(addr string, registered func() bool, stop <-chan struct{}) {
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for !registered() {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+	}
+	select {
+	case <-stop:
+	default:
+		m.attached(addr)
 	}
 }
 

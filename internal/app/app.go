@@ -1791,6 +1791,12 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 			status = a.verifyExtraConn(c, peerName)
 		}
 		a.node.AddPeerConn(peerName, c, extraAddr, status)
+		punchAttached := func() {
+			if IsPunchAddr(extraAddr) && a.node.Attached(c) {
+				a.punch.attached(extraAddr)
+			}
+		}
+		punchAttached()
 		log.Printf("[%s] extra IP %s for %s: %s", a.node.Name(), extraAddr, peerName, status)
 
 		// Monitor connection health — reconnect if it dies
@@ -1827,6 +1833,7 @@ func (a *App) connectExtraLoop(ctx context.Context, cl ClientEntry, extraAddr st
 				// Re-attach: a reconnect of the primary builds a new peer entry
 				// that starts without extras (idempotent when still attached).
 				a.node.AddPeerConn(peerName, c, extraAddr, status)
+				punchAttached()
 				continue // probe successful, keep monitoring
 			}
 			break // connection lost, reconnect
@@ -1961,6 +1968,9 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 	defer c.Close()
 	if IsPunchAddr(dialAddr) {
 		defer a.punch.lost(dialAddr, cl.Advanced)
+		stop := make(chan struct{})
+		defer close(stop)
+		go a.punch.attachedWhen(dialAddr, func() bool { return a.node.Attached(c) }, stop)
 	}
 	log.Printf("[%s] connected to %s (%s)", a.node.Name(), cl.Name, dialAddr)
 
