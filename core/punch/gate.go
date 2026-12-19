@@ -50,6 +50,7 @@ type Gate struct {
 	ReflectBurst int
 
 	bdKeys   map[string]*gateKey
+	bdGroups map[string]*gateKey
 	bdNode   *gateKey
 	reflKeys map[string]*gateKey
 	srcRate  map[string]*gateKey
@@ -313,6 +314,13 @@ func (g *Gate) AdmitReflectIn(key, group string) bool {
 // BirthdayEvery after a burst of 2, and the node's at most one per
 // BirthdayNodeEvery after a burst of 4.
 func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
+	return g.AdmitBirthdayIn(key, "")
+}
+
+// AdmitBirthdayIn is AdmitBirthday for a requester of group ("" = none):
+// the group's requesters together get one requester's rate, so a gateway
+// naming many users neither gets more nor holds the node's rate.
+func (g *Gate) AdmitBirthdayIn(key, group string) (release func(), ok bool) {
 	_, _, _, _, _, birthday := g.limits()
 	every := g.BirthdayEvery
 	if every <= 0 {
@@ -348,6 +356,15 @@ func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
 	if k.tokens < 1 {
 		return nil, false
 	}
+	var gr *gateKey
+	if group != "" {
+		if g.bdGroups == nil {
+			g.bdGroups = make(map[string]*gateKey)
+		}
+		if gr = bucket(g.bdGroups, group, now, every, burst); gr == nil || gr.tokens < 1 {
+			return nil, false
+		}
+	}
 	nodeEvery := g.BirthdayNodeEvery
 	if nodeEvery <= 0 {
 		nodeEvery = 20 * time.Second
@@ -362,6 +379,9 @@ func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
 		return nil, false
 	}
 	g.bdNode.tokens--
+	if gr != nil {
+		gr.tokens--
+	}
 	k.tokens--
 	g.birthday++
 	var once sync.Once

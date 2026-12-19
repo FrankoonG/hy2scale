@@ -365,7 +365,7 @@ func (t *Target) admitBirthday(release *func()) bool {
 	if t.Gate == nil {
 		return true
 	}
-	rel, ok := t.Gate.AdmitBirthday(t.gateKey())
+	rel, ok := t.Gate.AdmitBirthdayIn(t.gateKey(), t.keyGroup())
 	if ok {
 		*release = rel
 	}
