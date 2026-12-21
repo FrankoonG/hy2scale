@@ -89,6 +89,10 @@ type Initiator struct {
 	Name string // sent as From
 	Gatherer
 	Birthday Birthday
+	// Shapes: each attempt's checks take a shape picked at random
+	// (UfragLens: pion's or libwebrtc's) when the target takes part; else
+	// always pion's
+	Shapes bool
 }
 
 // Punch gathers this side's candidates, signals the target along the
@@ -114,6 +118,9 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 	}
 	msg := Msg{Op: "punch", From: in.Name, Reflectors: req.TargetReflectors,
 		WindowMS: int(window / time.Millisecond), P: Version, Nonce: RandToken()}
+	if in.Shapes {
+		msg.Ufrag = PickUfragLen()
+	}
 	// this side's state for the reason when nothing answers: a mapping
 	// depending on the destination, or no family told its mapping
 	sym, noRefl := false, true
@@ -210,7 +217,13 @@ func orKind(k string) string {
 // the birthday method when one side is hard. Only the target's signalled
 // candidates are sprayed and taken a check packet from.
 func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Reply, window time.Duration) (*Result, error) {
-	key, err := NewCheckKey(msg.Nonce)
+	// the attempt's shape: ours when the target took it (an older target:
+	// pion's)
+	ufrag := 0
+	if rep.Ufrag == msg.Ufrag {
+		ufrag = rep.Ufrag
+	}
+	key, err := NewCheckKeyUfrag(msg.Nonce, ufrag)
 	if err != nil {
 		for _, g := range gs {
 			g.Close()

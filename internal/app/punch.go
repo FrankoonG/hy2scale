@@ -301,7 +301,7 @@ func (m *punchManager) serve(stream net.Conn) {
 	// the stream's address: the client of a direct stream, the previous hop
 	// of one relayed through the mesh
 	_, source := streamSource(stream)
-	key, _ := PunchRequester(stream, m.a.node.PeerNameAt, req)
+	key, group, direct := PunchRequesterIn(stream, m.a.node.PeerNameAt, req)
 	observed := PunchObserved(stream, m.a.node.PeerNameAt, req, func(peer string) bool {
 		return m.a.node.PeerHasAttr(peer, proto.AttrPunchObserved)
 	})
@@ -315,16 +315,19 @@ func (m *punchManager) serve(stream net.Conn) {
 		certHash = hex.EncodeToString(sum[:])
 	}
 	t := &punch.Target{
-		Gatherer:   m.gatherer(bind, nil, 5*time.Second),
-		Ctx:        m.a.appCtx,
-		Reflect:    &m.refl,
-		Creds:      true,
-		Birthday:   punch.Birthday{Disable: cfg.PunchNoBirthday},
-		Observed:   observed,
-		Gate:       &m.gate,
-		Source:     source,
-		Key:        key,
-		CertSHA256: certHash,
+		Gatherer: m.gatherer(bind, nil, 5*time.Second),
+		Ctx:      m.a.appCtx,
+		Reflect:  &m.refl,
+		Creds:    true,
+		Birthday: punch.Birthday{Disable: cfg.PunchNoBirthday},
+		Observed: observed,
+		// a relay's stamp, not the requester's own stream
+		ObservedStamped: observed.IsValid() && !direct,
+		Gate:            &m.gate,
+		Source:          source,
+		Key:             key,
+		KeyGroup:        group,
+		CertSHA256:      certHash,
 		Accept: func(req punch.Msg) string {
 			if !cfg.AcceptPunch {
 				log.Printf("[punch] request from %q refused: accept_punch is off", req.From)
@@ -361,20 +364,27 @@ func (m *punchManager) serve(stream net.Conn) {
 // node's own view of the stream, never from the request's body alone, and
 // whether the stream comes from the requester itself (not relayed). A
 // node-access client at this node is its user; a request from a mesh peer
-// is that peer ("node:<peer>"), or the user its stamp names when the peer
-// is the gateway that stamped it ("user:<name>@<peer>"); anything else is
+// is that peer ("node:<peer>"), or the user or relayed peer its stamp names
+// when the peer is the one that stamped it ("req:user:<name>@<peer>",
+// "req:node:<name>@<peer>"); anything else is
 // its source address alone. peerAt names the inbound peer at a stream's
 // address.
 func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.Msg) (key string, direct bool) {
-	clip := func(s string) string {
-		if len(s) > 160 {
-			return s[:160]
-		}
-		return s
-	}
+	key, _, direct = PunchRequesterIn(stream, peerAt, req)
+	return key, direct
+}
+
+// PunchRequesterIn is PunchRequester with the requester's group for the
+// gate (punch.Gate.AdmitIn): every request a mesh peer delivers, its own
+// and those it stamped (its users "req:user:<name>@<peer>", the peers it
+// relays for "req:node:<name>@<peer>"), is that peer's ("gw:<peer>"),
+// named from the peer this node authenticated, never parsed from a name;
+// "" for a user here or an unknown source. Names go into keys whole or as a
+// digest (keyName), never clipped.
+func PunchRequesterIn(stream net.Conn, peerAt func(addr string) string, req punch.Msg) (key, group string, direct bool) {
 	if c, ok := stream.(interface{ AuditIdentity() (string, string) }); ok {
 		if _, user := c.AuditIdentity(); user != "" {
-			return "user:" + clip(user), true
+			return "user:" + keyName(user), "", true
 		}
 	}
 	hop := ""
@@ -383,14 +393,40 @@ func PunchRequester(stream net.Conn, peerAt func(addr string) string, req punch.
 	} else if ra := stream.RemoteAddr(); ra != nil && peerAt != nil {
 		hop = peerAt(ra.String())
 	}
-	switch {
-	case hop == "":
+	if hop == "" {
 		_, source := streamSource(stream)
-		return "src:" + source, false
-	case req.Requester != "" && relay.StampGateway(req.Requester) == hop:
-		return "req:" + clip(req.Requester), false
+		return "src:" + source, "", false
 	}
-	return "node:" + clip(hop), req.From == hop && req.Requester == ""
+	peer := keyName(hop)
+	group = "gw:" + peer
+	if kind, name, ok := stampedBy(req.Requester, hop); ok {
+		return "req:" + kind + ":" + keyName(name) + "@" + peer, group, false
+	}
+	return "node:" + peer, group, req.From == hop && req.Requester == ""
+}
+
+// stampedBy: the kind ("user", "node") and name of a requester stamp
+// "<kind>:<name>@<hop>" that hop wrote (ok = false: none, or another's).
+func stampedBy(stamp, hop string) (kind, name string, ok bool) {
+	for _, k := range []string{"user", "node"} {
+		if rest, found := strings.CutPrefix(stamp, k+":"); found {
+			if i := strings.LastIndexByte(rest, '@'); i > 0 && rest[i+1:] == hop {
+				return k, rest[:i], true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// keyName: a name as a gate key holds it: itself when at most 64 bytes
+// without control characters, else "#" and a digest of it: a long name is
+// never cut down to another's, nor does it push the peer out of the key.
+func keyName(s string) string {
+	if len(s) <= 64 && !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "#" + hex.EncodeToString(sum[:12])
 }
 
 // PunchObserved: the requester's address the birthday method may go to
@@ -891,7 +927,8 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 	// outbound peers
 	in := &punch.Initiator{Name: m.a.node.Name(),
 		Gatherer: m.gatherer(bind, m.reflectorsFor(first, cl.Name), cl.Advanced.probeTimeout()),
-		Birthday: cl.Advanced.birthday()}
+		Birthday: cl.Advanced.birthday(),
+		Shapes:   true} // each attempt's checks pion- or libwebrtc-shaped
 	in.Birthday.Disable = cl.Punch.NoBirthday || m.a.store.Get().PunchNoBirthday
 	res, err := in.Punch(ctx, punch.Request{Target: cl.Name, Signal: signal,
 		TargetReflectors: cl.Punch.Reflectors, Family: family, Window: cl.Advanced.window()})
@@ -1019,7 +1056,7 @@ func (m *punchManager) serveReflect(stream net.Conn) {
 	r, ok := punch.Reply{}, false
 	// the requester's identity (the user, the node, a gateway's user as it
 	// stamped it, else its address)
-	if key, _ := PunchRequester(stream, m.a.node.PeerNameAt, req); !m.gate.AdmitReflectIn(key, punch.KeyGroup(key)) {
+	if key, group, _ := PunchRequesterIn(stream, m.a.node.PeerNameAt, req); !m.gate.AdmitReflectIn(key, group) {
 		r, ok = punch.Reply{Reason: punch.ErrRefused.Error(), Why: "busy"}, true
 	} else {
 		r, ok = m.refl.Serve(req)

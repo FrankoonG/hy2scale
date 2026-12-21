@@ -1,6 +1,7 @@
 package punch
 
 import (
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -41,19 +42,34 @@ type Gate struct {
 	BirthdayEvery time.Duration
 	// BirthdayNodeEvery: the node's birthday attempts from all requesters:
 	// one per BirthdayNodeEvery after a burst of 4 (default 20 s). Requester
-	// keys a relaying peer names (its users) cannot multiply them.
+	// keys a relaying peer names (its users) cannot multiply them. They go
+	// out in turns: while another party (a group, else a requester) waits
+	// for one, an attempt goes to whichever was served the longest ago, and
+	// inside a group the same among its requesters (birthdayTurns).
 	BirthdayNodeEvery time.Duration
+	// BirthdayEntries: the NAT entries (conntrack, mappings) the node's
+	// birthday attempts may make on its own router: one per sprayed port, one
+	// per hard socket and peer; this many a minute, at most twice as many
+	// at once (default 1500). A spray's unsent ports come back.
+	BirthdayEntries int
+	// BirthdayToEvery: attempts towards an address only a relay's stamp
+	// vouches for (BirthdayAsk.To): one per BirthdayToEvery after a burst of
+	// 2, per address (an IPv6 /64) (default 15 min)
+	BirthdayToEvery time.Duration
 	// ReflectEvery, ReflectBurst: reflector requests (probe_token,
 	// probe_result) of one requester: one per ReflectEvery after a burst of
 	// ReflectBurst (default 250 ms, 32)
 	ReflectEvery time.Duration
 	ReflectBurst int
 
-	bdKeys   map[string]*gateKey
-	bdGroups map[string]*gateKey
-	bdNode   *gateKey
-	reflKeys map[string]*gateKey
-	srcRate  map[string]*gateKey
+	bdKeys    map[string]*gateKey
+	bdGroups  map[string]*gateKey
+	bdNode    *gateKey
+	bdEntries *gateKey
+	bdTo      map[string]*gateKey // by addrScope
+	bdTurns   birthdayTurns
+	reflKeys  map[string]*gateKey
+	srcRate   map[string]*gateKey
 	// groups (AdmitIn, AdmitReflectIn): their rates and first slots
 	grpRate    map[string]*gateKey
 	groupFirst map[string]int
@@ -321,6 +337,40 @@ func (g *Gate) AdmitBirthday(key string) (release func(), ok bool) {
 // the group's requesters together get one requester's rate, so a gateway
 // naming many users neither gets more nor holds the node's rate.
 func (g *Gate) AdmitBirthdayIn(key, group string) (release func(), ok bool) {
+	rel, ok := g.AdmitBirthdayAsk(BirthdayAsk{Key: key, Group: group})
+	if !ok {
+		return nil, false
+	}
+	return func() { rel(BirthdayDone{Used: -1}) }, true
+}
+
+// BirthdayAsk is a birthday attempt asked of the gate.
+type BirthdayAsk struct {
+	Key, Group string // the requester and its group (as for AdmitIn)
+	// Entries: the NAT entries the attempt may make on this side's router
+	// (Gate.BirthdayEntries): the ports it sprays, or its hard sockets times
+	// the peers each sends to
+	Entries int
+	// To: the address the attempt's packets go to when only a relay's stamp
+	// vouches for it (Gate.BirthdayToEvery; invalid: none, or the
+	// requester's own stream's)
+	To netip.Addr
+}
+
+// BirthdayDone is how a birthday attempt ended.
+type BirthdayDone struct {
+	Used int // the NAT entries it made (< 0: all it asked for)
+	// Reached: the attempt's other side answered from BirthdayAsk.To (it is
+	// the requester's, not a third party's): the address's attempt comes back
+	Reached bool
+}
+
+// AdmitBirthdayAsk takes a slot for a birthday attempt: AdmitBirthdayIn's
+// limits, in turns (Gate.BirthdayNodeEvery), the node's NAT entries and a
+// stamped address's rate. release gives the slot back, the entries the
+// attempt did not make and, when it reached the address, the address's
+// attempt.
+func (g *Gate) AdmitBirthdayAsk(a BirthdayAsk) (release func(BirthdayDone), ok bool) {
 	_, _, _, _, _, birthday := g.limits()
 	every := g.BirthdayEvery
 	if every <= 0 {
@@ -330,13 +380,10 @@ func (g *Gate) AdmitBirthdayIn(key, group string) (release func(), ok bool) {
 	now := time.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.birthday >= birthday {
-		return nil, false
-	}
 	if g.bdKeys == nil {
 		g.bdKeys = make(map[string]*gateKey)
 	}
-	k := g.bdKeys[key]
+	k := g.bdKeys[a.Key]
 	if k == nil {
 		if len(g.bdKeys) >= gateMaxKeys {
 			for name, other := range g.bdKeys {
@@ -349,19 +396,53 @@ func (g *Gate) AdmitBirthdayIn(key, group string) (release func(), ok bool) {
 			}
 		}
 		k = &gateKey{tokens: burst, at: now}
-		g.bdKeys[key] = k
+		g.bdKeys[a.Key] = k
 	}
 	k.tokens = refill(k.tokens, k.at, now, every, burst)
 	k.at = now
 	if k.tokens < 1 {
 		return nil, false
 	}
+	// a stamped address: its own rate, whoever asks (not a turn of the
+	// node's: refused, the requester waits for nothing)
+	toEvery := g.BirthdayToEvery
+	if toEvery <= 0 {
+		toEvery = 15 * time.Minute
+	}
+	var to *gateKey
+	if a.To.IsValid() {
+		if g.bdTo == nil {
+			g.bdTo = make(map[string]*gateKey)
+		}
+		if to = bucket(g.bdTo, addrScope(a.To), now, toEvery, 2); to == nil || to.tokens < 1 {
+			return nil, false
+		}
+	}
+	wait := 2 * every // a refused party or requester asks again within this, or waits no longer
+	party := a.Group
+	if party == "" {
+		party = a.Key
+	}
+	ts := &g.bdTurns
+	if ts.parties.get("", party, now, wait) == nil {
+		return nil, false
+	}
 	var gr *gateKey
-	if group != "" {
+	var mt *bdTurn
+	member := a.Group + "\x00" + a.Key
+	if a.Group != "" {
 		if g.bdGroups == nil {
 			g.bdGroups = make(map[string]*gateKey)
 		}
-		if gr = bucket(g.bdGroups, group, now, every, burst); gr == nil || gr.tokens < 1 {
+		if gr = bucket(g.bdGroups, a.Group, now, every, burst); gr == nil {
+			return nil, false
+		}
+		if mt = ts.members.get(a.Group, member, now, wait); mt == nil {
+			return nil, false
+		}
+		// the group's turn, then whose inside it
+		if gr.tokens < 1 || !ts.members.first(a.Group, member, now, wait) {
+			ts.members.wait(a.Group, member, now)
 			return nil, false
 		}
 	}
@@ -375,21 +456,197 @@ func (g *Gate) AdmitBirthdayIn(key, group string) (release func(), ok bool) {
 	}
 	g.bdNode.tokens = refill(g.bdNode.tokens, g.bdNode.at, now, nodeEvery, nodeBurst)
 	g.bdNode.at = now
-	if g.bdNode.tokens < 1 {
+	perMin := g.BirthdayEntries
+	if perMin <= 0 {
+		perMin = 1500
+	}
+	entryEvery := time.Minute / time.Duration(perMin)
+	if g.bdEntries == nil {
+		g.bdEntries = &gateKey{tokens: float64(2 * perMin), at: now}
+	}
+	g.bdEntries.tokens = refill(g.bdEntries.tokens, g.bdEntries.at, now, entryEvery, 2*perMin)
+	g.bdEntries.at = now
+	cost := min(max(a.Entries, 0), 2*perMin)
+	if g.birthday >= birthday || g.bdNode.tokens < 1 || g.bdEntries.tokens < float64(cost) ||
+		!ts.parties.first("", party, now, wait) {
+		ts.parties.wait("", party, now)
+		if mt != nil {
+			ts.members.wait(a.Group, member, now)
+		}
 		return nil, false
 	}
 	g.bdNode.tokens--
+	g.bdEntries.tokens -= float64(cost)
 	if gr != nil {
 		gr.tokens--
 	}
+	if to != nil {
+		to.tokens--
+	}
 	k.tokens--
 	g.birthday++
+	ts.parties.serve("", party, now)
+	if mt != nil {
+		ts.members.serve(a.Group, member, now)
+	}
 	var once sync.Once
-	return func() {
+	return func(done BirthdayDone) {
 		once.Do(func() {
 			g.mu.Lock()
+			defer g.mu.Unlock()
 			g.birthday--
-			g.mu.Unlock()
+			now := time.Now()
+			if used := done.Used; used >= 0 && used < cost {
+				e := g.bdEntries
+				e.tokens = min(refill(e.tokens, e.at, now, entryEvery, 2*perMin)+float64(cost-used), float64(2*perMin))
+				e.at = now
+			}
+			if to != nil && done.Reached {
+				to.tokens = min(refill(to.tokens, to.at, now, toEvery, 2)+1, 2)
+				to.at = now
+			}
 		})
 	}, true
+}
+
+// addrScope: the rate scope of an address: itself, an IPv6 address's /64.
+func addrScope(a netip.Addr) string {
+	a = a.Unmap().WithZone("")
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
+// birthdayTurns orders the node's birthday attempts among those asking for
+// them: parties (a group, else a requester) and, inside a group, its
+// requesters. One refused for want of an attempt (the node's, or its
+// group's) waits for the next one: while it waits (it asks again within
+// the wait), an attempt goes to another only if that one was served before
+// it (never served: first seen). So the attempts go round those asking,
+// however fast any of them polls; new names a party makes up queue behind
+// those already waiting.
+type birthdayTurns struct {
+	parties turnTable // scope ""
+	members turnTable // by group (scope), name group + "\x00" + requester
+}
+
+type bdTurn struct {
+	served, seen time.Time // last served (zero: never), first asked
+	waiting      time.Time // last refused for want of a turn (zero: never)
+	scope        string
+}
+
+func (t *bdTurn) rank() time.Time {
+	if !t.served.IsZero() {
+		return t.served
+	}
+	return t.seen
+}
+
+func (t *bdTurn) waits(now time.Time, wait time.Duration) bool {
+	return !t.waiting.IsZero() && now.Sub(t.waiting) <= wait
+}
+
+// turnTable: turns by name, the waiting ones by scope.
+type turnTable struct {
+	turns   map[string]*bdTurn
+	waiting map[string]map[string]struct{}
+}
+
+// get: name's turn, made when missing (nil: the table is full of waiting
+// ones). A full table drops turns idle for long (as good as unknown: their
+// next ask ranks them last), else the one served longest ago.
+func (tt *turnTable) get(scope, name string, now time.Time, wait time.Duration) *bdTurn {
+	if t := tt.turns[name]; t != nil {
+		return t
+	}
+	if tt.turns == nil {
+		tt.turns = make(map[string]*bdTurn)
+		tt.waiting = make(map[string]map[string]struct{})
+	}
+	if len(tt.turns) >= gateMaxKeys {
+		var oldest string
+		var oldestAt time.Time
+		for n, t := range tt.turns {
+			switch {
+			case t.waits(now, wait):
+			case now.Sub(t.rank()) > 10*wait:
+				tt.drop(n, t)
+			case oldest == "" || t.rank().Before(oldestAt):
+				oldest, oldestAt = n, t.rank()
+			}
+		}
+		if len(tt.turns) >= gateMaxKeys && oldest != "" {
+			tt.drop(oldest, tt.turns[oldest])
+		}
+		if len(tt.turns) >= gateMaxKeys {
+			return nil
+		}
+	}
+	t := &bdTurn{seen: now, scope: scope}
+	tt.turns[name] = t
+	return t
+}
+
+func (tt *turnTable) drop(name string, t *bdTurn) {
+	delete(tt.turns, name)
+	if w := tt.waiting[t.scope]; w != nil {
+		if delete(w, name); len(w) == 0 {
+			delete(tt.waiting, t.scope)
+		}
+	}
+}
+
+// first: whether name may take a turn of scope now: no other one of the
+// scope waits that was served before it.
+func (tt *turnTable) first(scope, name string, now time.Time, wait time.Duration) bool {
+	me := tt.turns[name]
+	if me == nil {
+		return false
+	}
+	w := tt.waiting[scope]
+	ok := true
+	for n := range w {
+		t := tt.turns[n]
+		if t == nil || !t.waits(now, wait) {
+			delete(w, n)
+			continue
+		}
+		if n != name && t.rank().Before(me.rank()) {
+			ok = false
+		}
+	}
+	if len(w) == 0 {
+		delete(tt.waiting, scope)
+	}
+	return ok
+}
+
+func (tt *turnTable) wait(scope, name string, now time.Time) {
+	t := tt.turns[name]
+	if t == nil {
+		return
+	}
+	t.waiting = now
+	w := tt.waiting[scope]
+	if w == nil {
+		w = make(map[string]struct{})
+		tt.waiting[scope] = w
+	}
+	w[name] = struct{}{}
+}
+
+func (tt *turnTable) serve(scope, name string, now time.Time) {
+	t := tt.turns[name]
+	if t == nil {
+		return
+	}
+	t.served, t.waiting = now, time.Time{}
+	if w := tt.waiting[scope]; w != nil {
+		if delete(w, name); len(w) == 0 {
+			delete(tt.waiting, scope)
+		}
+	}
 }

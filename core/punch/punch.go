@@ -144,8 +144,10 @@ type Msg struct {
 	CredsOnly bool `json:"creds_only,omitempty"`
 	// Requester: punch: who asked, set by the gateway that admitted a
 	// node-access user's request ("user:<name>@<gateway>"; whatever the
-	// user wrote is replaced). A target keys its limits on it when the
-	// request reaches it from a node; never taken from anyone else.
+	// user wrote is replaced), or by a node relaying a mesh peer's request
+	// ("node:<peer>@<node>", RelayHop.Stamp). A target keys its limits on it
+	// when the request reaches it from the node that wrote it; never taken
+	// from anyone else.
 	Requester string `json:"requester,omitempty"`
 	// Observed, ObservedBy: punch: the requester's address (an IP) as the
 	// node next to it saw its stream, and that node's name: written by that
@@ -154,6 +156,10 @@ type Msg struct {
 	// that delivered the request and names itself here (StampedObserved).
 	Observed   string `json:"observed,omitempty"`
 	ObservedBy string `json:"observed_by,omitempty"`
+	// Ufrag: punch: the shape the initiator picked for the attempt's checks,
+	// by its ICE ufrag length (UfragLens; 0: pion's, 16). A target that
+	// takes it says so (Reply.Ufrag); else both sides keep pion's.
+	Ufrag int `json:"ufrag,omitempty"`
 }
 
 // RelayHop is what a node relaying a punch request toward its target knows
@@ -178,9 +184,10 @@ type RelayHop struct {
 // own next hop and takes stamps, writes the requester's address and its own
 // name. A node further along leaves another node's stamp as it is and
 // clears one naming itself (it never wrote it), and one from a source it
-// does not know. It reports whether anything changed.
+// does not know. Every node writes the Requester as it knows it (a peer's
+// request is the peer's). It reports whether anything changed.
 func (h RelayHop) Stamp(m *Msg) bool {
-	obs, by := m.Observed, m.ObservedBy
+	obs, by, rq := m.Observed, m.ObservedBy, m.Requester
 	switch {
 	case h.User || (h.Prev != "" && m.From == h.Prev && m.Requester == ""):
 		m.Observed, m.ObservedBy = "", ""
@@ -191,7 +198,18 @@ func (h RelayHop) Stamp(m *Msg) bool {
 	case h.Prev == "" || m.ObservedBy == h.Self:
 		m.Observed, m.ObservedBy = "", ""
 	}
-	return m.Observed != obs || m.ObservedBy != by
+	// the requester as this node knows it: a request from a mesh peer (its
+	// own, or one it relays) is that peer's here ("node:<peer>@<self>"),
+	// whatever it wrote; a user's keeps this node's stamp (core/server); from
+	// anyone else, none
+	switch {
+	case h.User:
+	case h.Prev != "" && h.Self != "":
+		m.Requester = "node:" + h.Prev + "@" + h.Self
+	default:
+		m.Requester = ""
+	}
+	return m.Observed != obs || m.ObservedBy != by || m.Requester != rq
 }
 
 // StampedObserved: the requester's address a request carries when hop, the
@@ -245,6 +263,9 @@ type Reply struct {
 	// presents (hex): the initiator pins it instead of trusting its own TLS
 	// settings for the target.
 	CertSHA256 string `json:"cert_sha256,omitempty"`
+	// Ufrag: the initiator's Msg.Ufrag when the target took it (0: pion's
+	// shape)
+	Ufrag int `json:"ufrag,omitempty"`
 }
 
 // Version is the protocol version this package speaks: 7 = check packets

@@ -39,6 +39,10 @@ type Target struct {
 	// initiator's hard address only when it is this one: never an address
 	// a request merely names.
 	Observed netip.Addr
+	// ObservedStamped: Observed is a relay's stamp, not the address of the
+	// requester's own stream: attempts towards it have a rate of their own
+	// (Gate.BirthdayToEvery).
+	ObservedStamped bool
 	// Gate bounds the requests served at once and their rate (nil: none);
 	// Source and Key name the request's source and requester for it ("" =
 	// unknown source; Key "" = the source alone). Key must be an identity
@@ -47,7 +51,8 @@ type Target struct {
 	Gate        *Gate
 	Source, Key string
 	// KeyGroup: the group Key belongs to for the gate (Gate.AdmitIn; "" =
-	// KeyGroup(Key)).
+	// KeyGroup(Key)). The caller names it from the identity it
+	// authenticated (the peer the request came from), never from a name.
 	KeyGroup string
 	// CertSHA256: the SHA-256 (hex) of the certificate Serve's listener
 	// presents, told to the initiator to pin ("" = none).
@@ -148,6 +153,7 @@ type v2Request struct {
 	fams   []string
 	theirs []Cand
 	key    *CheckKey
+	ufrag  int // the attempt's shape when we took the initiator's (Reply.Ufrag)
 }
 
 // parseV2 checks a request: a family with a usable candidate, a nonce.
@@ -165,7 +171,11 @@ func parseV2(req Msg, allowLoopback bool) (v2Request, bool) {
 			p.fams = append(p.fams, f)
 		}
 	}
-	key, err := NewCheckKey(req.Nonce)
+	// the shape the initiator picked for the attempt (none named: pion's)
+	if ValidUfragLen(req.Ufrag) {
+		p.ufrag = req.Ufrag
+	}
+	key, err := NewCheckKeyUfrag(req.Nonce, p.ufrag)
 	if len(p.fams) == 0 || err != nil {
 		return p, false
 	}
@@ -214,7 +224,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	// their private addresses only when we look to be on their site
 	theirs = sameSite(theirs, kept)
 	reply := Reply{OK: true, V: Version, Cands: cands, Creds: t.Creds,
-		Symmetric: sym, NoReflector: noRefl && !sym, CertSHA256: t.CertSHA256}
+		Symmetric: sym, NoReflector: noRefl && !sym, CertSHA256: t.CertSHA256, Ufrag: pr.ufrag}
 	for _, g := range kept {
 		if len(g.Mapped) > 0 {
 			nat := g.NAT
@@ -237,7 +247,12 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	var spraySock net.PacketConn
 	var hardFam *Gathered
 	var hardPeers []*net.UDPAddr
-	releaseBirthday := func() {}
+	releaseBirthday := func(BirthdayDone) {}
+	// a stamped address has a rate of its own
+	var stampedTo netip.Addr
+	if t.ObservedStamped {
+		stampedTo = t.Observed
+	}
 	if req.Birthday && !bd.Disable {
 		switch {
 		case req.Hard != nil:
@@ -250,7 +265,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 				gt.logf("[punch] %q: hard address %q is not the requester's (%v): no birthday spray", req.From, req.Hard.IP, t.Observed)
 				break
 			}
-			if g := famOf(FamilyOf(a)); g != nil && !g.NAT.Hard() && t.admitBirthday(&releaseBirthday) {
+			if g := famOf(FamilyOf(a)); g != nil && !g.NAT.Hard() && t.admitBirthday(&releaseBirthday, sprayPorts(bd.rate(), dur), stampedTo) {
 				sprayTo, spraySock = a, g.Sock
 				reply.Spray = true
 			}
@@ -272,7 +287,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 					gt.logf("[punch] %q: no mapping at the requester's address (%v): no birthday sockets", req.From, t.Observed)
 					break
 				}
-				if ap, err := netip.ParseAddrPort(g.Mapped[0]); err == nil && t.admitBirthday(&releaseBirthday) {
+				if ap, err := netip.ParseAddrPort(g.Mapped[0]); err == nil && t.admitBirthday(&releaseBirthday, bd.sockets()*len(peers), stampedTo) {
 					hardFam, hardPeers = g, peers
 					reply.Hard = &Hard{IP: ap.Addr().Unmap().String()}
 				}
@@ -298,9 +313,14 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	for _, g := range kept {
 		go opening(g.Sock, openingDests(theirs, g.Family), key.packets(DirToInitiator), stop)
 	}
+	sprayed := make(chan int, 1)
 	if spraySock != nil {
-		go SprayRandom(spraySock, sprayTo.AsSlice(), key.packetsTo(DirToInitiator, netip.AddrPortFrom(sprayTo, 0)), bd.rate(), dur, stop)
+		go func() {
+			sprayed <- SprayRandom(spraySock, sprayTo.AsSlice(), key.packetsTo(DirToInitiator, netip.AddrPortFrom(sprayTo, 0)), bd.rate(), dur, stop)
+		}()
 		gt.logf("[punch] %q is behind a hard NAT: spraying %s", req.From, sprayTo)
+	} else {
+		sprayed <- -1
 	}
 	to := candPorts(cands)
 	all := append([]net.PacketConn(nil), socks...)
@@ -322,9 +342,11 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		defer releaseBirthday()
-		i := answering(base, all, key, to, from, window)
+		i, winFrom := answering(base, all, key, to, from, window)
 		close(stop)
+		// the ports the spray did not send come back to the node's entries; a
+		// stamped address that answered was the requester's
+		releaseBirthday(BirthdayDone{Used: <-sprayed, Reached: i >= 0 && stampedTo.IsValid() && winFrom == stampedTo.Unmap()})
 		var win net.PacketConn
 		if i >= 0 {
 			win = all[i]
@@ -360,14 +382,18 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	return reply, finished
 }
 
-// admitBirthday takes a birthday slot of the gate (none: always).
-func (t *Target) admitBirthday(release *func()) bool {
+// admitBirthday takes a birthday slot of the gate for an attempt making at
+// most entries NAT entries here, towards to when only a stamp vouches for
+// it (none: always).
+func (t *Target) admitBirthday(release *func(BirthdayDone), entries int, to netip.Addr) bool {
 	if t.Gate == nil {
 		return true
 	}
-	rel, ok := t.Gate.AdmitBirthdayIn(t.gateKey(), t.keyGroup())
+	rel, ok := t.Gate.AdmitBirthdayAsk(BirthdayAsk{Key: t.gateKey(), Group: t.keyGroup(), Entries: entries, To: to})
 	if ok {
 		*release = rel
+	} else {
+		t.logf("[punch] birthday attempt for %s refused: over the limits", t.gateKey())
 	}
 	return ok
 }
@@ -380,13 +406,22 @@ func (t *Target) keyGroup() string {
 	return KeyGroup(t.gateKey())
 }
 
-// KeyGroup: the group of a requester key for the gate: a user a gateway
-// stamped ("req:user:<name>@<gateway>") is one of that gateway's
-// ("gw:<gateway>"), however many it names; "" for any other key.
+// KeyGroup: the group of a requester key for the gate, for keys built as
+// internal/app's PunchRequester builds them (the peer last, never
+// clipped): a peer's own requests ("node:<peer>") and those it stamped for
+// its users or the peers it relays for ("req:user:<name>@<peer>",
+// "req:node:<name>@<peer>") are all that peer's ("gw:<peer>"), however
+// many names it makes up; "" for any other key. A caller that knows the
+// peer names the group itself (Target.KeyGroup).
 func KeyGroup(key string) string {
+	if p, ok := strings.CutPrefix(key, "node:"); ok && p != "" {
+		return "gw:" + p
+	}
 	u, ok := strings.CutPrefix(key, "req:user:")
 	if !ok {
-		return ""
+		if u, ok = strings.CutPrefix(key, "req:node:"); !ok {
+			return ""
+		}
 	}
 	if j := strings.LastIndexByte(u, '@'); j >= 0 && j+1 < len(u) {
 		return "gw:" + u[j+1:]

@@ -42,6 +42,12 @@ import (
 // with USE-CANDIDATE), the target answers it and serves; hy2 follows on the
 // pair. Pacing is pion's: every pair is checked every 200 ms, at most 8
 // times.
+//
+// When both sides take part (Msg.Ufrag), an attempt may instead take
+// libwebrtc's shape on both sides (UfragLens): ufrag 4 and password 24
+// ice-chars, GOOG-NETWORK-INFO after USERNAME, USE-CANDIDATE after
+// ICE-CONTROLLING, Chrome's peer-reflexive PRIORITY. Each attempt keeps one
+// shape and one length throughout, as a real session does.
 
 // Check packet directions (part of the transaction ID's MAC).
 const (
@@ -73,8 +79,15 @@ const (
 	iceUfragLen = 16
 	icePwdLen   = 32
 	iceAlpha    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	checkMinLen = stunHeader
-	checkMaxLen = 548
+	// libwebrtc: ufrag 4 and password 24 ice-chars; GOOG-NETWORK-INFO; a
+	// peer-reflexive PRIORITY with Chrome's local preference 0x7f1e
+	webrtcUfragLen  = 4
+	webrtcPwdLen    = 24
+	webrtcChars     = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	attrGoogNetInfo = 0xc057
+	webrtcPriority  = 110<<24 | 0x7f1e<<8 | (256 - 1)
+	checkMinLen     = stunHeader
+	checkMaxLen     = 548
 )
 
 // CheckKey keys the check packets of one attempt.
@@ -84,10 +97,34 @@ type CheckKey struct {
 	// credentials and tie-breakers
 	ufragI, pwdI, ufragT, pwdT string
 	tieI, tieT                 [8]byte
+	// webrtc: the checks are shaped as libwebrtc sends them
+	// (GOOG-NETWORK-INFO netInfo, its PRIORITY), else as pion/ice does
+	webrtc  bool
+	netInfo [4]byte
 }
 
-// NewCheckKey is the key of the attempt marked by nonce (hex, as signalled).
+// NewCheckKey is the key of the attempt marked by nonce (hex, as signalled):
+// pion/ice's shape.
 func NewCheckKey(nonce string) (*CheckKey, error) {
+	return NewCheckKeyUfrag(nonce, iceUfragLen)
+}
+
+// UfragLens are the ICE shapes an attempt's checks may take, by their ufrag
+// length (Msg.Ufrag, Reply.Ufrag): 16, pion/ice's (letters, password 32);
+// 4, libwebrtc's (ice-chars, password 24, GOOG-NETWORK-INFO, its PRIORITY).
+// An attempt's checks keep one shape on both sides, as an ICE session
+// between two agents of one kind does; another attempt's may differ.
+var UfragLens = []int{iceUfragLen, webrtcUfragLen}
+
+// PickUfragLen picks the shape of an attempt (the initiator's pick).
+func PickUfragLen() int { return UfragLens[randN(len(UfragLens))] }
+
+// ValidUfragLen reports whether n is one of UfragLens.
+func ValidUfragLen(n int) bool { return slices.Contains(UfragLens, n) }
+
+// NewCheckKeyUfrag is NewCheckKey in the shape of ufrag (UfragLens; any
+// other: 16).
+func NewCheckKeyUfrag(nonce string, ufrag int) (*CheckKey, error) {
 	nb, err := hex.DecodeString(nonce)
 	if err != nil || len(nb) < 16 {
 		return nil, errors.New("punch: bad nonce")
@@ -97,8 +134,18 @@ func NewCheckKey(nonce string) (*CheckKey, error) {
 		return nil, err
 	}
 	key := &CheckKey{k: [32]byte(k)}
-	key.ufragI, key.pwdI = key.letters("ufrag i", iceUfragLen), key.letters("pwd i", icePwdLen)
-	key.ufragT, key.pwdT = key.letters("ufrag t", iceUfragLen), key.letters("pwd t", icePwdLen)
+	if ufrag == webrtcUfragLen {
+		key.webrtc = true
+		key.ufragI, key.pwdI = key.letters("ufrag i", webrtcUfragLen, webrtcChars), key.letters("pwd i", webrtcPwdLen, webrtcChars)
+		key.ufragT, key.pwdT = key.letters("ufrag t", webrtcUfragLen, webrtcChars), key.letters("pwd t", webrtcPwdLen, webrtcChars)
+		// network id 1-4, cost unknown (0) or wifi (10), the same all attempt
+		ni := key.derive("net", 2)
+		binary.BigEndian.PutUint16(key.netInfo[:2], uint16(1+ni[0]%4))
+		binary.BigEndian.PutUint16(key.netInfo[2:], uint16(10*(ni[1]%2)))
+	} else {
+		key.ufragI, key.pwdI = key.letters("ufrag i", iceUfragLen, iceAlpha), key.letters("pwd i", icePwdLen, iceAlpha)
+		key.ufragT, key.pwdT = key.letters("ufrag t", iceUfragLen, iceAlpha), key.letters("pwd t", icePwdLen, iceAlpha)
+	}
 	copy(key.tieI[:], key.derive("tie i", 8))
 	copy(key.tieT[:], key.derive("tie t", 8))
 	return key, nil
@@ -115,16 +162,18 @@ func (k *CheckKey) derive(label string, n int) []byte {
 	return b
 }
 
-// letters: n letters of iceAlpha, uniform (bytes past 4*52 skipped).
-func (k *CheckKey) letters(label string, n int) string {
+// letters: n characters of set, uniform (bytes past the last whole multiple
+// of len(set) skipped).
+func (k *CheckKey) letters(label string, n int, set string) string {
+	limit := 256 / len(set) * len(set)
 	src := k.derive(label, 4*n)
 	out := make([]byte, 0, n)
 	for i := 0; len(out) < n; i++ {
 		if i == len(src) {
 			src, i = k.derive(label+string(rune('0'+len(out))), 4*n), 0
 		}
-		if v := src[i]; v < 4*byte(len(iceAlpha)) {
-			out = append(out, iceAlpha[int(v)%len(iceAlpha)])
+		if v := int(src[i]); v < limit {
+			out = append(out, set[v%len(set)])
 		}
 	}
 	return string(out)
@@ -198,6 +247,28 @@ func (k *CheckKey) request(dir byte, dst netip.AddrPort) []byte {
 	rand.Read(tid[:4])
 	copy(tid[4:], k.tidMAC(dir, dst, tid[:4]))
 	b := stunStart(stunBindingReq, tid)
+	if k.webrtc {
+		// libwebrtc's: USERNAME, GOOG-NETWORK-INFO, ICE-CONTROLLING with
+		// USE-CANDIDATE after it, or ICE-CONTROLLED; PRIORITY
+		if toTarget(dir) {
+			b = stunAttr(b, attrUsername, []byte(k.ufragT+":"+k.ufragI))
+			b = stunAttr(b, attrGoogNetInfo, k.netInfo[:])
+			b = stunAttr(b, attrICEControl, k.tieI[:])
+			if dir == DirGo {
+				b = stunAttr(b, attrUseCandidate, nil)
+			}
+		} else {
+			b = stunAttr(b, attrUsername, []byte(k.ufragI+":"+k.ufragT))
+			b = stunAttr(b, attrGoogNetInfo, k.netInfo[:])
+			b = stunAttr(b, attrICEControlled, k.tieT[:])
+		}
+		b = stunAttr(b, attrPriority, binary.BigEndian.AppendUint32(nil, webrtcPriority))
+		pwd := k.pwdT
+		if !toTarget(dir) {
+			pwd = k.pwdI
+		}
+		return stunFinish(b, pwd)
+	}
 	if toTarget(dir) {
 		b = stunAttr(b, attrUsername, []byte(k.ufragT+":"+k.ufragI))
 		if dir == DirGo {
@@ -561,12 +632,16 @@ func await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 // connects to (-1: window passed): the nominating check came there
 // (answered too), or another datagram from an address that sent a check
 // (or a QUIC Initial's size from an expected IP), which is consumed (the
-// connection's first packet is sent again). When it returns nothing reads
-// the sockets any more.
-func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []netip.AddrPort, from []netip.Addr, window time.Duration) int {
+// connection's first packet is sent again); and the IP that packet came
+// from. When it returns nothing reads the sockets any more.
+func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []netip.AddrPort, from []netip.Addr, window time.Duration) (int, netip.Addr) {
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	won := make(chan int, len(socks))
+	type win struct {
+		i    int
+		from netip.Addr
+	}
+	won := make(chan win, len(socks))
 	var wg sync.WaitGroup
 	for i, s := range socks {
 		wg.Add(1)
@@ -612,7 +687,7 @@ func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []
 				if _, ok := key.match(b, DirGo, to); ok {
 					// the nomination: answered, then the connection starts
 					s.WriteTo(key.answer(b, ap, true), ua)
-					won <- i
+					won <- win{i, ap.Addr()}
 					cancel()
 					return
 				}
@@ -621,7 +696,7 @@ func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []
 				}
 				initial := n >= 1200 && b[0]&0xc0 == 0xc0
 				if checked[ap] || initial {
-					won <- i
+					won <- win{i, ap.Addr()}
 					cancel()
 					return
 				}
@@ -633,10 +708,10 @@ func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []
 		s.SetReadDeadline(time.Time{})
 	}
 	select {
-	case i := <-won:
-		return i
+	case w := <-won:
+		return w.i, w.from
 	default:
-		return -1
+		return -1, netip.Addr{}
 	}
 }
 
