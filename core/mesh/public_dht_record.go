@@ -181,10 +181,10 @@ func (directory *DHTDirectory) Publish(ctx context.Context, scope DHTScope, devi
 		return 0, err
 	}
 	defer clear(key)
-	return directory.publishGroup(ctx, scope, key, now.UnixMilli(), value)
+	return directory.publishGroup(ctx, scope, key, now.UnixMilli(), value, false)
 }
 
-func (directory *DHTDirectory) publishGroup(ctx context.Context, scope DHTScope, key ed25519.PrivateKey, sequence int64, value []byte) (int, error) {
+func (directory *DHTDirectory) publishGroup(ctx context.Context, scope DHTScope, key ed25519.PrivateKey, sequence int64, value []byte, early bool) (int, error) {
 	locator := DHTLocator(key[ed25519.SeedSize:])
 	aead, err := scope.aead()
 	if err != nil {
@@ -192,5 +192,5 @@ func (directory *DHTDirectory) publishGroup(ctx context.Context, scope DHTScope,
 	}
 	sealed := aead.Seal(nil, nil, value, dhtAssociated(locator, sequence))
 	salt := scope.derive("salt", scope.Key[:])
-	return directory.publish(ctx, locator, salt[:], sequence, sealed, ed25519.Sign(key, dhtSigned(salt[:], sequence, sealed)))
+	return directory.publish(ctx, locator, salt[:], sequence, sealed, ed25519.Sign(key, dhtSigned(salt[:], sequence, sealed)), early)
 }

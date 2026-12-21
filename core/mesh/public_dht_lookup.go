@@ -234,7 +234,11 @@ func (directory *DHTDirectory) get(ctx context.Context, locator DHTLocator, salt
 	return best, nil
 }
 
-func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, salt []byte, sequence int64, sealed, signature []byte) (int, error) {
+// publish puts a record at most once per DHTRepublishInterval per target.
+// early allows one more put within the interval, for a record that gained
+// what makes it usable (a candidate list that learned its public mapping
+// after the first put held interface addresses only).
+func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, salt []byte, sequence int64, sealed, signature []byte, early bool) (int, error) {
 	ctx, done, err := directory.operation(ctx)
 	if err != nil {
 		return 0, err
@@ -246,13 +250,16 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 	for key, sent := range directory.publishing {
 		if !sent.IsZero() && now.Sub(sent) >= DHTRepublishInterval {
 			delete(directory.publishing, key)
+			delete(directory.early, key)
 		}
 	}
-	if _, exists := directory.publishing[target]; exists {
+	previous, exists := directory.publishing[target]
+	if exists && (!early || previous.IsZero() || directory.early[target]) {
 		directory.mu.Unlock()
 		return 0, ErrDHTPublishLimited
 	}
-	if len(directory.publishing) >= dhtMaxRecords {
+	early = exists
+	if !exists && len(directory.publishing) >= dhtMaxRecords {
 		directory.mu.Unlock()
 		return 0, ErrDHTBusy
 	}
@@ -262,9 +269,15 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 	defer func() {
 		directory.mu.Lock()
 		defer directory.mu.Unlock()
-		if attempted {
+		switch {
+		case attempted:
 			directory.publishing[target] = directory.now()
-		} else {
+			if early {
+				directory.early[target] = true
+			}
+		case early:
+			directory.publishing[target] = previous
+		default:
 			delete(directory.publishing, target)
 		}
 	}()
@@ -276,7 +289,7 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 			if known.Sequence > sequence {
 				return 0, ErrDHTStale
 			}
-			if sequence-known.Sequence < DHTRepublishInterval.Milliseconds() {
+			if !early && sequence-known.Sequence < DHTRepublishInterval.Milliseconds() {
 				return 0, ErrDHTPublishLimited
 			}
 		}

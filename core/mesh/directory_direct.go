@@ -43,7 +43,19 @@ type directoryDirect struct {
 	proofs    map[Tag]time.Time // dialers' tags proved lately
 	held      directoryHeld
 	addresses []netip.AddrPort
+	// mapped: a STUN server reported the socket's mapping (the first of
+	// addresses); until then remap asks again, at nextRemap
+	mapped     bool
+	nextRemap  time.Time
+	remapDelay time.Duration
 }
+
+// Asking the STUN servers again for a direct opened without a mapping: first
+// after remapFirst, then at twice the delay each time, up to remapMax.
+const (
+	remapFirst = 10 * time.Second
+	remapMax   = 5 * time.Minute
+)
 
 func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicTransport, scope DHTScope, allowLoopback, listen bool) (*directoryDirect, error) {
 	var socket net.PacketConn
@@ -76,8 +88,13 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 		mapped, err := discoverPublicMapping(ctx, socket, endpoint.Address, true)
 		if err == nil && usablePunchAddr(mapped, allowLoopback) {
 			direct.addresses = append(direct.addresses, mapped)
+			direct.mapped = true
 			break
 		}
+	}
+	if !direct.mapped {
+		direct.remapDelay = remapFirst
+		direct.nextRemap = time.Now().Add(remapFirst)
 	}
 	add := func(ip netip.Addr) {
 		address := netip.AddrPortFrom(ip.Unmap(), uint16(local.Port))
@@ -232,6 +249,82 @@ func directoryServerQUIC() *quic.Config {
 		EnableDatagrams: true, MaxDatagramFrameSize: 1200, AssumePeerMaxDatagramFrameSize: 1200,
 		DisablePathManager: true,
 	}
+}
+
+// remap asks the STUN servers again, through the transport, when the direct
+// was opened without a mapping (no answer then, or no server's name resolved
+// within its budget). Its candidates are otherwise only interface addresses
+// for as long as it lasts (an invitation's exchange: the rest of the day), and
+// a peer behind another NAT never reaches them. Called from the goroutine that
+// publishes the candidates, before it publishes them; true when it learned
+// the mapping (the record is worth putting again before its hour is up).
+func (direct *directoryDirect) remap(ctx context.Context, public *publicTransport, allowLoopback bool) bool {
+	now := time.Now()
+	if direct.mapped || now.Before(direct.nextRemap) {
+		return false
+	}
+	direct.remapDelay = min(max(2*direct.remapDelay, remapFirst), remapMax)
+	direct.nextRemap = now.Add(direct.remapDelay)
+	for _, endpoint := range public.catalog.ActiveEndpoints() {
+		if endpoint.Kind != PublicSTUN || ctx.Err() != nil {
+			continue
+		}
+		mapped, err := discoverMapping(ctx, endpoint.Address, true, direct.probeSTUN)
+		if err != nil || !usablePunchAddr(mapped, allowLoopback) {
+			continue
+		}
+		direct.mapped = true
+		addresses := append([]netip.AddrPort{mapped}, slices.DeleteFunc(slices.Clone(direct.addresses), func(address netip.AddrPort) bool { return address == mapped })...)
+		direct.addresses = addresses[:min(len(addresses), directoryDirectLimit)]
+		return true
+	}
+	return false
+}
+
+// probeSTUN is ProbeSTUN through the transport that owns the socket: the
+// request goes out with WriteTo, the answer comes back among the packets QUIC
+// does not take (a STUN message's first two bits are zero).
+func (direct *directoryDirect) probeSTUN(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
+	server = netip.AddrPortFrom(server.Addr().Unmap(), server.Port())
+	if server.Port() == 0 || !stunUsableIP(server.Addr()) {
+		return netip.AddrPort{}, errors.New("invalid STUN reflector")
+	}
+	var request [stunHeaderSize]byte
+	binary.BigEndian.PutUint16(request[:], stunBindingRequest)
+	binary.BigEndian.PutUint32(request[4:], stunCookie)
+	if _, err := rand.Read(request[8:]); err != nil {
+		return netip.AddrPort{}, err
+	}
+	destination := net.UDPAddrFromAddrPort(server)
+	packet := make([]byte, stunMaxMessage)
+	started := time.Now()
+	for _, wait := range [...]time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, stunProbeTimeout} {
+		if err := ctx.Err(); err != nil {
+			return netip.AddrPort{}, err
+		}
+		if _, err := direct.transport.WriteTo(request[:], destination); err != nil {
+			return netip.AddrPort{}, err
+		}
+		read, stop := context.WithDeadline(ctx, started.Add(wait))
+		for read.Err() == nil {
+			size, source, err := direct.transport.ReadNonQUICPacket(read, packet)
+			if err != nil {
+				break
+			}
+			if addr, ok := source.(*net.UDPAddr); !ok || addr.AddrPort().Addr().Unmap() != server.Addr() || addr.AddrPort().Port() != server.Port() {
+				continue
+			}
+			if mapped := stunMappedAddress(packet[:size], request[:], server.Addr().Is4()); mapped.IsValid() {
+				stop()
+				return mapped, nil
+			}
+		}
+		stop()
+	}
+	if err := ctx.Err(); err != nil {
+		return netip.AddrPort{}, err
+	}
+	return netip.AddrPort{}, context.DeadlineExceeded
 }
 
 // dial: the directory's direct connection to address (its IP as the server

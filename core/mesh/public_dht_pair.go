@@ -83,6 +83,11 @@ func (directory *DHTDirectory) getSignedSlot(ctx context.Context, scope DHTScope
 // PublishPair publishes a sender-authenticated encrypted mailbox record for the
 // current period. It is not an admission, transport dialing or punch API.
 func (directory *DHTDirectory) PublishPair(ctx context.Context, pair DHTPairScope, deviceKey ed25519.PrivateKey, value []byte) (int, error) {
+	return directory.publishPair(ctx, pair, deviceKey, value, false)
+}
+
+// publishPair: PublishPair, early as for publish.
+func (directory *DHTDirectory) publishPair(ctx context.Context, pair DHTPairScope, deviceKey ed25519.PrivateKey, value []byte, early bool) (int, error) {
 	if len(value) > DHTPairMaxValue {
 		return 0, ErrDHTValueTooLarge
 	}
@@ -98,13 +103,13 @@ func (directory *DHTDirectory) PublishPair(ctx context.Context, pair DHTPairScop
 	if len(deviceKey) != ed25519.PrivateKeySize || !bytes.Equal(sender, deviceKey[ed25519.SeedSize:]) {
 		return 0, errors.New("DHT pair sender does not match device key")
 	}
-	return directory.publishSignedSlot(ctx, scope, key, deviceKey, value)
+	return directory.publishSignedSlot(ctx, scope, key, deviceKey, value, early)
 }
 
-func (directory *DHTDirectory) publishSignedSlot(ctx context.Context, scope DHTScope, key, deviceKey ed25519.PrivateKey, value []byte) (int, error) {
+func (directory *DHTDirectory) publishSignedSlot(ctx context.Context, scope DHTScope, key, deviceKey ed25519.PrivateKey, value []byte, early bool) (int, error) {
 	sequence := directory.now().UnixMilli()
 	locator := DHTLocator(key[ed25519.SeedSize:])
 	signed := append(ed25519.Sign(deviceKey, dhtPairSigned(locator, sequence, value)), value...)
 	defer clear(signed)
-	return directory.publishGroup(ctx, scope, key, sequence, signed)
+	return directory.publishGroup(ctx, scope, key, sequence, signed, early)
 }
