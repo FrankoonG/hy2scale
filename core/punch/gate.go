@@ -54,7 +54,8 @@ type Gate struct {
 	BirthdayEntries int
 	// BirthdayToEvery: attempts towards an address only a relay's stamp
 	// vouches for (BirthdayAsk.To): one per BirthdayToEvery after a burst of
-	// 2, per address (an IPv6 /64) (default 15 min)
+	// 2, per address (an IPv6 /64) and requester group (default 15 min);
+	// per address in all, one per BirthdayToEvery/3 after a burst of 4
 	BirthdayToEvery time.Duration
 	// ReflectEvery, ReflectBurst: reflector requests (probe_token,
 	// probe_result) of one requester: one per ReflectEvery after a burst of
@@ -66,7 +67,8 @@ type Gate struct {
 	bdGroups  map[string]*gateKey
 	bdNode    *gateKey
 	bdEntries *gateKey
-	bdTo      map[string]*gateKey // by addrScope
+	bdTo      map[string]*gateKey // by addrScope+"\x00"+group
+	bdToAll   map[string]*gateKey // by addrScope
 	bdTurns   birthdayTurns
 	reflKeys  map[string]*gateKey
 	srcRate   map[string]*gateKey
@@ -403,26 +405,37 @@ func (g *Gate) AdmitBirthdayAsk(a BirthdayAsk) (release func(BirthdayDone), ok b
 	if k.tokens < 1 {
 		return nil, false
 	}
-	// a stamped address: its own rate, whoever asks (not a turn of the
-	// node's: refused, the requester waits for nothing)
+	// a stamped address: its own rate (not a turn of the node's: refused,
+	// the requester waits for nothing), counted per group (the peer that
+	// delivers) and in all. A group that stamps an address not its
+	// requester's spends its own share; the total refills faster than one
+	// group's share, so what one peer burns leaves the address's owner,
+	// through another peer, attempts of its own.
 	toEvery := g.BirthdayToEvery
 	if toEvery <= 0 {
 		toEvery = 15 * time.Minute
 	}
-	var to *gateKey
-	if a.To.IsValid() {
-		if g.bdTo == nil {
-			g.bdTo = make(map[string]*gateKey)
-		}
-		if to = bucket(g.bdTo, addrScope(a.To), now, toEvery, 2); to == nil || to.tokens < 1 {
-			return nil, false
-		}
-	}
-	wait := 2 * every // a refused party or requester asks again within this, or waits no longer
 	party := a.Group
 	if party == "" {
 		party = a.Key
 	}
+	var to, toAll *gateKey
+	if a.To.IsValid() {
+		if g.bdTo == nil {
+			g.bdTo = make(map[string]*gateKey)
+		}
+		scope := addrScope(a.To)
+		if to = bucket(g.bdTo, scope+"\x00"+a.Group, now, toEvery, 2); to == nil || to.tokens < 1 {
+			return nil, false
+		}
+		if g.bdToAll == nil {
+			g.bdToAll = make(map[string]*gateKey)
+		}
+		if toAll = bucket(g.bdToAll, scope, now, toEvery/3, 4); toAll == nil || toAll.tokens < 1 {
+			return nil, false
+		}
+	}
+	wait := 2 * every // a refused party or requester asks again within this, or waits no longer
 	ts := &g.bdTurns
 	if ts.parties.get("", party, now, wait) == nil {
 		return nil, false
@@ -482,6 +495,7 @@ func (g *Gate) AdmitBirthdayAsk(a BirthdayAsk) (release func(BirthdayDone), ok b
 	}
 	if to != nil {
 		to.tokens--
+		toAll.tokens--
 	}
 	k.tokens--
 	g.birthday++
@@ -504,6 +518,8 @@ func (g *Gate) AdmitBirthdayAsk(a BirthdayAsk) (release func(BirthdayDone), ok b
 			if to != nil && done.Reached {
 				to.tokens = min(refill(to.tokens, to.at, now, toEvery, 2)+1, 2)
 				to.at = now
+				toAll.tokens = min(refill(toAll.tokens, toAll.at, now, toEvery/3, 4)+1, 4)
+				toAll.at = now
 			}
 		})
 	}, true
