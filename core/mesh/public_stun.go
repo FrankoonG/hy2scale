@@ -136,14 +136,50 @@ func agreedMappings(observed []mappingObservation) []string {
 // port per destination apart; three tell sequential from random).
 const publicMappingServers = 3
 
+// stunMappingBudget: how long one STUN server is given, its name's lookup
+// included. stunResolveTimeout: how long that lookup goes on past the
+// budget, so that a late answer (DNS over HTTPS to a far resolver: TCP, TLS,
+// then the query) still fills the resolver's cache and the next asking finds
+// it at once, instead of every asking giving up on the same slow lookup.
+const (
+	stunMappingBudget  = 1500 * time.Millisecond
+	stunResolveTimeout = 8 * time.Second
+)
+
 func discoverPublicMapping(ctx context.Context, socket net.PacketConn, address string, ipv4 bool) (netip.AddrPort, error) {
-	ctx, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+	return discoverMapping(ctx, address, ipv4, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
+		return ProbeSTUN(ctx, socket, server)
+	})
+}
+
+// discoverMapping resolves the STUN server address and probes it with probe,
+// both within stunMappingBudget; the lookup itself runs on (see
+// stunResolveTimeout).
+func discoverMapping(ctx context.Context, address string, ipv4 bool, probe func(context.Context, netip.AddrPort) (netip.AddrPort, error)) (netip.AddrPort, error) {
+	budget, stop := context.WithTimeout(ctx, stunMappingBudget)
 	defer stop()
-	server, err := resolvePublicSTUN(ctx, address, ipv4)
-	if err != nil {
-		return netip.AddrPort{}, err
+	type answer struct {
+		server netip.AddrPort
+		err    error
 	}
-	return ProbeSTUN(ctx, socket, server)
+	resolved := make(chan answer, 1)
+	go func() {
+		lookup, stop := context.WithTimeout(ctx, stunResolveTimeout)
+		defer stop()
+		server, err := resolvePublicSTUN(lookup, address, ipv4)
+		resolved <- answer{server, err}
+	}()
+	var server netip.AddrPort
+	select {
+	case result := <-resolved:
+		if result.err != nil {
+			return netip.AddrPort{}, result.err
+		}
+		server = result.server
+	case <-budget.Done():
+		return netip.AddrPort{}, errors.New("reflector address unavailable")
+	}
+	return probe(budget, server)
 }
 
 // PublicResolver resolves the host names of public services (STUN servers,

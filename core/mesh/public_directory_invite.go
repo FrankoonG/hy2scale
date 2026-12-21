@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/binary"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -211,12 +212,14 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 	var remote []netip.AddrPort
 	var nextRead, nextDial time.Time
 	contactRead := false
+	early := false // the candidates gained their mapping: put again before the hour is up
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(nextRead) && public.dhtEndpoint() != "" {
 			nextRead = now.Add(18*time.Second + rand.N(6*time.Second))
+			early = direct.remap(ctx, public, directory.permitPrivate) || early
 			opCtx, stop := context.WithTimeout(ctx, 12*time.Second)
 			var contacts []netip.AddrPort
 			if item.writer {
@@ -227,7 +230,9 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 					contacts = append(contacts, node.Addr)
 				}
 			}
-			_, _ = directory.publishSignedSlot(opCtx, item.scope, writeKey, writer, packDirectoryInvite(contacts, direct.addresses))
+			if _, err := directory.publishSignedSlot(opCtx, item.scope, writeKey, writer, packDirectoryInvite(contacts, direct.addresses), early); err == nil || errors.Is(err, ErrDHTPublishLimited) {
+				early = false
+			}
 			record, err := directory.getSignedSlot(opCtx, item.scope, reader, readKey)
 			if err == nil && ctx.Err() == nil {
 				contacts, remote = unpackDirectoryInvite(directory, record.Value)

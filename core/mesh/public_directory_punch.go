@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/sha512"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -161,13 +162,17 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 	}
 	var remote []netip.AddrPort
 	var nextPoll time.Time
+	early := false // as in exchangeDirectoryInvite
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil && public.dhtEndpoint() != "" {
 		if now := time.Now(); !now.Before(nextPoll) {
 			nextPoll = now.Add(12*time.Second + rand.N(4*time.Second))
+			early = direct.remap(ctx, public, directory.permitPrivate) || early
 			operation, stop := context.WithTimeout(ctx, 10*time.Second)
-			_, _ = directory.PublishPair(operation, pair, current.key, packDirectoryInvite(nil, direct.addresses))
+			if _, err := directory.publishPair(operation, pair, current.key, packDirectoryInvite(nil, direct.addresses), early); err == nil || errors.Is(err, ErrDHTPublishLimited) {
+				early = false
+			}
 			stop()
 			operation, stop = context.WithTimeout(ctx, 10*time.Second)
 			if record, err := directory.GetPair(operation, inbound); err == nil {

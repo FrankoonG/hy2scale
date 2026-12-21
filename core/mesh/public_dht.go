@@ -85,6 +85,7 @@ type DHTDirectory struct {
 	nextSend   map[netip.Addr]time.Time
 	pending    map[dhtTransaction]chan dhtDict
 	publishing map[[20]byte]time.Time
+	early      map[[20]byte]bool // targets put again within their interval (publish)
 	observed   map[[20]byte]dhtObservation
 }
 
@@ -100,7 +101,7 @@ func NewDHTDirectory(options DHTOptions) (*DHTDirectory, error) {
 		done: make(chan struct{}), operations: make(chan struct{}, 4),
 		table: make(map[netip.AddrPort]DHTNode), votes: make(map[netip.Addr]dhtVote),
 		nextSend: make(map[netip.Addr]time.Time), pending: make(map[dhtTransaction]chan dhtDict),
-		publishing: make(map[[20]byte]time.Time), observed: make(map[[20]byte]dhtObservation),
+		publishing: make(map[[20]byte]time.Time), early: make(map[[20]byte]bool), observed: make(map[[20]byte]dhtObservation),
 	}
 	rand.Read(directory.id[:])
 	directory.AddBootstrap(options.Bootstrap...)
