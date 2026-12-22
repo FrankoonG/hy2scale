@@ -21,7 +21,8 @@ import (
 // outsiders differently) and takes two among the first three Nostr relays
 // that are not down (any two such choices share one), preferring those the
 // device already uses for another network, and the first broker. A relay
-// failing for a minute is down: it is skipped (members facing the same
+// failing for a minute (for 10 seconds while a network has none of its relays
+// connected) is down: it is skipped (members facing the same
 // outage move on to the same next relay) and, while a network would choose
 // it, probed again after 5-30 minutes, and soon when some relay connects
 // again after failures (the network came back); a relay that requires
@@ -38,6 +39,7 @@ const (
 	publicMQTTSlots  = 1
 	publicHintSlots  = 2                // relays joined because members use them
 	publicDownAfter  = time.Minute      // failing this long without a success: down
+	publicAloneAfter = 10 * time.Second // ...this long when the network has no relay connected
 	publicHintTTL    = 30 * time.Minute // a member's announced relay is kept this long
 	maxPublicHints   = 8                // per network
 	maxLaneAnnounce  = 4                // relays announced in presence and invites
@@ -212,23 +214,30 @@ func (catalog *PublicCatalog) hintEndpoint(kind PublicKind, address string, anyH
 }
 
 // laneFailure: a relay failing since since; once down (failing for
-// publicDownAfter) it is probed at retryAt.
+// publicDownAfter, or early) it is probed at retryAt.
 type laneFailure struct {
 	endpoint PublicEndpoint
 	since    time.Time
 	retryAt  time.Time
 	backoff  time.Duration
 	probing  bool
+	early    bool // down before publicDownAfter: a network had no relay connected
 	unusable bool // it connects, but is no use to this device: until retryAt a connection clears nothing
+}
+
+func (failure *laneFailure) down(now time.Time) bool {
+	return failure.early || now.Sub(failure.since) >= publicDownAfter
 }
 
 func probeDelay(backoff time.Duration) time.Duration {
 	return backoff + mathrand.N(backoff/2)
 }
 
-// noteLaneResult records a connection to a relay. A success clears the relay
-// and, when others are down, has them probed soon: the network came back.
-func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, now time.Time) {
+// noteLaneResult records a connection to a relay attempted at began. A success
+// clears the relay and, when others are down, has them probed soon: the
+// network came back. Those given up early are probed at once: another member
+// may never have left them.
+func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, began, now time.Time) {
 	public.mu.Lock()
 	defer public.mu.Unlock()
 	if public.failing == nil {
@@ -240,29 +249,54 @@ func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, 
 			delete(public.failing, endpoint.ID)
 		}
 		for _, other := range public.failing {
-			if !other.probing && !other.unusable && now.Sub(other.since) >= publicDownAfter {
+			if other.probing || other.unusable || !other.down(now) {
+				continue
+			}
+			other.retryAt = now
+			if now.Sub(other.since) >= publicDownAfter {
 				other.retryAt = now.Add(mathrand.N(publicProbeSoon))
 			}
 		}
 		return
 	}
 	if failure == nil {
-		public.failing[endpoint.ID] = &laneFailure{endpoint: endpoint, since: now}
+		public.failing[endpoint.ID] = &laneFailure{endpoint: endpoint, since: began}
 		return
 	}
 	failure.endpoint = endpoint
-	if now.Sub(failure.since) >= publicDownAfter && failure.retryAt.IsZero() {
+	if failure.down(now) && failure.retryAt.IsZero() {
 		failure.backoff = publicProbeFirst
 		failure.retryAt = now.Add(probeDelay(failure.backoff))
 	}
 }
 
-// down: failing for publicDownAfter, not probed back yet.
+// noteUnreached: a network carried on chosen, own among them ranked by this
+// device. With none of them connected its members cannot be met: those of own
+// failing for publicAloneAfter are down now, and the next ranked are taken.
+func (public *publicTransport) noteUnreached(own, chosen []PublicEndpoint, now time.Time) {
+	for _, endpoint := range chosen {
+		public.mu.Lock()
+		hub := public.hubs[endpoint.ID]
+		public.mu.Unlock()
+		if hub != nil && hub.watching() {
+			return
+		}
+	}
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	for _, endpoint := range own {
+		if failure := public.failing[endpoint.ID]; failure != nil && now.Sub(failure.since) >= publicAloneAfter {
+			failure.early = true
+		}
+	}
+}
+
+// down: failing for publicDownAfter (or early), not probed back yet.
 func (public *publicTransport) down(id string, now time.Time) bool {
 	public.mu.Lock()
 	defer public.mu.Unlock()
 	failure := public.failing[id]
-	return failure != nil && now.Sub(failure.since) >= publicDownAfter
+	return failure != nil && failure.down(now)
 }
 
 // probeDown probes the down relays due for it (run every few seconds): a
@@ -274,7 +308,7 @@ func (public *publicTransport) probeDown(now time.Time) {
 	public.mu.Lock()
 	var due []*laneFailure
 	for id, failure := range public.failing {
-		if now.Sub(failure.since) < publicDownAfter || failure.probing || now.Sub(public.wanted[id]) > publicWantedFor {
+		if !failure.down(now) || failure.probing || now.Sub(public.wanted[id]) > publicWantedFor {
 			continue
 		}
 		if failure.retryAt.IsZero() {
@@ -312,7 +346,7 @@ func (public *publicTransport) probe(failure *laneFailure) {
 	}()
 	now := time.Now()
 	if err == nil {
-		public.noteLaneResult(endpoint, true, now)
+		public.noteLaneResult(endpoint, true, now, now)
 		return
 	}
 	if errors.Is(err, ErrNostrAuthRequired) {

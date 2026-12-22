@@ -129,6 +129,7 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 		}
 		if len(scopes) != 0 {
 			chosen := public.withHints(own, hints, now)
+			public.noteUnreached(own, chosen, now)
 			nostr := slices.ContainsFunc(chosen, func(endpoint PublicEndpoint) bool { return endpoint.Kind == PublicNostr })
 			for _, endpoint := range chosen {
 				endpoints[endpoint.ID] = endpoint

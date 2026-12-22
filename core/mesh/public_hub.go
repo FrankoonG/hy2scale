@@ -206,7 +206,7 @@ func (hub *laneHub) run() {
 			case errors.Is(err, ErrNostrRejected):
 				hub.owner.noteUnusable(hub.endpoint, publicRefusing, time.Now())
 			default:
-				hub.owner.noteLaneResult(hub.endpoint, false, time.Now())
+				hub.owner.noteLaneResult(hub.endpoint, false, start, time.Now())
 			}
 		}
 		timer := time.NewTimer(delay + rand.N(delay/2))
@@ -334,7 +334,7 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 			if hub.owner != nil {
 				stamp, latency := time.Now(), time.Since(started).Milliseconds()
 				hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
-				hub.owner.noteLaneResult(hub.endpoint, true, stamp)
+				hub.owner.noteLaneResult(hub.endpoint, true, started, stamp)
 			}
 		}
 		select {
