@@ -196,10 +196,16 @@ func (hub *laneHub) run() {
 			if errors.Is(err, ErrNostrAuthRequired) {
 				message = "requires authentication"
 			}
+			if errors.Is(err, ErrNostrRejected) {
+				message = "refuses events"
+			}
 			hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{Error: message})
-			if errors.Is(err, ErrNostrAuthRequired) {
-				hub.owner.noteUnusable(hub.endpoint, time.Now())
-			} else {
+			switch {
+			case errors.Is(err, ErrNostrAuthRequired):
+				hub.owner.noteUnusable(hub.endpoint, publicUnusable, time.Now())
+			case errors.Is(err, ErrNostrRejected):
+				hub.owner.noteUnusable(hub.endpoint, publicRefusing, time.Now())
+			default:
 				hub.owner.noteLaneResult(hub.endpoint, false, time.Now())
 			}
 		}
@@ -268,16 +274,20 @@ func publicIP(ip netip.Addr) bool {
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
 }
 
-// serve runs one connection; it is healthy once it watches some topic.
+// serve runs one connection; it is healthy once it watches some topic. The
+// end of a healthy one is no error, unless the relay refused this device's
+// events: connecting again would only repeat it.
 func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 	ctx, cancel := context.WithCancel(hub.ctx)
 	defer cancel()
 	failed := make(chan struct{})
+	var ended error // why, once failed is closed
 	go func() {
 		defer close(failed)
 		for {
 			message, err := conn.Recv(ctx)
 			if err != nil {
+				ended = err
 				return
 			}
 			hub.dispatch(message)
@@ -298,16 +308,26 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	healthy := false
+	lost := func(err error) error {
+		if !healthy {
+			return err
+		}
+		select {
+		case <-failed:
+			if errors.Is(ended, ErrNostrRejected) {
+				return ended
+			}
+		default:
+		}
+		return nil
+	}
 	for {
 		now := time.Now()
 		if hub.owner != nil && hub.idle() {
 			return nil
 		}
 		if err := hub.rewatch(ctx, conn, now); err != nil {
-			if healthy {
-				return nil
-			}
-			return err
+			return lost(err)
 		}
 		if !healthy && hub.watching() {
 			healthy = true
@@ -321,10 +341,7 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 		case <-ctx.Done():
 			return nil
 		case <-failed:
-			if healthy {
-				return nil
-			}
-			return errLaneNotConnected
+			return lost(errLaneNotConnected)
 		case <-hub.wake:
 		case <-ticker.C:
 		}

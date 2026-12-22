@@ -46,6 +46,7 @@ const (
 	publicProbeMax   = 30 * time.Minute
 	publicWantedFor  = 2 * time.Minute  // a relay a network chose (were it up) this recently is probed
 	publicUnusable   = 6 * time.Hour    // a relay requiring authentication is left this long
+	publicRefusing   = 30 * time.Minute // one that refused this device's events: it may have been its own trouble
 	publicProbeSoon  = 20 * time.Second // after the network came back
 )
 
@@ -218,6 +219,7 @@ type laneFailure struct {
 	retryAt  time.Time
 	backoff  time.Duration
 	probing  bool
+	unusable bool // it connects, but is no use to this device: until retryAt a connection clears nothing
 }
 
 func probeDelay(backoff time.Duration) time.Duration {
@@ -234,9 +236,11 @@ func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, 
 	}
 	failure := public.failing[endpoint.ID]
 	if ok {
-		delete(public.failing, endpoint.ID)
+		if failure == nil || !failure.unusable || !now.Before(failure.retryAt) {
+			delete(public.failing, endpoint.ID)
+		}
 		for _, other := range public.failing {
-			if !other.probing && now.Sub(other.since) >= publicDownAfter {
+			if !other.probing && !other.unusable && now.Sub(other.since) >= publicDownAfter {
 				other.retryAt = now.Add(mathrand.N(publicProbeSoon))
 			}
 		}
@@ -312,7 +316,7 @@ func (public *publicTransport) probe(failure *laneFailure) {
 		return
 	}
 	if errors.Is(err, ErrNostrAuthRequired) {
-		public.noteUnusable(endpoint, now)
+		public.noteUnusable(endpoint, publicUnusable, now)
 		return
 	}
 	public.mu.Lock()
@@ -397,15 +401,15 @@ func (public *publicTransport) noteWanted(id string, now time.Time) {
 }
 
 // noteUnusable: the relay refuses what this device needs (it requires
-// authentication): down, not probed for publicUnusable.
-func (public *publicTransport) noteUnusable(endpoint PublicEndpoint, now time.Time) {
+// authentication, takes none of its events): down, not probed for away.
+func (public *publicTransport) noteUnusable(endpoint PublicEndpoint, away time.Duration, now time.Time) {
 	public.mu.Lock()
 	defer public.mu.Unlock()
 	if public.failing == nil {
 		public.failing = make(map[string]*laneFailure)
 	}
 	public.failing[endpoint.ID] = &laneFailure{endpoint: endpoint, since: now.Add(-publicDownAfter),
-		backoff: publicProbeMax, retryAt: now.Add(publicUnusable)}
+		backoff: publicProbeMax, retryAt: now.Add(away), unusable: true}
 }
 
 // inUse: this device has a live connection carrying rooms to the relay.
