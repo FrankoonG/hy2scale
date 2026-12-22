@@ -46,8 +46,9 @@ const (
 	nostrSlotTopics       = 24 // topics per subscription once they must share
 	nostrTopicRate        = 64 // events a second one topic may bring on a connection (rooms take 32)
 	nostrMaxInflight      = 32
-	nostrOKMisses         = 2       // publishes in a row without an OK end the connection
-	nostrUselessBudget    = 2 << 20 // bytes a minute of messages not for this connection
+	nostrOKMisses         = 2               // publishes in a row without an OK end the connection
+	nostrOKWait           = 4 * time.Second // how long an OK may take: a distant or busy relay is not a dead one
+	nostrUselessBudget    = 2 << 20         // bytes a minute of messages not for this connection
 )
 
 var (
@@ -1041,7 +1042,10 @@ func (conn *nostrConn) PublishSealed(ctx context.Context, topic, to string, seal
 }
 
 // sendEvent publishes a kind-24133 event from author to recipient, its
-// content plaintext encrypted with NIP-44, and waits for the relay's OK.
+// content plaintext encrypted with NIP-44, and waits for the relay's OK. An
+// event written when ctx reaches its deadline counts as sent (nil): member
+// sends allow 150 ms, less than the round trip to many relays. Its OK is
+// still awaited, up to nostrOKWait.
 func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipient [32]byte, plaintext []byte) error {
 	conversation, _, ok := conn.conversation(author, recipient, nostrBudgetOwn, "")
 	if !ok {
@@ -1076,28 +1080,49 @@ func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipie
 	}
 	conn.acks[event.ID] = ack
 	conn.mu.Unlock()
-	defer func() {
-		conn.mu.Lock()
-		delete(conn.acks, event.ID)
-		conn.mu.Unlock()
-	}()
 	if err := conn.write(ctx, frame); err != nil {
+		conn.forgetAck(event.ID)
 		return err
 	}
+	settled := make(chan error, 1)
+	go func() { settled <- conn.awaitOK(event.ID, ack) }()
 	select {
-	case err := <-ack:
-		conn.okMisses.Store(0)
+	case err := <-settled:
 		return err
-	case <-conn.done:
-		return conn.failure()
 	case <-ctx.Done():
-		// a relay that stops acknowledging (stalled, or holding the
-		// connection with a trickled message) is given up
-		if conn.okMisses.Add(1) >= nostrOKMisses {
-			conn.finish(errNostrNoOK)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil
 		}
 		return ctx.Err()
 	}
+}
+
+// awaitOK waits for the relay's answer to a written event. A relay that stops
+// acknowledging (stalled, or holding the connection with a trickled message)
+// is given up.
+func (conn *nostrConn) awaitOK(id string, ack <-chan error) error {
+	timer := time.NewTimer(nostrOKWait)
+	defer timer.Stop()
+	select {
+	case err := <-ack: // receiveAck forgot it
+		conn.okMisses.Store(0)
+		return err
+	case <-conn.done:
+		conn.forgetAck(id)
+		return conn.failure()
+	case <-timer.C:
+		conn.forgetAck(id)
+		if conn.okMisses.Add(1) >= nostrOKMisses {
+			conn.finish(errNostrNoOK)
+		}
+		return context.DeadlineExceeded
+	}
+}
+
+func (conn *nostrConn) forgetAck(id string) {
+	conn.mu.Lock()
+	delete(conn.acks, id)
+	conn.mu.Unlock()
 }
 
 func (conn *nostrConn) Recv(ctx context.Context) (LaneMessage, error) {
