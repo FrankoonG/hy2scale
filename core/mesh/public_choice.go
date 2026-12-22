@@ -322,7 +322,8 @@ func (public *publicTransport) probe(failure *laneFailure) {
 	public.mu.Lock()
 	defer public.mu.Unlock()
 	failure.probing = false
-	failure.backoff = min(2*failure.backoff, publicProbeMax)
+	// probed early after another relay connected, it has no backoff yet
+	failure.backoff = min(max(2*failure.backoff, publicProbeFirst), publicProbeMax)
 	failure.retryAt = now.Add(probeDelay(failure.backoff))
 }
 
