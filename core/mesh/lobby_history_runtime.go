@@ -161,8 +161,10 @@ func (manager *Manager) serveLobby(current *network, session *Session, scope Ren
 	peer := session.Peer()
 	ledger := current.membership
 	state := ledger.State()
-	if current.membershipRevision != current.membershipSaved ||
-		!state.HasMember(current.device) && !current.membershipState.Left || len(message.Entries) != 0 || message.Offer != nil || message.Failure || message.Preparing || message.More || message.Offset != 0 {
+	if current.membershipRevision != current.membershipSaved {
+		return LobbyMessage{unsaved: true}, false
+	}
+	if !state.HasMember(current.device) && !current.membershipState.Left || len(message.Entries) != 0 || message.Offer != nil || message.Failure || message.Preparing || message.More || message.Offset != 0 {
 		return LobbyMessage{}, false
 	}
 	if message.Cursor != nil && (message.Cursor.Offset < 1 || !ValidLobbyTips(message.Cursor.Revision, message.Cursor.Tips)) {

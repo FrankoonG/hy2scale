@@ -70,6 +70,10 @@ type LobbyMessage struct {
 	Denied    bool                    `json:"denied,omitempty"`
 	Entries   []json.RawMessage       `json:"entries,omitempty"`
 	Removal   *MembershipEntry        `json:"removal,omitempty"`
+
+	// unsaved (never sent): the request is not answered yet, this device's
+	// own membership is still being written; the lobby asks again
+	unsaved bool
 }
 
 type LobbyHooks struct {
@@ -179,6 +183,12 @@ type lobbyPeer struct {
 	lastPacket []byte
 	lastSent   time.Time
 	keepalive  time.Duration
+
+	// waiting: the peer's last request, not answered because this device's
+	// membership was being saved: handled again each tick until it is. The
+	// peer sends an unchanged request again only after 20-40 s, or never
+	// (hooks.Quiet), and other members take its beacon for answered
+	waiting *LobbyMessage
 
 	assembly         []byte
 	chunks           uint16
@@ -295,6 +305,18 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			if err != nil || stream.Send(ctx, tag, record) != nil {
 				return
 			}
+		}
+	}
+	handle := func(tag Tag, peer *lobbyPeer, message LobbyMessage) {
+		reply, ok := hooks.Handle(peer.session, message)
+		if message.Request {
+			peer.waiting = nil
+		}
+		if ok {
+			send(tag, peer, lobbyPacket{Message: &reply}, false)
+		} else if reply.unsaved {
+			message.Directory = nil // taken in already
+			peer.waiting = &message
 		}
 	}
 	// a retained lobby beacons only when it opens or reconnects, with a
@@ -496,6 +518,9 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				}
 				if peer.assemblyExpired(stamp) {
 					resetAssembly(peer)
+				}
+				if peer.waiting != nil {
+					handle(tag, peer, *peer.waiting)
 				}
 				var packet lobbyPacket
 				if ready {
@@ -738,9 +763,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				}
 				peer.rotation = lobbyRotationOffer{revision: packet.Rotation, seen: stamp}
 				if packet.Message != nil {
-					if reply, ok := hooks.Handle(peer.session, *packet.Message); ok {
-						send(frame.Sender, peer, lobbyPacket{Message: &reply}, false)
-					}
+					handle(frame.Sender, peer, *packet.Message)
 				}
 			}
 		}
