@@ -403,21 +403,33 @@ func (a *App) vpnDNS() []net.IP {
 	return out
 }
 
-// vpnServerCert signs (on every start) a server certificate for cn from the
-// CA certID and writes cert + key under the data dir.
+// vpnServerCert loads an imported server certificate for IKEv2 or
+// issues a server certificate from the selected CA.
 func (a *App) vpnServerCert(proto, certID, cn string) (certFile, keyFile string, err error) {
-	ca, err := a.tls.Get(certID)
+	cert, err := a.tls.Get(certID)
 	if err != nil {
-		return "", "", fmt.Errorf("CA cert %q not found", certID)
+		return "", "", fmt.Errorf("get certificate %q: %w", certID, err)
 	}
-	if !ca.IsCA {
+
+	// Only IKEv2 supports using an imported server certificate directly.
+	if proto == "ikev2" && !cert.IsCA {
+		// Check that the certificate and its matching private key can be loaded.
+		if _, err := a.tls.TLSConfig(certID); err != nil {
+			return "", "", fmt.Errorf("load IKEv2 certificate %q and private key: %w", certID, err)
+		}
+		return a.tls.CertPath(certID), a.tls.KeyPath(certID), nil
+	}
+
+	if !cert.IsCA {
 		return "", "", fmt.Errorf("cert %q is not a CA certificate", certID)
 	}
+
 	tmp := "__" + proto + "_auto__"
 	if err := a.tls.SignWithCA(certID, tmp, proto+" auto", cn, 3650); err != nil {
 		return "", "", fmt.Errorf("sign server cert: %w", err)
 	}
 	defer a.tls.Delete(tmp)
+
 	certPEM, err := os.ReadFile(a.tls.CertPath(tmp))
 	if err != nil {
 		return "", "", err
@@ -426,11 +438,14 @@ func (a *App) vpnServerCert(proto, certID, cn string) (certFile, keyFile string,
 	if err != nil {
 		return "", "", err
 	}
+
 	dir := filepath.Join(a.dataDir, "vpn")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", "", err
 	}
-	certFile, keyFile = filepath.Join(dir, proto+"-server.crt"), filepath.Join(dir, proto+"-server.key")
+
+	certFile = filepath.Join(dir, proto+"-server.crt")
+	keyFile = filepath.Join(dir, proto+"-server.key")
 	if err := os.WriteFile(certFile, certPEM, 0644); err != nil {
 		return "", "", err
 	}
