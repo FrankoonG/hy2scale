@@ -6,7 +6,7 @@
 // last move up to it. A preferred path is taken back as soon as it is usable
 // (base window 0); one that failed soon after a move up to it waits the up
 // window, doubled on each repeat, halved back to 0 once it holds. The
-// windows are those of core/msess.
+// up windows are those of core/msess.
 package pathorder
 
 import (

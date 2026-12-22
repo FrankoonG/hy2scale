@@ -12,8 +12,10 @@ import (
 //
 //   - the active path unusable (data stalled on it, or the prober finds it
 //     Bad) → the first usable path, in order; none usable → stay;
-//   - an earlier path usable long enough → move up to the earliest such;
-//     a path that fails again soon after is given a longer window next time.
+//   - an earlier path usable long enough and not losing packets → move up to
+//     the earliest such; a path that fails again soon after is given a longer
+//     window next time. One that keeps losing a little (never unusable for
+//     long) is tried again after LossyRetry.
 //
 // Sessions worth protecting keep warm standbys (idle subflows) on the paths
 // ahead of the active one and the next one down, so most switches need no
@@ -24,7 +26,8 @@ var (
 	UpWindow      = 2 * time.Second        // usable this long before moving up to a path
 	StuckWindow   = 5 * time.Second        // ...when it was left because data stalled on it
 	MaxUpWindow   = 32 * time.Second       // flap damping ceiling
-	FlapTime      = 15 * time.Second       // unusable this soon after moving up: double its window
+	FlapTime      = 30 * time.Second       // unusable this soon after moving up: double its window (above HealthWindow, or loss just past its window escapes it)
+	LossyRetry    = 3 * time.Minute        // a session off a lossy earlier path this long moves up to it all the same
 	MinSwitchGap  = 500 * time.Millisecond // between two switches of one session
 	UpJitter      = time.Second            // per session: spreads returns of many sessions
 	StuckMin      = 400 * time.Millisecond // floor of the stalled-carrier test
@@ -241,7 +244,14 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 				if t, ok := pm.leftAt[order[i].Name]; ok && now.Sub(t) < usableFor {
 					usableFor = now.Sub(t) // left for a stall the probes may not see
 				}
-				if ready(order[i]) && h.State != HealthBad && h.State != HealthUnknown && usableFor >= window(order[i].Name) {
+				away := pm.opened
+				if t, ok := pm.leftAt[order[i].Name]; ok {
+					away = t
+				}
+				// usable but still losing packets is where it was left, or
+				// close to it: moving up would only move back down
+				lossy := h.Lossy && now.Sub(away) < LossyRetry
+				if ready(order[i]) && h.State != HealthBad && h.State != HealthUnknown && !lossy && usableFor >= window(order[i].Name) {
 					target, why, requeue = i, "recovered", false
 					break
 				}
