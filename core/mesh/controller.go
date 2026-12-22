@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 type ControlErrorKind uint8
@@ -154,6 +155,10 @@ func (controller *Controller) add(build func(string) (NetworkConfig, error)) (st
 	}
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
+	return controller.addLocked(build)
+}
+
+func (controller *Controller) addLocked(build func(string) (NetworkConfig, error)) (string, error) {
 	var id string
 	err := controller.edit(func(cfg *Config) error {
 		if cfg.DeviceSeed == "" {
@@ -180,8 +185,48 @@ func (controller *Controller) Create(name, ipv4Range string) (string, error) {
 	return controller.add(func(seed string) (NetworkConfig, error) { return NewMembershipNetwork(seed, name, ipv4Range) })
 }
 
+// Join joins with an invite. It takes the place of a join to the same network
+// made with another invite and never admitted.
 func (controller *Controller) Join(invite string) (string, error) {
-	return controller.add(func(string) (NetworkConfig, error) { return JoinMembershipNetwork(strings.TrimSpace(invite)) })
+	invite = strings.TrimSpace(invite)
+	if err := controller.ready(); err != nil {
+		return "", err
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if parsed, err := ParseInvite(invite); err == nil && parsed.ValidAt(time.Now().UnixMilli()) {
+		_, err := controller.dropUnadmittedLocked(parsed.NetworkID.String(), func(pending *JoinRequest) bool {
+			return pending == nil || pending.Invite.ID() != parsed.ID()
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	return controller.addLocked(func(string) (NetworkConfig, error) { return JoinMembershipNetwork(invite) })
+}
+
+// dropUnadmittedLocked deletes network id when this device was never admitted
+// to it (still waiting, or given up while it waited) and drop accepts its
+// pending request (nil once given up); it reports whether it did
+// (controller.mu held).
+func (controller *Controller) dropUnadmittedLocked(id string, drop func(*JoinRequest) bool) (bool, error) {
+	errKept := errors.New("kept")
+	err := controller.edit(func(cfg *Config) error {
+		index := networkIndex(*cfg, id)
+		if index < 0 {
+			return errKept
+		}
+		membership := &cfg.Networks[index].Membership
+		if membership.PendingJoin == nil && (!membership.Left || len(membership.Entries) != 0) || !drop(membership.PendingJoin) {
+			return errKept
+		}
+		cfg.Networks = slices.Delete(cfg.Networks, index, index+1)
+		return nil
+	})
+	if errors.Is(err, errKept) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 type NetworkPatch struct {
@@ -336,6 +381,9 @@ func (controller *Controller) Leave(id string) error {
 	}
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
+	if dropped, err := controller.dropUnadmittedLocked(id, func(*JoinRequest) bool { return true }); dropped || err != nil {
+		return err
+	}
 	for _, view := range controller.manager.List() {
 		if view.ID == id && (view.State == "left" || view.State == "removed") {
 			return controller.edit(func(cfg *Config) error {

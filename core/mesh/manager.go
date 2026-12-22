@@ -365,6 +365,14 @@ func (manager *Manager) List() []NetworkView {
 		if view.Events == nil {
 			view.Events = []MembershipEvent{}
 		}
+		if current.membershipState.PendingJoin != nil {
+			// waiting: no role yet, but the join can be given up, and its
+			// switch is the one the user set
+			view.Enabled = current.wantedEnabled
+			if !slices.Contains(view.MyRights, string(MembershipLeave)) {
+				view.MyRights = append(view.MyRights, string(MembershipLeave))
+			}
+		}
 		if current.wantedEnabled && !config.Enabled && current.membershipState.PendingJoin != nil {
 			view.State, view.Reason = StateWaitingForAdmission, "pending_join"
 			if current.cannotRendezvousLocked(now) {
