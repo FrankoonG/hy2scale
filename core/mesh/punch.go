@@ -144,7 +144,9 @@ func (plane *relay) punchDevice(tag Tag) DeviceID {
 }
 
 func (plane *relay) punchGatherer(call punch.Caller) punch.Gatherer {
-	gatherer := punch.Gatherer{Call: call, Timeout: 2 * time.Second, AllowLoopback: plane.punchListener() != nil}
+	own := sync.OnceValue(plane.manager.MemberAddrs) // read when it gathers
+	gatherer := punch.Gatherer{Call: call, Timeout: 2 * time.Second, AllowLoopback: plane.punchListener() != nil,
+		Exclude: func(addr netip.Addr) bool { return slices.Contains(own(), addr) }}
 	if listen := plane.punchListener(); listen != nil {
 		gatherer.Listen = func(network string, _ net.IP, _ int) (net.PacketConn, error) {
 			if network != "udp4" {

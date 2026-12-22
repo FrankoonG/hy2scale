@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ type Gatherer struct {
 	Manual  []string
 	Timeout time.Duration // per probe (default 5 s)
 	Logf    func(string, ...any)
+	// Exclude: interface addresses never offered (those this device has in
+	// its member networks). nil = none.
+	Exclude func(netip.Addr) bool
 	// AllowLoopback: the other side's loopback candidates are taken (tests
 	// on one host); never otherwise.
 	AllowLoopback bool
@@ -151,7 +155,7 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 			g.Cands = append(g.Cands, Cand{Addr: addr, Kind: kind})
 		}
 	}
-	host := hostIPs(sock, family)
+	host := hostIPs(sock, family, gt.Exclude)
 	for _, ip := range host {
 		add(netip.AddrPortFrom(ip, uint16(port)).String(), KindHost)
 	}
@@ -243,8 +247,9 @@ func (gt *Gatherer) GatherAll(ctx context.Context, families []string) []*Gathere
 const maxHost = 8
 
 // hostIPs: the socket's own address when it is bound to one, else the
-// usable addresses of the system's interfaces in family (at most maxHost).
-func hostIPs(sock net.PacketConn, family string) []netip.Addr {
+// usable addresses of the system's interfaces in family (at most maxHost, see
+// OrderHost).
+func hostIPs(sock net.PacketConn, family string, exclude func(netip.Addr) bool) []netip.Addr {
 	if la, ok := sock.LocalAddr().(*net.UDPAddr); ok {
 		if ip, ok := netip.AddrFromSlice(la.IP); ok && !ip.Unmap().IsUnspecified() {
 			ip = ip.Unmap()
@@ -254,9 +259,36 @@ func hostIPs(sock net.PacketConn, family string) []netip.Addr {
 			return nil
 		}
 	}
-	ips := systemIPs(family)
+	ips := OrderHost(systemIPs(family), exclude)
 	if len(ips) > maxHost {
 		ips = ips[:maxHost]
 	}
 	return ips
+}
+
+// overlayRanges: mostly given to virtual interfaces (this program's networks,
+// other VPNs, a client's own TUN), but a LAN may use them too.
+var overlayRanges = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
+// OrderHost puts interface addresses in the order they are offered: few are,
+// and virtual interfaces must not crowd out the LAN's address. Those exclude
+// reports are left out, those of overlayRanges come last; otherwise the
+// order is kept.
+func OrderHost(ips []netip.Addr, exclude func(netip.Addr) bool) []netip.Addr {
+	var first, last []netip.Addr
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		switch {
+		case exclude != nil && exclude(ip):
+		case slices.ContainsFunc(overlayRanges, func(p netip.Prefix) bool { return p.Contains(ip) }):
+			last = append(last, ip)
+		default:
+			first = append(first, ip)
+		}
+	}
+	return append(first, last...)
 }

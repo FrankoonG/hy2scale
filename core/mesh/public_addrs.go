@@ -3,6 +3,7 @@ package mesh
 import (
 	"crypto/ed25519"
 	"encoding/binary"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -59,6 +60,29 @@ func (manager *Manager) SetPublicAddrs(v4, v6 netip.Addr) {
 		}
 		current.mu.Unlock()
 	}
+}
+
+// MemberAddrs: the addresses this device has in its member networks. They are
+// never punch candidates: a path must not run inside another network, and one
+// network's members are not told of the others. (The addresses, not the
+// networks' ranges: a range is its administrators' choice and may be the LAN's.)
+func (manager *Manager) MemberAddrs() []netip.Addr {
+	manager.mu.Lock()
+	networks := slices.Collect(maps.Values(manager.networks))
+	manager.mu.Unlock()
+	var out []netip.Addr
+	for _, current := range networks {
+		current.mu.Lock()
+		v4 := current.id.AllocateIPv4(current.snapshotLocked())[current.device]
+		v6 := current.id.DeviceIPv6(current.device)
+		current.mu.Unlock()
+		for _, addr := range []netip.Addr{v4, v6} {
+			if addr.IsValid() {
+				out = append(out, addr)
+			}
+		}
+	}
+	return out
 }
 
 // SetPublicAddrs is the controller form of Manager.SetPublicAddrs.
