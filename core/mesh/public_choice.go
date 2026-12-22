@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	mathrand "math/rand/v2"
 	"net/netip"
 	"slices"
@@ -26,7 +27,9 @@ import (
 // outage move on to the same next relay) and, while a network would choose
 // it, probed again after 5-30 minutes, and soon when some relay connects
 // again after failures (the network came back); a relay that requires
-// authentication is left for hours; when every relay of a kind is down, the
+// authentication is left for hours; one given up after 10 seconds is probed
+// every 10-15 seconds at first while others connect, as members that never
+// lost it are still there; when every relay of a kind is down, the
 // best ranked are used anyway. Every scope is carried on the chosen
 // relays (one connection each, see public_hub.go). Members also announce the
 // relays they use (signed, in presence) and invites carry the issuer's: an
@@ -50,6 +53,9 @@ const (
 	publicUnusable   = 6 * time.Hour    // a relay requiring authentication is left this long
 	publicRefusing   = 30 * time.Minute // one that refused this device's events: it may have been its own trouble
 	publicProbeSoon  = 20 * time.Second // after the network came back
+
+	publicEarlyProbe = 10 * time.Second // one given up early is probed this often (plus jitter)...
+	publicEarlyFor   = 3 * time.Minute  // ...until it has been failing this long
 )
 
 type laneHint struct {
@@ -233,6 +239,23 @@ func probeDelay(backoff time.Duration) time.Duration {
 	return backoff + mathrand.N(backoff/2)
 }
 
+// recent: given up early, and failing for less than publicEarlyFor. The other
+// members may still be on it, so it is probed often.
+func (failure *laneFailure) recent(now time.Time) bool {
+	return failure.early && now.Sub(failure.since) < publicEarlyFor
+}
+
+// probeAgain sets when a down relay is probed next, after an attempt that
+// began at began failed.
+func (failure *laneFailure) probeAgain(began, now time.Time) {
+	if failure.recent(now) {
+		failure.retryAt = began.Add(probeDelay(publicEarlyProbe))
+		return
+	}
+	failure.backoff = min(max(2*failure.backoff, publicProbeFirst), publicProbeMax)
+	failure.retryAt = now.Add(probeDelay(failure.backoff))
+}
+
 // noteLaneResult records a connection to a relay attempted at began. A success
 // clears the relay and, when others are down, has them probed soon: the
 // network came back. Those given up early are probed at once: another member
@@ -265,8 +288,7 @@ func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, 
 	}
 	failure.endpoint = endpoint
 	if failure.down(now) && failure.retryAt.IsZero() {
-		failure.backoff = publicProbeFirst
-		failure.retryAt = now.Add(probeDelay(failure.backoff))
+		failure.probeAgain(began, now)
 	}
 }
 
@@ -304,8 +326,11 @@ func (public *publicTransport) down(id string, now time.Time) bool {
 // connection and a subscription on a throwaway topic. Only a relay some
 // network would choose if it were up is probed (no periodic connections to
 // relays nothing needs). Rooms stay where they are meanwhile; a relay that
-// answers is chosen again.
+// answers is chosen again. One given up early is probed often only while
+// another relay is connected: with none, the device itself is offline, and the
+// first connection has them all probed (see noteLaneResult).
 func (public *publicTransport) probeDown(now time.Time) {
+	connected := public.connected()
 	public.mu.Lock()
 	var due []*laneFailure
 	for id, failure := range public.failing {
@@ -316,9 +341,11 @@ func (public *publicTransport) probeDown(now time.Time) {
 		if !failure.down(now) || failure.probing || now.Sub(public.wanted[id]) > publicWantedFor {
 			continue
 		}
+		if failure.recent(now) && !connected {
+			continue
+		}
 		if failure.retryAt.IsZero() {
-			failure.backoff = publicProbeFirst
-			failure.retryAt = failure.since.Add(publicDownAfter).Add(probeDelay(failure.backoff))
+			failure.probeAgain(now, now)
 		}
 		if !now.Before(failure.retryAt) {
 			failure.probing = true
@@ -331,8 +358,16 @@ func (public *publicTransport) probeDown(now time.Time) {
 	}
 }
 
+// connected: some relay is connected and takes this device's events.
+func (public *publicTransport) connected() bool {
+	public.mu.Lock()
+	hubs := slices.Collect(maps.Values(public.hubs))
+	public.mu.Unlock()
+	return slices.ContainsFunc(hubs, (*laneHub).useful)
+}
+
 func (public *publicTransport) probe(failure *laneFailure) {
-	endpoint := failure.endpoint
+	endpoint, began := failure.endpoint, time.Now()
 	err := func() error {
 		lane, err := public.laneFor(endpoint)
 		if err != nil {
@@ -361,9 +396,7 @@ func (public *publicTransport) probe(failure *laneFailure) {
 	public.mu.Lock()
 	defer public.mu.Unlock()
 	failure.probing = false
-	// probed early after another relay connected, it has no backoff yet
-	failure.backoff = min(max(2*failure.backoff, publicProbeFirst), publicProbeMax)
-	failure.retryAt = now.Add(probeDelay(failure.backoff))
+	failure.probeAgain(began, now)
 }
 
 // rankLanes orders relays for scope: by HMAC(scope secret, kind, address).
