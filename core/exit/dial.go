@@ -307,7 +307,7 @@ func (e *Engine) dialExit(ctx context.Context, exitVia, addr string) (net.Conn, 
 			if len(paths) > 0 {
 				pick := paths[mrand.IntN(len(paths))]
 				log.Printf("[exit] %s not direct peer, using path: %s", parts[0], pick)
-				return e.dialExit(ctx, pick, addr)
+				return e.dialExit(withBare(ctx, parts[0]), pick, addr)
 			}
 		}
 	}

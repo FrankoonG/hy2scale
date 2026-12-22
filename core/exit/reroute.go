@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/msess"
-	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/policy"
 )
 
 // RerouteResult: what Reroute did with the live sessions.
@@ -85,6 +85,8 @@ func (e *Engine) rerouteOne(ls *liveSession) (int, string) {
 		return rerouteSame, ""
 	default:
 	}
+	ls.move.Lock()
+	defer ls.move.Unlock()
 	rt, ok := ls.again()
 	why := ""
 	switch {
@@ -96,14 +98,15 @@ func (e *Engine) rerouteOne(ls *liveSession) (int, string) {
 		why = "its exit interface changed"
 	}
 	kept := false
-	mode, msm, paths := "", msess.ModeSelector, []string(nil)
+	mode, msm, paths, via := "", msess.ModeSelector, []string(nil), ""
 	if why == "" {
 		mode, msm = sessionMode(rt.Mode)
 		paths = rt.Paths
 		if mode == modeDirect || len(paths) == 0 {
 			paths = []string{rt.Exit}
 		}
-		carriers := e.rerouteCarriers(paths, mode, ls.conn.Exit(), ls.restrict, rt.Expand)
+		var carriers []msess.Path
+		carriers, via = e.rerouteCarriers(ls, paths, mode, rt.Expand, policy.PreferredOf(rt.Quality))
 		switch ls.conn.Retarget(carriers, msm, TuningOf(rt.Quality)) {
 		case msess.RetargetNoExit:
 			why = "its exit is not in the new path group"
@@ -127,7 +130,8 @@ func (e *Engine) rerouteOne(ls *liveSession) (int, string) {
 	if rt.Owner != nil {
 		o = *rt.Owner
 	}
-	ls.iface = rt.Iface
+	ls.iface, ls.via = rt.Iface, via
+	ls.expand, ls.preferred = rt.Expand, policy.PreferredOf(rt.Quality)
 	key := groupKey(o, mode, paths, rt.Expand)
 	if key == ls.key {
 		return rerouteSame, ""
@@ -163,35 +167,147 @@ func modeName(m msess.Mode, want string) string {
 	return "quality"
 }
 
-// rerouteCarriers: the carriers of specs that end at exit (as msessPaths
-// builds them, without its rule for a legacy first exit — the session's
-// exit already speaks msess). Direct mode: the one chain, no alternatives.
-func (e *Engine) rerouteCarriers(specs []string, mode, exit string, r proto.Restrict, expand *bool) []msess.Path {
-	alts := mode != modeDirect && expands(expand, specs)
-	var out []msess.Path
-	seen := map[string]bool{}
-	add := func(parts []string) {
-		k := strings.Join(parts, "/")
-		if seen[k] || parts[len(parts)-1] != exit {
-			return
+// rerouteCarriers: the carriers of specs that end at the session's exit (as
+// msessPaths builds them, without its rule for a legacy first exit — the
+// session's exit already speaks msess), and the session's via from now on.
+// Direct mode: the one chain; a route naming the exit alone, bareCarriers.
+func (e *Engine) rerouteCarriers(ls *liveSession, specs []string, mode string, expand *bool, preferred []string) ([]msess.Path, string) {
+	exit := ls.conn.Exit()
+	if mode == modeDirect {
+		if len(specs) == 0 || specs[0] == "" || e.isExitPathDisabled(specs[0]) {
+			return nil, ""
 		}
-		seen[k] = true
-		out = append(out, e.msessCarriers(parts, r)...)
+		parts, err := e.exitChain(specs[0])
+		if err != nil || len(parts) == 0 || parts[len(parts)-1] != exit {
+			return nil, ""
+		}
+		if len(parts) == 1 {
+			return e.bareCarriers(exit, ls)
+		}
+		if !e.node.HasPeer(parts[0]) {
+			return nil, ""
+		}
+		return e.msessCarriers(parts, ls.restrict), ""
 	}
-	for _, sp := range specs {
-		if sp == "" || e.isExitPathDisabled(sp) {
+	chains, fromPreferred := e.exitChains(specs, expand, preferred)
+	var out []msess.Path
+	for _, parts := range chains {
+		if parts[len(parts)-1] != exit {
 			continue
 		}
-		parts, err := e.exitChain(sp)
-		if err != nil || len(parts) == 0 || !e.node.HasPeer(parts[0]) {
-			continue
+		carriers := e.msessCarriers(parts, ls.restrict)
+		for i := range carriers {
+			carriers[i].Preferred = fromPreferred[strings.Join(parts, "/")]
 		}
-		add(parts)
-		if alts && len(parts) == 1 {
-			for _, alt := range e.msessAltPaths(parts[0]) {
-				add(alt)
+		out = append(out, carriers...)
+	}
+	return out, ""
+}
+
+// bareCarriers: the carriers of a direct-mode session whose route names its
+// exit alone: the direct connection first, taken as soon as it is up; then
+// the path through other nodes the session runs on or, with no direct
+// connection, one found now — it carries on there when the direct
+// connection goes. A session opened on the direct connection has no other.
+func (e *Engine) bareCarriers(exit string, ls *liveSession) ([]msess.Path, string) {
+	var out []msess.Path
+	if e.node.HasPeer(exit) {
+		out = e.msessCarriers([]string{exit}, ls.restrict)
+		for i := range out {
+			out[i].Preferred = true
+		}
+	}
+	usable := func(path string) []string {
+		if e.isExitPathDisabled(path) {
+			return nil
+		}
+		parts, err := e.exitChain(path)
+		if err != nil || len(parts) < 2 || parts[len(parts)-1] != exit || !e.node.HasPeer(parts[0]) {
+			return nil
+		}
+		return parts
+	}
+	cands := []string{ls.via}
+	if len(out) == 0 {
+		for _, sf := range ls.conn.Subflows() {
+			if sf.Active {
+				name, _, _ := strings.Cut(sf.Path, "@") // "x@1" is carrier 1 of path x
+				cands = append(cands, name)
 			}
 		}
+		cands = append(cands, e.findPathsTo(exit)...)
 	}
-	return out
+	for _, path := range cands {
+		if parts := usable(path); parts != nil {
+			return append(out, e.msessCarriers(parts, ls.restrict)...), path
+		}
+	}
+	return out, ""
+}
+
+// directUp: name is a direct peer now (a punched route that came up is
+// one). The open sessions to it whose exit group names it alone, opened
+// while it was only reachable through other nodes, get the direct
+// connection in its place in their order (first, unless the group lists
+// other paths before it) and move to it without losing a byte. Their
+// route is not decided again, and none is ever closed here; a path written
+// out ("r/name") stays that path.
+func (e *Engine) directUp(name string) {
+	r := &e.ms.live
+	r.mu.Lock()
+	var list []*liveSession
+	for _, ls := range r.sess {
+		if ls.conn.Exit() == name {
+			list = append(list, ls)
+		}
+	}
+	r.mu.Unlock()
+	n := 0
+	for _, ls := range list {
+		if e.takeDirect(ls, name) {
+			n++
+		}
+	}
+	if n > 0 {
+		log.Printf("[exit] %s is directly connected: %d open connections take it", name, n)
+	}
+}
+
+func (e *Engine) takeDirect(ls *liveSession, name string) bool {
+	select {
+	case <-ls.conn.Done():
+		return false
+	default:
+	}
+	ls.move.Lock()
+	defer ls.move.Unlock()
+	r := &e.ms.live
+	r.mu.Lock()
+	mode, specs, expand, preferred, via := ls.mode, ls.paths, ls.expand, ls.preferred, ls.via
+	r.mu.Unlock()
+	if mode == modeDirect && via == "" {
+		return false // already on the direct connection, or on a written path
+	}
+	bare := false
+	for _, sp := range specs {
+		if parts, err := e.exitChain(sp); err == nil && len(parts) == 1 && parts[0] == name {
+			bare = true
+		}
+	}
+	if !bare {
+		return false
+	}
+	st := ls.conn.Live()
+	for _, p := range st.Paths {
+		if base, _, _ := strings.Cut(p.Name, "@"); base == name {
+			return false // in its group already: the selector returns to it
+		}
+	}
+	carriers, _ := e.rerouteCarriers(ls, specs, mode, expand, preferred)
+	direct := false
+	for _, p := range carriers {
+		base, _, _ := strings.Cut(p.Name, "@")
+		direct = direct || base == name
+	}
+	return direct && ls.conn.Retarget(carriers, st.Mode, st.Tuning) != msess.RetargetNoExit
 }

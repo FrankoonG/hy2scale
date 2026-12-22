@@ -616,6 +616,7 @@ type Node struct {
 	attrs         attrStore // node attributes (attrs.go)
 	rooms         roomState // rooms and DERP (room.go)
 	msessHandler  func(stream net.Conn)
+	onPeerUp      func(name string) // SetOnPeerUp
 	// instance id for node access by user (access.go)
 	instOnce sync.Once
 	inst     string
@@ -1187,6 +1188,7 @@ func (n *Node) AttachNative(ctx context.Context, peerName string, client hyclien
 	n.mu.Lock()
 	n.peers[peerName] = p
 	n.mu.Unlock()
+	n.peerUp(peerName)
 	defer func() {
 		cancel()
 		n.mu.Lock()
@@ -1361,6 +1363,7 @@ func (n *Node) AttachTo(ctx context.Context, peerName string, client hyclient.Cl
 		n.peers[actualName] = p
 	}
 	n.mu.Unlock()
+	n.peerUp(actualName)
 	// Close old PRIMARY QUIC client to force-terminate stale streams.
 	// Extra connections are preserved above.
 	if oldPeer != nil {
@@ -1840,6 +1843,7 @@ func (n *Node) handleRegister(ctx context.Context, stream net.Conn) {
 		n.peers[name] = p
 	}
 	n.mu.Unlock()
+	n.peerUp(name)
 	regAddr := ""
 	if ra := stream.RemoteAddr(); ra != nil {
 		regAddr = ra.String()
@@ -3437,6 +3441,18 @@ func (n *Node) SetSpeedHandler(handler func(stream net.Conn)) {
 // identification the direct nodeOutbound.TCP path already wraps for.
 func (n *Node) SetAPIStreamWrap(fn func(stream net.Conn, authID string) net.Conn) {
 	n.apiStreamWrap = fn
+}
+
+// SetOnPeerUp registers a callback that fires, on its own goroutine, each
+// time a connection makes name a direct peer (either direction, a
+// reconnection too): dials to it take that connection from then on. Set it
+// before the node connects or serves.
+func (n *Node) SetOnPeerUp(f func(name string)) { n.onPeerUp = f }
+
+func (n *Node) peerUp(name string) {
+	if f := n.onPeerUp; f != nil {
+		go f(name)
+	}
 }
 
 // SetOnInboundIdentity registers a callback that fires when an inbound peer

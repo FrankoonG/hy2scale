@@ -102,6 +102,7 @@ func (n *Node) AttachAccess(ctx context.Context, peerName string, client hyclien
 	}
 	n.peers[name] = p
 	n.mu.Unlock()
+	n.peerUp(name)
 	if old != nil {
 		if old.cancel != nil {
 			old.cancel()

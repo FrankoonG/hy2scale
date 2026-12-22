@@ -48,6 +48,19 @@ func expandOf(ctx context.Context) *bool {
 	return m.expand
 }
 
+type bareKey struct{}
+
+// withBare: ctx dials a path found to node name, which the route names
+// alone and is no direct peer.
+func withBare(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, bareKey{}, name)
+}
+
+func bareOf(ctx context.Context) string {
+	name, _ := ctx.Value(bareKey{}).(string)
+	return name
+}
+
 func againOf(ctx context.Context) func() (Route, bool) {
 	m, _ := ctx.Value(routeKey{}).(routeMeta)
 	return m.again
@@ -86,6 +99,13 @@ type liveSession struct {
 	again    func() (Route, bool)
 	restrict proto.Restrict
 	iface    string
+	// its exit group's Route.Expand and preferred paths
+	expand    *bool
+	preferred []string
+	// via: direct mode, the route names the exit alone: the path through
+	// other nodes the session was opened on ("" = the direct connection)
+	via  string
+	move sync.Mutex // one change of its paths at a time
 }
 
 // modeDirect: a direct-mode connection's session (one pinned exit chain):
@@ -135,6 +155,10 @@ func groupKey(o Owner, mode string, paths []string, expand *bool) string {
 
 // track registers c until its session ends.
 func (e *Engine) track(ctx context.Context, c *msess.Conn, mode string, exitVia string, exitPaths []string) {
+	e.trackVia(ctx, c, mode, exitVia, exitPaths, "")
+}
+
+func (e *Engine) trackVia(ctx context.Context, c *msess.Conn, mode string, exitVia string, exitPaths []string, via string) {
 	o := ownerOf(ctx)
 	if o == nil {
 		o = &Owner{}
@@ -144,7 +168,8 @@ func (e *Engine) track(ctx context.Context, c *msess.Conn, mode string, exitVia 
 		paths = []string{exitVia}
 	}
 	ls := &liveSession{conn: c, owner: *o, mode: mode, paths: append([]string(nil), paths...), since: time.Now(),
-		seen: map[string]uint64{}, again: againOf(ctx), restrict: RestrictOf(ctx), iface: egressOf(ctx)}
+		seen: map[string]uint64{}, again: againOf(ctx), restrict: RestrictOf(ctx), iface: egressOf(ctx),
+		expand: expandOf(ctx), preferred: policy.PreferredOf(qualityOf(ctx)), via: via}
 	ls.key = groupKey(ls.owner, mode, ls.paths, expandOf(ctx))
 	r := &e.ms.live
 	r.mu.Lock()

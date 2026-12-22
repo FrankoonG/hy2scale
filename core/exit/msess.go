@@ -67,6 +67,7 @@ func (e *Engine) initMsess() {
 	e.ms.server = server(0)
 	e.ms.restricted = server(proto.DenyInternal)
 	e.ms.prober = msess.NewProber(nil)
+	e.node.SetOnPeerUp(e.directUp)
 	e.node.SetMsessHandler(func(c net.Conn) {
 		if relay.RestrictOf(c)&proto.DenyInternal != 0 {
 			e.ms.restricted.Handle(c)
@@ -249,38 +250,7 @@ func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict
 	if len(specs) == 0 {
 		specs = []string{exitVia}
 	}
-	alts := expands(expand, specs)
-	specs = pathorder.Order(specs, preferred) // the preferred group first
-	var chains [][]string
-	seen := map[string]bool{}
-	fromPreferred := map[string]bool{}
-	current := false
-	add := func(parts []string) {
-		k := strings.Join(parts, "/")
-		if !seen[k] {
-			seen[k] = true
-			chains = append(chains, parts)
-			fromPreferred[k] = current
-		}
-	}
-	for _, sp := range specs {
-		current = slices.Contains(preferred, sp)
-		if sp == "" || e.isExitPathDisabled(sp) {
-			continue
-		}
-		parts, err := e.exitChain(sp)
-		if err != nil || len(parts) == 0 {
-			continue
-		}
-		if e.node.HasPeer(parts[0]) {
-			add(parts)
-		}
-		if alts && len(parts) == 1 {
-			for _, alt := range e.msessAltPaths(parts[0]) {
-				add(alt)
-			}
-		}
-	}
+	chains, fromPreferred := e.exitChains(specs, expand, preferred)
 	// The preferred (first configured) exit can't do sessions: keep the
 	// pre-1.3.10 behaviour for this user rather than silently moving them
 	// to another exit while the mesh is only partly upgraded.
@@ -298,6 +268,41 @@ func (e *Engine) msessPaths(exitVia string, exitPaths []string, r proto.Restrict
 		}
 	}
 	return out
+}
+
+// exitChains: the hop chains of an exit group usable now, in the order to
+// use them (the preferred group first), and which come from a preferred
+// path (by their joined name). A bare node name takes its one-intermediate
+// alternatives as expand says, also while the node is no direct peer.
+func (e *Engine) exitChains(specs []string, expand *bool, preferred []string) (chains [][]string, fromPreferred map[string]bool) {
+	alts := expands(expand, specs)
+	fromPreferred = map[string]bool{}
+	seen := map[string]bool{}
+	for _, sp := range pathorder.Order(specs, preferred) {
+		if sp == "" || e.isExitPathDisabled(sp) {
+			continue
+		}
+		parts, err := e.exitChain(sp)
+		if err != nil || len(parts) == 0 {
+			continue
+		}
+		add := func(parts []string) {
+			if k := strings.Join(parts, "/"); !seen[k] {
+				seen[k] = true
+				chains = append(chains, parts)
+				fromPreferred[k] = slices.Contains(preferred, sp)
+			}
+		}
+		if e.node.HasPeer(parts[0]) {
+			add(parts)
+		}
+		if alts && len(parts) == 1 {
+			for _, alt := range e.msessAltPaths(parts[0]) {
+				add(alt)
+			}
+		}
+	}
+	return chains, fromPreferred
 }
 
 // msessLegacy: the exit of parts is known not to speak msess (an older
@@ -474,7 +479,13 @@ func (e *Engine) dialMsessDirect(ctx context.Context, parts []string, addr strin
 	if err != nil {
 		return nil, true, err
 	}
-	e.track(ctx, c, modeDirect, strings.Join(parts, "/"), nil)
+	via := strings.Join(parts, "/")
+	if name := bareOf(ctx); name != "" && name == exit && len(parts) > 1 {
+		// the route names the exit alone; via is how it is reached for now
+		e.trackVia(ctx, c, modeDirect, name, nil, via)
+	} else {
+		e.track(ctx, c, modeDirect, via, nil)
+	}
 	return c, true, nil
 }
 
