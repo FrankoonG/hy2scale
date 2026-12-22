@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -1187,7 +1188,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 		if rb == 0 {
 			rb = time.Hour
 		}
-		return int(ra - rb)
+		return cmp.Compare(ra, rb)
 	})
 	var due []linkRoute
 	var first []bool
