@@ -58,6 +58,9 @@ type MemberView struct {
 	// online, but only through member relays (Path "member_relay").
 	PathMode  MemberPathMode `json:"path_mode,omitempty"`
 	RelayOnly bool           `json:"relay_only"`
+	// NoRelay: offline here although met on a public service: no direct path
+	// came up and no node or member relays between the two.
+	NoRelay bool `json:"no_relay,omitempty"`
 	// PublicIPv4 / PublicIPv6: the member's public addresses as it last
 	// announced them (zero = unknown); this device's own from SetPublicAddrs.
 	PublicIPv4 netip.Addr `json:"public_ipv4"`
@@ -125,6 +128,9 @@ type network struct {
 	rooms                               map[string]*relay
 	roomState                           string
 	roomReason                          string
+	nodeRooms                           bool                   // a node that may host rooms is reachable (network_state.go)
+	publicLost                          time.Time              // since when no public service is up
+	unreached                           map[DeviceID]time.Time // members met but reached over no path, since when
 	clock                               Stamp
 	records                             map[DeviceID]Record
 	announced                           map[DeviceID]roomAnnouncement
@@ -323,6 +329,7 @@ func (manager *Manager) List() []NetworkView {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	views := make([]NetworkView, 0, len(manager.networks))
+	now := time.Now()
 	for _, current := range manager.networks {
 		current.mu.Lock()
 		if current.membershipState.Left && len(current.membership.Entries()) == 0 {
@@ -359,7 +366,10 @@ func (manager *Manager) List() []NetworkView {
 			view.Events = []MembershipEvent{}
 		}
 		if current.wantedEnabled && !config.Enabled && current.membershipState.PendingJoin != nil {
-			view.State, view.Reason = "waiting_for_room", "pending_join"
+			view.State, view.Reason = StateWaitingForAdmission, "pending_join"
+			if current.cannotRendezvousLocked(now) {
+				view.State = StateCannotRendezvous
+			}
 			if current.lobby.failure != "" {
 				view.Reason = current.lobby.failure
 			}
@@ -370,7 +380,7 @@ func (manager *Manager) List() []NetworkView {
 			view.Exit = &exit
 		}
 		if config.Enabled {
-			view.State = "waiting_for_room"
+			view.State = StateWaitingForMembers
 			if current.roomState != "" {
 				view.State, view.Reason = current.roomState, current.roomReason
 			}
@@ -418,6 +428,8 @@ func (manager *Manager) List() []NetworkView {
 				} else if config.Enabled && current.link != nil && current.link.reachableLocked(record.Device) && current.link.peerOnlineLocked(record.Device) {
 					member.Online, member.Path, member.RelayOnly = true, "member_relay", true
 					view.State, view.Reason = "online", ""
+				} else {
+					member.NoRelay = config.Enabled && current.noRelayLocked(record.Device, now)
 				}
 			}
 			view.Members = append(view.Members, member)

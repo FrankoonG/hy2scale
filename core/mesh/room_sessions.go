@@ -213,14 +213,16 @@ func (manager *Manager) runRooms(current *network) {
 				go manager.runRoom(ctx, current, session, provider)
 			}
 		}
+		manager.noteRendezvous(current, manager.room != nil && (!realRooms || hasRoomCandidate || len(targets) != 0), now)
 		current.mu.Lock()
-		current.roomState, current.roomReason = "waiting_for_room", ""
-		if enabled && realRooms && len(targets) == 0 && !hasRoomCandidate {
-			current.roomState = "no_derp"
+		current.noteUnreachedLocked(now)
+		current.roomState, current.roomReason = StateWaitingForMembers, ""
+		if current.cannotRendezvousLocked(now) {
+			current.roomState = StateCannotRendezvous
 		}
 		for _, target := range targets {
 			session := sessions[target.NodeID]
-			if session.reason != "" && (len(current.rooms) == 0 || session.state == "derp_off") {
+			if session.reason != "" && current.publicGoneLocked(now) && (len(current.rooms) == 0 || session.state == "derp_off") {
 				current.roomState, current.roomReason = session.state, session.reason
 				break
 			}

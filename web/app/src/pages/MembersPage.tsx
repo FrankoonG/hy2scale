@@ -125,7 +125,7 @@ function NetworkCard({ net, onInvite }: { net: MeshNetwork; onInvite: (id: strin
       key: 'state', title: t('mesh.status'), sortValue: (m) => (m.online ? 1 : 0), render: (m) => (
         m.online
           ? <><Badge variant="green">{t(`mesh.path.${m.path}`)}</Badge>{m.latency_ms != null && <span className="mono"> {m.latency_ms} ms</span>}</>
-          : <Badge variant="muted">{t('mesh.path.offline')}</Badge>
+          : m.no_relay ? <Badge variant="warn">{t('mesh.path.no_relay')}</Badge> : <Badge variant="muted">{t('mesh.path.offline')}</Badge>
       ),
     },
   ];

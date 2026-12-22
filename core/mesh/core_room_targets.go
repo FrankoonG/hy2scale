@@ -121,5 +121,5 @@ func RoomFailure(err error) (state, reason string) {
 			return "room_error", refusal.Reason
 		}
 	}
-	return "waiting_for_room", ""
+	return StateWaitingForMembers, ""
 }

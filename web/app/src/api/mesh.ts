@@ -12,8 +12,10 @@ export interface MeshMember {
   allow_exit: boolean;
   allow_relay: boolean;
   online: boolean;
-  /** local | direct | relayed | offline */
+  /** local | direct | relayed | member_relay | offline */
   path: string;
+  /** offline here although met: no direct path and nothing relays */
+  no_relay?: boolean;
   latency_ms: number | null;
   last_seen: string | null;
   role: MeshRole;
