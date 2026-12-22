@@ -79,7 +79,7 @@ export default function IKEv2Tab() {
 
   const certOptions = [
     { value: '', label: t('ikev2.selectCACert') },
-    ...certs.filter((c) => c.is_ca).map((c) => ({ value: c.id, label: c.name || c.id })),
+    ...certs.filter((c) => !!c.key_file).map((c) => ({ value: c.id, label: c.name || c.id })),
   ];
 
   return (
