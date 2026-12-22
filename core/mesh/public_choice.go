@@ -309,6 +309,10 @@ func (public *publicTransport) probeDown(now time.Time) {
 	public.mu.Lock()
 	var due []*laneFailure
 	for id, failure := range public.failing {
+		if failure.unusable && strings.HasPrefix(id, "hint-") && public.hubs[id] == nil && !now.Before(failure.retryAt) {
+			delete(public.failing, id) // kept past its hub (see laneHub.forget)
+			continue
+		}
 		if !failure.down(now) || failure.probing || now.Sub(public.wanted[id]) > publicWantedFor {
 			continue
 		}

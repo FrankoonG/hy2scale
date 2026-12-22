@@ -234,7 +234,10 @@ func (hub *laneHub) forget() {
 	if public.hubs[hub.endpoint.ID] == hub {
 		delete(public.hubs, hub.endpoint.ID)
 		delete(public.lanes, hub.endpoint.ID)
-		delete(public.failing, hub.endpoint.ID)
+		// its refusal outlasts the hub: the invite naming it would bring it back
+		if failure := public.failing[hub.endpoint.ID]; failure == nil || !failure.unusable || !time.Now().Before(failure.retryAt) {
+			delete(public.failing, hub.endpoint.ID)
+		}
 	}
 }
 
@@ -309,7 +312,7 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 	defer ticker.Stop()
 	healthy := false
 	lost := func(err error) error {
-		if !healthy {
+		if !healthy || errors.Is(err, ErrNostrRejected) {
 			return err
 		}
 		select {
