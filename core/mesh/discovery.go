@@ -151,7 +151,9 @@ func (manager *Manager) ForwardDiscovery(datagram DiscoveryDatagram, multicast, 
 		datagram.Source = netip.AddrPortFrom(source, datagram.Source.Port())
 		datagram.Payload = bytes.Clone(datagram.Payload)
 		for device := range selected.records {
-			if plane, live := selected.peerLocked(device, ""); plane != nil {
+			// a public plane (a member met only over public services, reached
+			// directly) carries no discovery
+			if plane, live := selected.peerLocked(device, ""); plane != nil && plane.discovery != nil {
 				select {
 				case plane.discovery.send <- discoverySend{datagram, live.tag}:
 				default:
