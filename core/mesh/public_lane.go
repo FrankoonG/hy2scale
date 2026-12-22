@@ -228,3 +228,9 @@ func (conn *topicConn) Close() error {
 	}
 	return err
 }
+
+// LaneTaker is implemented by lane connections that learn whether their relay
+// takes what is published.
+type LaneTaker interface {
+	Taking() bool
+}

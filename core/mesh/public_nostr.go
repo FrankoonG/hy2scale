@@ -1128,6 +1128,11 @@ func (conn *nostrConn) awaitOK(id string, ack <-chan error) error {
 	}
 }
 
+// Taking implements LaneTaker: the last event was not refused and its OK came.
+func (conn *nostrConn) Taking() bool {
+	return conn.refusals.Load() == 0 && conn.okMisses.Load() == 0
+}
+
 func (conn *nostrConn) forgetAck(id string) {
 	conn.mu.Lock()
 	delete(conn.acks, id)

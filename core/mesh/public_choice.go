@@ -271,14 +271,15 @@ func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, 
 }
 
 // noteUnreached: a network carried on chosen, own among them ranked by this
-// device. With none of them connected its members cannot be met: those of own
+// device. With none of them connected and taking events its members cannot be
+// met: those of own
 // failing for publicAloneAfter are down now, and the next ranked are taken.
 func (public *publicTransport) noteUnreached(own, chosen []PublicEndpoint, now time.Time) {
 	for _, endpoint := range chosen {
 		public.mu.Lock()
 		hub := public.hubs[endpoint.ID]
 		public.mu.Unlock()
-		if hub != nil && hub.watching() {
+		if hub != nil && hub.useful() {
 			return
 		}
 	}

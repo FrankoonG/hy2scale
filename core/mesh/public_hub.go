@@ -405,6 +405,18 @@ func (hub *laneHub) rewatch(ctx context.Context, conn LaneConn, now time.Time) e
 	return nil
 }
 
+// useful: the connection watches the rooms' topics, and as far as the lane can
+// tell the relay takes what is published.
+func (hub *laneHub) useful() bool {
+	hub.mu.Lock()
+	conn, watching := hub.conn, len(hub.watched) != 0
+	hub.mu.Unlock()
+	if taker, ok := conn.(LaneTaker); ok && !taker.Taking() {
+		return false
+	}
+	return watching
+}
+
 func (hub *laneHub) watching() bool {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
