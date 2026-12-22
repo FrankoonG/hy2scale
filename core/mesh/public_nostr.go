@@ -47,6 +47,7 @@ const (
 	nostrTopicRate        = 64 // events a second one topic may bring on a connection (rooms take 32)
 	nostrMaxInflight      = 32
 	nostrOKMisses         = 2               // publishes in a row without an OK end the connection
+	nostrRefusals         = 3               // publishes in a row refused (OK false, not a rate limit) end it too
 	nostrOKWait           = 4 * time.Second // how long an OK may take: a distant or busy relay is not a dead one
 	nostrUselessBudget    = 2 << 20         // bytes a minute of messages not for this connection
 )
@@ -313,6 +314,7 @@ type nostrConn struct {
 	once               sync.Once
 	terminal, closeErr error
 	okMisses           atomic.Int32
+	refusals           atomic.Int32
 	newKeys            *publicShares // this connection's share of the ECDH budget, by topic
 	strangers          *rate.Limiter // and of the strangers' (authors without the members' mark)
 	retained           map[string]bool
@@ -1099,13 +1101,20 @@ func (conn *nostrConn) sendEvent(ctx context.Context, author, authorKey, recipie
 
 // awaitOK waits for the relay's answer to a written event. A relay that stops
 // acknowledging (stalled, or holding the connection with a trickled message)
-// is given up.
+// is given up, as is one that refuses every event.
 func (conn *nostrConn) awaitOK(id string, ack <-chan error) error {
 	timer := time.NewTimer(nostrOKWait)
 	defer timer.Stop()
 	select {
 	case err := <-ack: // receiveAck forgot it
 		conn.okMisses.Store(0)
+		if err == nil {
+			conn.refusals.Store(0)
+		} else if errors.Is(err, ErrNostrRejected) && conn.refusals.Add(1) >= nostrRefusals {
+			// it takes none of this device's events: its sender may be
+			// gone by now (ctx) and counts them as sent
+			conn.finish(err)
+		}
 		return err
 	case <-conn.done:
 		conn.forgetAck(id)

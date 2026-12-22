@@ -170,6 +170,9 @@ const (
 	// a quiet peer (reached another way, hooks.Quiet) is sent packets only
 	// when they change and is kept this long without hearing from it
 	quietIdle = 15 * time.Minute
+	// a request held until this device's membership is saved is at most this
+	// long encoded (a member's own are a few KiB); a longer one is dropped
+	lobbyWaitingMax = 64 << 10
 )
 
 type lobbyPeer struct {
@@ -307,14 +310,15 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			}
 		}
 	}
-	handle := func(tag Tag, peer *lobbyPeer, message LobbyMessage) {
+	// size: the encoded length of message
+	handle := func(tag Tag, peer *lobbyPeer, message LobbyMessage, size int) {
 		reply, ok := hooks.Handle(peer.session, message)
 		if message.Request {
 			peer.waiting = nil
 		}
 		if ok {
 			send(tag, peer, lobbyPacket{Message: &reply}, false)
-		} else if reply.unsaved {
+		} else if reply.unsaved && size <= lobbyWaitingMax {
 			message.Directory = nil // taken in already
 			peer.waiting = &message
 		}
@@ -520,7 +524,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					resetAssembly(peer)
 				}
 				if peer.waiting != nil {
-					handle(tag, peer, *peer.waiting)
+					handle(tag, peer, *peer.waiting, 0)
 				}
 				var packet lobbyPacket
 				if ready {
@@ -756,6 +760,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					continue
 				}
 				var packet lobbyPacket
+				size := len(peer.assembly)
 				err = json.Unmarshal(peer.assembly, &packet)
 				resetAssembly(peer)
 				if err != nil {
@@ -763,7 +768,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				}
 				peer.rotation = lobbyRotationOffer{revision: packet.Rotation, seen: stamp}
 				if packet.Message != nil {
-					handle(frame.Sender, peer, *packet.Message)
+					handle(frame.Sender, peer, *packet.Message, size)
 				}
 			}
 		}
