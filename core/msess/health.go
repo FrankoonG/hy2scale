@@ -312,21 +312,30 @@ func (st *probeState) judgeLocked(now time.Time, t *Tuning, v *healthView) PathH
 		}
 		// a retransmission holds back the next sample or two as well (one
 		// stream): a run of up to three high samples that comes back down
-		// is one loss event; a longer run is a slower path, not loss.
+		// is one loss event; a longer run is a slower path, not loss, and
+		// the level the next samples are held against. A run is held
+		// against the level it left: its own samples soon make up the
+		// reference, which would end a lasting rise as if it came back.
 		// Samples taken while the path carried this node's traffic are not
 		// judged (they queue behind it).
 		events, judged, run := 0, 0, 0
+		var left time.Duration // the limit where the run began
 		for i := 3; i < n; i++ {
 			if st.short[i].carry {
 				run = 0
 				continue
 			}
 			judged++
-			if st.short[i].rtt > lim(i) {
-				run++
+			if run == 0 {
+				left = lim(i)
+			}
+			if st.short[i].rtt > left {
+				if run++; run > 3 {
+					run = 0 // slower now
+				}
 				continue
 			}
-			if run > 0 && run <= 3 {
+			if run > 0 {
 				events++
 			}
 			run = 0
