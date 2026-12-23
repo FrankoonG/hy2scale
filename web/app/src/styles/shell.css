@@ -35,7 +35,8 @@
 .area-actions{padding:8px 8px 7px;border-bottom:1px solid var(--border-light)}
 .area-action{width:100%;border:none;background:none;font:inherit;text-align:left;color:var(--text-secondary)}
 .area-action svg{flex:none;width:16px;height:16px}
-.area-action:disabled{opacity:.45;cursor:default}
+.area-action:is(:disabled,[aria-disabled=true]){opacity:.45;cursor:default}
+.area-check{color:var(--primary)}
 .area-action.danger{color:var(--red)}
 .area-panel-label{padding:8px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--text-muted)}
 .area-panel-item{display:flex;align-items:center;gap:8px;min-height:34px;padding:6px 10px;border-radius:var(--radius-sm);cursor:pointer;color:var(--text);font-size:13px;position:relative;outline:none;user-select:none;-webkit-user-select:none}
@@ -59,7 +60,7 @@
 /* ====== Content ====== */
 .con-main{position:relative;flex:1;min-width:0;display:flex;flex-direction:column}
 /* hides or shows the directory: a tab across its edge */
-.con-col-toggle{position:absolute;top:50%;left:0;z-index:6;width:20px;height:40px;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text-muted);box-shadow:var(--shadow-tip);cursor:pointer;transition:color .15s,border-color .15s}
+.con-col-toggle{position:absolute;top:50%;left:0;z-index:8;width:20px;height:40px;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text-muted);box-shadow:var(--shadow-tip);cursor:pointer;transition:color .15s,border-color .15s}
 .con-col-toggle:hover{color:var(--primary);border-color:var(--primary)}
 .con-bar{height:44px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 12px 0 20px;background:var(--surface);border-bottom:1px solid var(--border)}
 .con-crumbs{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;font-weight:600}
@@ -71,12 +72,15 @@
 .con-content-actions{display:flex;align-items:center;gap:6px;flex:none}
 .con-content-actions:empty{display:none}
 .con-content-actions .hy-btn{padding:5px 12px;font-size:12px}
+/* always the last, apart from the actions of what is selected */
+.con-save{order:1;display:flex;align-items:center;gap:6px;flex:none}
+.con-save:not(:only-child){margin-left:4px;padding-left:10px;border-left:1px solid var(--border)}
 .con-actions{display:flex;align-items:center;flex:none}
 .con-actions:empty{display:none}
 .con-icon{display:flex;align-items:center;justify-content:center;width:32px;height:30px;padding:0;border:none;background:none;border-radius:var(--radius-sm);cursor:pointer;color:var(--text-secondary);flex-shrink:0}
 .con-icon svg{width:16px;height:16px}
 .con-icon:hover,.con-icon.active{background:var(--primary-light);color:var(--primary)}
-.con-icon:disabled{opacity:.4;cursor:default;background:none;color:var(--text-secondary)}
+.con-icon:is(:disabled,[aria-disabled=true]){opacity:.4;cursor:default;background:none;color:var(--text-secondary)}
 .con-icon.danger:hover:not(:disabled){background:var(--red-bg);color:var(--red)}
 .con-menu{padding:5px;min-width:170px}
 .con-menu .hy-dropdown-item svg{width:16px;height:16px;flex:none}

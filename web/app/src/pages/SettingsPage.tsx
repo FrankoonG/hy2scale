@@ -7,6 +7,7 @@ import * as api from '@/api';
 import { useAuthStore } from '@/store/auth';
 import { AreaList } from '@/shell/area';
 import { SaveActions } from '@/shell/ContentActions';
+import { useUnsaved } from '@/store/unsaved';
 import { useSystemForm, useWebForm, usePasswordForm, type SystemSection } from './settings/forms';
 import NetworkTab from './settings/NetworkTab';
 import DnsTab from './settings/DnsTab';
@@ -68,6 +69,7 @@ export default function SettingsPage() {
   // Each sub-page is saved as a whole, from the content bar.
   const section: Partial<Record<SettingsTab, SystemSection>> = { network: 'network', dns: 'dns', public: 'public', nested: 'nested', upgrade: 'update' };
   const sec = section[activeTab];
+  useUnsaved(Object.values(section).some((s) => sys.dirty(s)) || web.dirty || pw.dirty);
   const SAVE_ID: Partial<Record<SettingsTab, string>> = { public: 'public-ip-save', upgrade: 'auto-update-save' };
   const actions = sec ? (
     <SaveActions dirty={sys.dirty(sec)} saving={sys.saving === sec} onSave={() => sys.save(sec)} onRevert={() => sys.revert(sec)}

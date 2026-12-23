@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
-import { InlineDialogs, useConfirm } from '@hy2scale/ui';
+import { useState, type ReactNode } from 'react';
+import { InlineDialogs } from '@hy2scale/ui';
 import { useContentBar } from '@/store/layout';
+import { useLeave } from '@/store/unsaved';
 
 /**
  * An object's dialog shown in the content instead of over it: its buttons
@@ -13,24 +13,14 @@ export function ObjectView({ children }: { children: ReactNode }) {
 }
 
 /**
- * Which object a page's directory shows (null: the list of all). `guard`
- * asks before edits not yet saved are dropped; `edited` is told by the
- * editor whether there are any. `turn` changes with every opening, so the
- * editor starts again from what the node has.
+ * Which object a page's directory shows (null: the list of all). `show`
+ * asks before edits not yet saved are dropped. `turn` changes with every
+ * opening, so the editor starts again from what the node has.
  */
 export function useShownObject<T>() {
-  const { t } = useTranslation();
-  const confirm = useConfirm();
+  const leave = useLeave();
   const [state, setState] = useState<{ shown: T | null; turn: number }>({ shown: null, turn: 0 });
-  const dirty = useRef(false);
-  const edited = useCallback((on: boolean) => { dirty.current = on; }, []);
-  const guard = async () => {
-    if (!dirty.current) return true;
-    const ok = await confirm({ title: t('rules.graph.discard'), message: t('rules.graph.discardConfirm'), confirmText: t('rules.graph.discard'), cancelText: t('app.cancel'), danger: true });
-    if (ok) dirty.current = false;
-    return ok;
-  };
-  const set = (shown: T | null) => { dirty.current = false; setState((p) => ({ shown, turn: p.turn + 1 })); };
-  const show = async (o: T | null) => { if (await guard()) set(o); };
-  return { shown: state.shown, turn: state.turn, show, set, guard, edited };
+  const set = (shown: T | null) => setState((p) => ({ shown, turn: p.turn + 1 }));
+  const show = async (o: T | null) => { if (await leave()) set(o); };
+  return { shown: state.shown, turn: state.turn, show, set };
 }

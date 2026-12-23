@@ -113,7 +113,7 @@ export default function UserInfoModal({ open, onClose, user, tab: initialTab, an
       )}
     >
       <FormStack gap={14}>
-        <Tabs
+        <Tabs variant={inline ? 'underline' : undefined}
           items={[
             { key: 'details', label: t('users.detailsTab') },
             { key: 'proxies', label: t('users.proxiesTab') },

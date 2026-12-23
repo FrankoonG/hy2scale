@@ -84,7 +84,7 @@ export default function TLSPage() {
       <div className="hy-page">
         {directory}
         <ObjectView key={`${cert.id}:${view.turn}`}>
-          <CertModal open onClose={() => view.set(cert.id)} editing={cert} onEdited={view.edited} onDelete={removeShown} />
+          <CertModal open onClose={() => view.set(cert.id)} editing={cert} onDelete={removeShown} />
         </ObjectView>
         {dialogs}
       </div>

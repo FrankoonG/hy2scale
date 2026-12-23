@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { recentPressIn } from '../utils/lastPress';
 import clsx from 'clsx';
 import { useUiLabels } from './UiLabels';
 import { HoverCard } from './HoverTip';
@@ -243,9 +242,6 @@ export function IndeterminateCheckbox({ checked, indeterminate, onChange }: { ch
  * of a list opens from the same column.
  */
 export function rowOrigin(row: HTMLElement): { x: number; y: number } {
-  // where the row was just clicked; else (keyboard) its first cell's text
-  const pressed = recentPressIn(row.getBoundingClientRect());
-  if (pressed) return pressed;
   const cell = (Array.from(row.children) as HTMLElement[]).find((c) => !c.classList.contains('col-check')) ?? row;
   const range = document.createRange();
   range.selectNodeContents(cell);

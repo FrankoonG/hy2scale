@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
-import { useBarActions } from '@/store/barActions';
+import { offProps, useBarActions } from '@/store/barActions';
 import { useColumn, useContentBar, useCrumbs } from '@/store/layout';
 
 const PLACE = 32;
@@ -48,7 +48,7 @@ export default function ContentBar({ title, listShown, narrow, onMenu, identity 
     const ro = new ResizeObserver(measure);
     for (const el of [bar.current, fill.current, last.current]) if (el) ro.observe(el);
     return () => ro.disconnect();
-  }, [actions.length, crumbs.current, title]);
+  }, [actions.length, crumbs.current, crumbs.parent, title]);
 
   const pinned = actions.filter((a) => a.pin);
   const loose = actions.filter((a) => !a.pin);
@@ -58,8 +58,8 @@ export default function ContentBar({ title, listShown, narrow, onMenu, identity 
 
   const icon = (a: (typeof actions)[number]) => (
     <HoverTip key={a.id} label={a.hover ?? a.label}>
-      <button type="button" className={clsx('con-icon', a.active && 'active', a.danger && 'danger')} disabled={a.disabled}
-        aria-label={a.label} onClick={a.onClick} data-testid={a.testId}>{a.icon}</button>
+      <button type="button" className={clsx('con-icon', a.active && 'active', a.danger && 'danger')} {...offProps(a)}
+        aria-label={a.label} onClick={(e) => { if (!a.disabled) a.onClick(e); }} data-testid={a.testId}>{a.icon}</button>
     </HoverTip>
   );
 
@@ -74,6 +74,7 @@ export default function ContentBar({ title, listShown, narrow, onMenu, identity 
       <nav className={clsx('con-crumbs', crumbs.current && 'sub')} data-testid="crumbs">
         <span className={clsx('con-crumb', !crumbs.current && 'last')} ref={crumbs.current ? undefined : last}>{title}</span>
         {crumbs.count !== undefined && <span className="con-crumb-count">{crumbs.count}</span>}
+        {crumbs.parent && <><IconChevronRight size={14} className="con-crumb-sep" /><span className="con-crumb">{crumbs.parent}</span></>}
         {crumbs.current && <><IconChevronRight size={14} className="con-crumb-sep" /><span className="con-crumb last" ref={last} title={crumbs.current}>{crumbs.current}</span></>}
       </nav>
       <span className="con-fill" ref={fill} />

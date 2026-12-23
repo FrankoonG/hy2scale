@@ -4,9 +4,9 @@
 import { createContext, useContext, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import { HoverTip } from '@hy2scale/ui';
+import { HoverTip, IconCheck } from '@hy2scale/ui';
 import { useColumn, useCrumbs } from '@/store/layout';
-import { useBarActions } from '@/store/barActions';
+import { offProps, useBarActions } from '@/store/barActions';
 
 export const PanelContext = createContext<HTMLElement | null>(null);
 
@@ -26,6 +26,8 @@ export interface AreaItem {
   lead?: ReactNode;
   /** right-hand detail (count, latency ...) */
   meta?: ReactNode;
+  /** the item it belongs to, for the path in the content bar */
+  parent?: string;
   active?: boolean;
   /** tree depth (node paths, members under their network) */
   depth?: number;
@@ -43,8 +45,10 @@ export interface AreaGroup { key: string; label?: string; items: AreaItem[] }
 /** The usual directory: the page's actions, then its objects in groups. */
 export function AreaList({ count, groups, empty }: { count?: number; groups: AreaGroup[]; empty?: ReactNode }) {
   const none = groups.every((g) => g.items.length === 0);
-  const current = groups.flatMap((g) => g.items).find((it) => it.active && it.key !== 'all')?.label; // "all" is the page itself
-  useEffect(() => { useCrumbs.getState().set({ count, current }); }, [count, current]);
+  const current = groups.flatMap((g) => g.items).find((it) => it.active && it.key !== 'all'); // "all" is the page itself
+  useEffect(() => {
+    useCrumbs.getState().set({ count, current: current?.label, parent: current?.parent });
+  }, [count, current?.label, current?.parent]);
   useEffect(() => () => useCrumbs.getState().set(null), []);
   const actions = useBarActions((x) => x.actions);
   const closeDrawer = () => useColumn.getState().setDrawer(false);
@@ -54,10 +58,11 @@ export function AreaList({ count, groups, empty }: { count?: number; groups: Are
         <div className="area-panel-group area-actions" data-testid="panel-actions">
           {actions.map((a) => {
             const row = (
-              <button type="button" key={a.id} disabled={a.disabled} data-testid={a.testId}
-                className={clsx('area-panel-item area-action', a.active && 'active', a.danger && 'danger')}
-                onClick={(e) => { closeDrawer(); a.onClick(e); }}>
+              <button type="button" key={a.id} {...offProps(a)} aria-pressed={a.active} data-testid={a.testId}
+                className={clsx('area-panel-item area-action', a.danger && 'danger')}
+                onClick={(e) => { if (a.disabled) return; closeDrawer(); a.onClick(e); }}>
                 {a.icon}<span className="area-panel-name">{a.label}</span>
+                {a.active && <IconCheck size={14} className="area-check" />}
               </button>
             );
             return a.hover ? <HoverTip key={a.id} label={a.hover} side="right">{row}</HoverTip> : row;

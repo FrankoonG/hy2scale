@@ -14,7 +14,7 @@ export default function WgServerCard({ wgQ, onAddress, noActions }: {
   wgQ: UseQueryResult<WireGuardConfig>;
   /** Current (possibly unsaved) server addresses, for new-peer suggestions. */
   onAddress: (v4: string, v6: string) => void;
-  /** The content bar holds other actions now (those of the selected peers). */
+  /** The content bar holds other actions now (those of the selected peers); edits not yet saved keep theirs beside them. */
   noActions?: boolean;
 }) {
   const { t } = useTranslation();
@@ -73,7 +73,7 @@ export default function WgServerCard({ wgQ, onAddress, noActions }: {
       {t('wg.title')}
       {wg?.running && <> <span className="status-dot-text">●</span> <Badge variant="green">{wg.connected ? t('wg.connectedStatus', { count: wg.connected }) : t('wg.runningStatus')}</Badge></>}
     </>}>
-      {!noActions && <SaveActions dirty={form.dirty} saving={saving} onSave={handleSave} onRevert={form.revert} testId="wg-save" />}
+      {(!noActions || form.dirty) && <SaveActions dirty={form.dirty} saving={saving} onSave={handleSave} onRevert={form.revert} testId="wg-save" />}
       <FormStack maxWidth={500}>
         <FormGrid>
           <FormGroup label={t('wg.port')}>

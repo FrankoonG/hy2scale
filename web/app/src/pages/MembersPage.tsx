@@ -141,14 +141,7 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
   return (
     <Card noPadding>
       <ContentActions>
-        <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear}
-        selectedLabel={one ? label(one) : undefined} narrowAt={selection.count ? 1100 : 640}>
-        {selection.count === 0 ? <>
-          <Toggle size="sm" checked={net.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} data-testid={`mesh-enable-${net.id}`} />
-          {can(net, 'invite') && <Button size="sm" onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
-          <Button size="sm" variant="danger" disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
-            onClick={leave} data-testid={`mesh-leave-${net.id}`}>{t('mesh.leave')}</Button>
-        </> : <>
+        <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear} narrowAt={selection.count ? 1100 : 640}>
           {one && can(net, 'role') && one.role !== 'creator' && one.device !== net.device && (
             <Button size="sm" data-testid="mesh-member-role"
               onClick={() => run(() => setMeshMemberRole(net.id, one.device, one.role === 'admin' ? 'member' : 'admin'))}>
@@ -164,7 +157,10 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
           {removable.length > 0 && (
             <Button size="sm" variant="danger" data-testid="mesh-member-remove" onClick={remove}>{t('mesh.remove')}</Button>
           )}
-        </>}
+          <Toggle size="sm" checked={net.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} data-testid={`mesh-enable-${net.id}`} />
+          {can(net, 'invite') && <Button size="sm" onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
+          <Button size="sm" variant="danger" disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
+            onClick={leave} data-testid={`mesh-leave-${net.id}`}>{t('mesh.leave')}</Button>
       </ResponsiveActions>
       </ContentActions>
       <div className="mesh-net-meta">
@@ -207,7 +203,7 @@ export default function MembersPage() {
       onClick: () => { setChosen(n.id); setMember(undefined); setPick({ net: n.id, device: '', turn: (pick?.turn ?? 0) + 1 }); },
     },
     ...(n === net && !gone(n) ? n.members || [] : []).map((m) => ({
-      key: `${n.id}/${m.device}`, label: m.name || m.device.slice(0, 12), depth: 1, muted: !m.online, active: member === m.device,
+      key: `${n.id}/${m.device}`, label: m.name || m.device.slice(0, 12), parent: n.name, depth: 1, muted: !m.online, active: member === m.device,
       lead: <Dot tone={m.online ? 'green' : 'gray'} />, meta: m.online && m.latency_ms != null ? `${m.latency_ms}ms` : undefined,
       onClick: () => setPick({ net: n.id, device: m.device, turn: (pick?.turn ?? 0) + 1 }),
     })),

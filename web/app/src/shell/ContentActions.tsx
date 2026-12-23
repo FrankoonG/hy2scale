@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@hy2scale/ui';
 import { useContentBar } from '@/store/layout';
+import { useUnsaved } from '@/store/unsaved';
 
 /**
  * The content's own actions (save what is shown, put it back, delete it),
@@ -21,12 +22,13 @@ export function SaveActions({ dirty, saving, onSave, onRevert, disabled, saveLab
   disabled?: boolean; saveLabel?: string; testId?: string;
 }) {
   const { t } = useTranslation();
+  useUnsaved(dirty);
   return (
-    <ContentActions>
+    <ContentActions><div className="con-save">
       {onRevert && <Button size="sm" onClick={onRevert} disabled={!dirty || saving} data-testid="content-revert">{t('app.revert')}</Button>}
       <Button size="sm" variant="primary" onClick={onSave} loading={saving} disabled={!dirty || disabled} data-testid={testId ?? 'content-save'}>
         {saveLabel ?? t('app.save')}
       </Button>
-    </ContentActions>
+    </div></ContentActions>
   );
 }

@@ -446,7 +446,8 @@ export default function InterfacesPage() {
         else setPicking(true);
       },
     },
-    hiddenCount > 0 && {
+    // the topology has it in its style menu
+    view !== 'topo' && hiddenCount > 0 && {
       key: 'hidden', icon: showHidden ? <IconEye /> : <IconEyeOff />, label: t('iface.showHidden'), active: showHidden, testId: 'show-hidden',
       onClick: () => setShowHidden(!showHidden),
     },

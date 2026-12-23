@@ -67,3 +67,8 @@ export function usePageActions(page: string, actions: (BarAction | false | null 
     return () => useBarActions.getState().clear(id);
   }, []);
 }
+
+/** A disabled action that explains itself on hover still gets the pointer (a disabled button does not). */
+export const offProps = (a: Pick<BarAction, 'disabled' | 'hover'>) => (
+  a.hover ? { 'aria-disabled': a.disabled || undefined } : { disabled: a.disabled }
+);

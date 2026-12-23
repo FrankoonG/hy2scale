@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useUnsaved } from '@/store/unsaved';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -30,13 +31,12 @@ interface Props {
   animateFrom?: { x: number; y: number };
   /** null = new certificate. */
   editing: CertInfo | null;
-  /** Shown in place: whether there are edits not saved, and the deletion. */
-  onEdited?: (dirty: boolean) => void;
+  /** shown in place: the deletion */
   onDelete?: () => void;
 }
 
 /** New / edit certificate: paste PEM or file paths, generate, or sign with a CA. */
-export default function CertModal({ open, onClose, animateFrom, editing, onEdited, onDelete }: Props) {
+export default function CertModal({ open, onClose, animateFrom, editing, onDelete }: Props) {
   const { t } = useTranslation();
   const inline = useInlineDialog();
   const toast = useToast();
@@ -57,7 +57,7 @@ export default function CertModal({ open, onClose, animateFrom, editing, onEdite
   const editMode = !!editing;
   const base = useRef({ certPem: '', keyPem: '' });
   const dirty = certName !== (editing?.name || '') || certPem !== base.current.certPem || keyPem !== base.current.keyPem || !!certPath || !!keyPath;
-  useEffect(() => { onEdited?.(dirty); }, [dirty, onEdited]);
+  useUnsaved(inline && dirty);
 
   useDialogInit(open, editing?.id ?? null, () => {
     setCertId(editing?.id ?? ''); setCertName(editing?.name || '');

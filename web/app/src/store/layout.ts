@@ -5,10 +5,12 @@ import { readStored, writeStored } from '@hy2scale/ui';
 interface Crumbs {
   count?: number;
   current?: string;
-  set: (c: { count?: number; current?: string } | null) => void;
+  /** the object the shown one belongs to */
+  parent?: string;
+  set: (c: { count?: number; current?: string; parent?: string } | null) => void;
 }
 export const useCrumbs = create<Crumbs>((set) => ({
-  set: (c) => set({ count: c?.count, current: c?.current }),
+  set: (c) => set({ count: c?.count, current: c?.current, parent: c?.parent }),
 }));
 
 // The directory column, hidden or shown per page and remembered.

@@ -15,6 +15,7 @@ import { AreaList, type AreaItem } from '@/shell/area';
 import { ObjectView, useShownObject } from '@/shell/ObjectView';
 import { useViewSwitch } from '@/shell/useViewSwitch';
 import { usePageActions } from '@/store/barActions';
+import { useLeave } from '@/store/unsaved';
 import { usePageView } from '@/store/pageView';
 import type { SetKind } from '@/components/policy/shared';
 
@@ -35,6 +36,7 @@ export default function RulesPage() {
   const io = useRulesImportExport(cfg);
   const shown = useShownObject<string>();
   const viewSwitch = useViewSwitch('rules');
+  const leave = useLeave();
   // leaving the page returns it to the list: entering always shows the list
   useEffect(() => () => setView('list'), []); // eslint-disable-line react-hooks/exhaustive-deps
   // Other pages may open a policy set (state: { openSet: id }); taken once.
@@ -85,7 +87,7 @@ export default function RulesPage() {
     { key: 'direct', icon: <IconZap />, label: t('policy.direct'), testId: 'rules-direct', hover: <LiveExitPopover query={{ direct: true }} />, onClick: (e) => direct.show(undefined, e) },
     { key: 'test', icon: <IconSearch />, label: t('policy.test'), testId: 'rules-test', onClick: (e) => test.show(undefined, e) },
     ...io.actions,
-    { ...viewSwitch, onClick: async (e) => { if (await shown.guard()) viewSwitch.onClick?.(e); } },
+    { ...viewSwitch, onClick: async (e) => { if (await leave()) viewSwitch.onClick?.(e); } },
   ]);
 
   const modals = (
@@ -123,7 +125,7 @@ export default function RulesPage() {
       {cfg?.migrated_notice && <TopBanner onClose={dismiss} testId="policy-notice">{t('policy.migratedNotice')}</TopBanner>}
       {row ? (
         <ObjectView key={`${row.set.id}:${shown.turn}`}>
-          <SetModal open onClose={() => shown.set(row.set.id)} kind={row.kind} editing={row.set} cfg={cfg} onEdited={shown.edited} />
+          <SetModal open onClose={() => shown.set(row.set.id)} kind={row.kind} editing={row.set} cfg={cfg} />
         </ObjectView>
       ) : (
         <Card fill={1} noPadding>

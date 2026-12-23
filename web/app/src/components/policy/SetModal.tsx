@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, FormGroup, Input, Modal, Tabs, useConfirm, useInlineDialog, useToast } from '@hy2scale/ui';
@@ -9,6 +9,7 @@ import {
 } from '@/api/policy';
 import * as api from '@/api';
 import { useDialogInit } from '@/hooks/useFormInit';
+import { useUnsaved } from '@/store/unsaved';
 import { useNodeStore } from '@/store/node';
 import FlowEditor from './FlowEditor';
 import { type SetKind } from './shared';
@@ -25,13 +26,11 @@ interface Diag { from: number; to: number; message: string }
 /**
  * Dialog of one condition set or policy set: its name, and its rules
  * either as a flow (form) or in config mode (YAML). Leaving config mode
- * and saving from it both require the text to parse. `onEdited` is told
- * whether there are edits not saved.
+ * and saving from it both require the text to parse.
  */
-export default function SetModal({ open, onClose, animateFrom, kind, editing, cfg, onEdited }: {
+export default function SetModal({ open, onClose, animateFrom, kind, editing, cfg }: {
   open: boolean; onClose: () => void; animateFrom?: { x: number; y: number };
   kind: SetKind; editing: ConditionSet | PolicySet | null; cfg?: PolicyConfig;
-  onEdited?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -65,7 +64,7 @@ export default function SetModal({ open, onClose, animateFrom, kind, editing, cf
   const flowOf = (n: string, r: Rule[], d?: End) => JSON.stringify([n, r, d ?? null]);
   const dirty = open && (flowOf(name, rules, def) !== flowOf(editing?.name ?? '', editing?.rules ?? [], editing?.default)
     || (tab === 'config' && text !== openedText.current));
-  useEffect(() => { onEdited?.(dirty); }, [dirty, onEdited]);
+  useUnsaved(inline && dirty);
 
   const isPolicy = kind === 'policy';
   const condCtx = {

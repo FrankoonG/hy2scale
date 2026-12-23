@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { motion } from 'framer-motion';
+import { motion, PresenceContext } from 'framer-motion';
 import { HoverTip } from './HoverTip';
 
 export interface SegmentedItem<K extends string = string> {
@@ -56,7 +56,14 @@ export function SegmentedControl<K extends string = string>({ items, value, onCh
             onClick={() => { if (!on) onChange(it.key); }}
             data-testid={it.testId}
           >
-            {on && <motion.span className="hy-seg-thumb" layoutId={`hy-seg-${id}`} transition={slide} aria-hidden="true" />}
+            {/* The block stays out of an enclosing AnimatePresence: once it
+                has moved it never finished its exit, so a sliding tab panel
+                holding this control stayed, unseen, over the next one. */}
+            {on && (
+              <PresenceContext.Provider value={null}>
+                <motion.span className="hy-seg-thumb" layoutId={`hy-seg-${id}`} transition={slide} aria-hidden="true" />
+              </PresenceContext.Provider>
+            )}
             <span className="hy-seg-label">
               {it.icon && <span className="hy-seg-icon">{it.icon}</span>}
               {it.label}
