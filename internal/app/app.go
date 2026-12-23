@@ -304,6 +304,7 @@ type proxyHandle struct {
 }
 
 type App struct {
+	nic     nicMeter     // nic.go
 	reroute rerouteState // configuration changes reaching live connections (reroute.go)
 	// DevLimits: the users' signed-in devices and their limits (device_limit.go)
 	DevLimits    *deviceGate
@@ -522,6 +523,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Start rate ticker, latency prober, and traffic flusher
 	go a.node.StartRateTicker(ctx)
+	go a.nic.run(ctx)
 	go a.node.StartLatencyProber(ctx)
 	// Both persist on ctx.Done; WaitPersisted lets main wait for that.
 	a.persisters.Add(2)

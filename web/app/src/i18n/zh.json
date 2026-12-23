@@ -1183,6 +1183,8 @@
   "nodes.detail.via": "经由",
   "overview.totalUp": "总上传",
   "overview.totalDown": "总下载",
+  "overview.nicUp": "网卡上行",
+  "overview.nicDown": "网卡下行",
   "overview.meshNodesLabel": "网络节点",
   "overview.onlineUsersLabel": "在线用户",
   "overview.servicesOn": "已启用服务",

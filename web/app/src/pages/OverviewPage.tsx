@@ -20,7 +20,7 @@ import { PublicIP } from '@/components/CountryFlag';
 // Live samples. Kept at module level so the chart and sparklines survive a
 // page switch within the same tab (one sample per /stats poll, 2 s).
 // ---------------------------------------------------------------------------
-interface LiveSample { t: number; tx: number; rx: number; txb: number; rxb: number; conns: number; exits: number }
+interface LiveSample { t: number; tx: number; rx: number; txb: number; rxb: number; conns: number; exits: number; nicTx: number; nicRx: number }
 const LIVE_MAX = 180; // 6 min at 2 s
 const liveBuf: LiveSample[] = [];
 let liveTick = 0;
@@ -33,6 +33,7 @@ function useLiveSamples(stats: api.Stats | undefined, tick: number): LiveSample[
     liveBuf.push({
       t: tick / 1000, tx: stats.tx_rate, rx: stats.rx_rate,
       txb: stats.tx_bytes, rxb: stats.rx_bytes, conns: stats.conns, exits: stats.exit_clients,
+      nicTx: stats.nic_tx_rate || 0, nicRx: stats.nic_rx_rate || 0,
     });
     if (liveBuf.length > LIVE_MAX) liveBuf.splice(0, liveBuf.length - LIVE_MAX);
     force((v) => v + 1);
@@ -53,11 +54,13 @@ const portOf = (listen?: string | number | null): string => {
   return i >= 0 ? s.slice(i + 1) : s;
 };
 
-// Sum per-peer peak rates per bucket timestamp (peer-history rings).
+// Sum per-peer peak rates per bucket timestamp (peer-history rings). A nested
+// path's traffic is already in its first hop's.
 function aggregate(hist: Record<string, DiagPeerHistory> | undefined, key: 'm1' | 'h1' | 'd1'): Point[] {
   if (!hist) return [];
   const m = new Map<number, Point>();
-  for (const p of Object.values(hist)) {
+  for (const [path, p] of Object.entries(hist)) {
+    if (path.includes('/')) continue;
     for (const b of p?.[key] || []) {
       const cur = m.get(b.ts) || { t: b.ts, tx: 0, rx: 0 };
       cur.tx += b.txPeak || 0;
@@ -572,6 +575,8 @@ export default function OverviewPage() {
   // ---- sparks ----
   const sConns = live.map((s) => s.conns);
   const sExits = live.map((s) => s.exits);
+  const sNicTx = live.map((s) => s.nicTx);
+  const sNicRx = live.map((s) => s.nicRx);
 
   const rangeTabs: { key: Range; label: string }[] = [
     { key: 'live', label: t('overview.range.live') },
@@ -748,6 +753,12 @@ export default function OverviewPage() {
             <Metric label={t('overview.totalDown')} value={<span className="stat-down">{stats ? fmtBytes(stats.rx_bytes) : '—'}</span>} />
             <Metric label={t('stats.connections')} value={stats?.conns ?? '—'} spark={<MiniSpark data={sConns} cls="ov-spark-pri" />} />
             <Metric label={t('stats.exitClients')} value={stats?.exit_clients ?? '—'} spark={<MiniSpark data={sExits} cls="ov-spark-pri" />} />
+            {stats?.nic_tx_rate != null && (
+              <>
+                <Metric label={t('overview.nicUp')} value={<span className="stat-up">{fmtRate(stats.nic_tx_rate)}</span>} spark={<MiniSpark data={sNicTx} cls="ov-spark-pri" />} />
+                <Metric label={t('overview.nicDown')} value={<span className="stat-down">{fmtRate(stats.nic_rx_rate || 0)}</span>} spark={<MiniSpark data={sNicRx} cls="ov-spark-pri" />} />
+              </>
+            )}
           </div>
         </Card>
 

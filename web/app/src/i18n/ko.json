@@ -1183,6 +1183,8 @@
   "nodes.detail.via": "경유",
   "overview.totalUp": "총 업로드",
   "overview.totalDown": "총 다운로드",
+  "overview.nicUp": "인터페이스 업로드",
+  "overview.nicDown": "인터페이스 다운로드",
   "overview.meshNodesLabel": "메시 노드",
   "overview.onlineUsersLabel": "온라인 사용자",
   "overview.servicesOn": "활성 서비스",

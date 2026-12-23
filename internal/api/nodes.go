@@ -96,14 +96,18 @@ type topoSubPeer = relay.TreePeer
 
 func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 	st := s.app.Node().GetStats()
-	writeJSON(w, map[string]any{
+	out := map[string]any{
 		"tx_bytes":     st.TxBytes,
 		"rx_bytes":     st.RxBytes,
 		"tx_rate":      st.TxRate,
 		"rx_rate":      st.RxRate,
 		"conns":        st.Conns,
 		"exit_clients": st.ExitClients,
-	})
+	}
+	if nic := s.app.NIC(); nic != nil {
+		out["nic_tx_rate"], out["nic_rx_rate"] = nic.Tx, nic.Rx
+	}
+	writeJSON(w, out)
 }
 
 func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {

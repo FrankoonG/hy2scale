@@ -1183,6 +1183,8 @@
   "nodes.detail.via": "Via",
   "overview.totalUp": "Total up",
   "overview.totalDown": "Total down",
+  "overview.nicUp": "Interface up",
+  "overview.nicDown": "Interface down",
   "overview.meshNodesLabel": "Mesh nodes",
   "overview.onlineUsersLabel": "Online users",
   "overview.servicesOn": "Services on",

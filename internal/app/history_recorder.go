@@ -184,6 +184,10 @@ func (a *App) collectPaths(cfg Config) []string {
 		}
 		set[k] = struct{}{}
 	}
+	// and the peers connected here that have no configuration of their own
+	for _, p := range a.node.Peers() {
+		set[p.Name] = struct{}{}
+	}
 	// Union in topology-visible deep paths whose root direct-peer has
 	// .Nested = true in cfg.Peers. This catches paths the api server's
 	// deep walk discovered (subPeersCache → relay.peersOfCache) but the

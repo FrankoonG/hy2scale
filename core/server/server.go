@@ -180,6 +180,15 @@ func (o *outbound) TCP(info *hyserver.RequestInfo, reqAddr string) (net.Conn, er
 		}
 		return o.cfg.Users.TCP(o.ctx, authID, peerAddr, addr, bridged)
 	}
+	c, err := o.nodeTCP(authID, peerAddr, addr, bridged)
+	if err != nil || !relay.ServesTraffic(addr) {
+		return c, err
+	}
+	return o.n.CountServed(o.n.PeerNameAt(peerAddr), c, false), nil
+}
+
+// nodeTCP serves a node's stream.
+func (o *outbound) nodeTCP(authID, peerAddr, addr string, bridged bool) (net.Conn, error) {
 	// the flow's source, for the policy of a target dialled here
 	pctx := policy.WithSource(o.ctx, policy.Source{Kind: policy.KindRelay, Node: authID, Addr: peerAddr})
 	// A target that arrived with restrictions (tagged by the node that
@@ -309,7 +318,8 @@ func (o *outbound) UDP(info *hyserver.RequestInfo, reqAddr string) (hyserver.UDP
 			af.End(err)
 			return nil, err
 		}
-		return &UDPAdapter{Conn: audit.Track(af, c, false), Addr: target}, nil
+		c = o.n.CountServed(o.n.PeerNameAt(peerAddr), audit.Track(af, c, false), false)
+		return &UDPAdapter{Conn: c, Addr: target}, nil
 	}
 	base, r := proto.ParseRestrict(reqAddr)
 	base, sel := proto.ParseEgress(base) // the sender's choice of exit interface
@@ -329,7 +339,8 @@ func (o *outbound) UDP(info *hyserver.RequestInfo, reqAddr string) (hyserver.UDP
 		af.End(err)
 		return nil, err
 	}
-	return &realUDP{conn: audit.Track(af, conn, false), addr: reqAddr}, nil
+	conn = o.n.CountServed(o.n.PeerNameAt(peerAddr), audit.Track(af, conn, false), false)
+	return &realUDP{conn: conn, addr: reqAddr}, nil
 }
 
 // UDPAdapter serves a connected datagram flow (to Addr) as an hy2 UDP

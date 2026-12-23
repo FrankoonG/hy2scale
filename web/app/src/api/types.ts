@@ -28,6 +28,9 @@ export interface Stats {
   rx_rate: number;
   conns: number;
   exit_clients: number;
+  // the system's counters of the interfaces with a default route (Linux)
+  nic_tx_rate?: number;
+  nic_rx_rate?: number;
 }
 
 export interface TopologyNode {

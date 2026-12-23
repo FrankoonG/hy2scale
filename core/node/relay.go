@@ -662,6 +662,7 @@ type Node struct {
 	// inAddrs: inbound peers by connection address (audit source);
 	// sessTargets: targets of sessions opened through this hop (audit).
 	inAddrs     inboundAddrs
+	served      servedBytes // served.go
 	sessTargets sessTargets
 
 	// inbound peers' slot control streams; the connections we opened one
@@ -1083,6 +1084,8 @@ func (n *Node) GetStats() Stats {
 func (n *Node) StartRateTicker(ctx context.Context) {
 	prevPeerTx := make(map[string]uint64)
 	prevPeerRx := make(map[string]uint64)
+	prevServedTx := make(map[string]uint64)
+	prevServedRx := make(map[string]uint64)
 	prevPathTx := make(map[string]uint64)
 	prevPathRx := make(map[string]uint64)
 	t := time.NewTicker(time.Second)
@@ -1094,8 +1097,8 @@ func (n *Node) StartRateTicker(ctx context.Context) {
 		case <-t.C:
 			tx := n.txBytes.Load()
 			rx := n.rxBytes.Load()
-			n.txRate.Store(tx - n.prevTx)
-			n.rxRate.Store(rx - n.prevRx)
+			n.txRate.Store(since(tx, n.prevTx))
+			n.rxRate.Store(since(rx, n.prevRx))
 			n.prevTx = tx
 			n.prevRx = rx
 
@@ -1107,13 +1110,22 @@ func (n *Node) StartRateTicker(ctx context.Context) {
 				prx := p.rxBytes.Load()
 				rates[name] = PeerTraffic{
 					Name:   name,
-					TxRate: ptx - prevPeerTx[name],
-					RxRate: prx - prevPeerRx[name],
+					TxRate: since(ptx, prevPeerTx[name]),
+					RxRate: since(prx, prevPeerRx[name]),
 				}
 				prevPeerTx[name] = ptx
 				prevPeerRx[name] = prx
 			}
 			n.mu.RUnlock()
+			// and what it serves for them (served.go)
+			n.served.each(func(name string, ptx, prx uint64) {
+				r := rates[name]
+				r.Name = name
+				r.TxRate += since(ptx, prevServedTx[name])
+				r.RxRate += since(prx, prevServedRx[name])
+				rates[name] = r
+				prevServedTx[name], prevServedRx[name] = ptx, prx
+			})
 			n.peerRateMu.Lock()
 			n.peerRates = rates
 			n.peerRateMu.Unlock()
@@ -2083,9 +2095,13 @@ func (n *Node) dialAndStream(ctx context.Context, peerName string, client hyclie
 	// HandleStream automatically works for both outbound and inbound peers.
 	// Excludes transport-level streams (register, ctrl, data delivery).
 	if isLocalRelayStream(addr) {
-		stream, err := client.TCP(streamDataPrefix + id + streamDataSuffix)
+		c, err := client.TCP(streamDataPrefix + id + streamDataSuffix)
 		if err != nil {
 			return
+		}
+		stream := net.Conn(c)
+		if ServesTraffic(addr) {
+			stream = n.CountServed(peerName, c, true)
 		}
 		// The dial-request came through the peer's s2c-ctrl stream, which
 		// is only open after handleRegister authenticated the peer with
@@ -2142,10 +2158,11 @@ func (n *Node) dialAndStream(ctx context.Context, peerName string, client hyclie
 	target = audit.Track(af, target, false)
 	defer target.Close()
 
-	stream, err := client.TCP(streamDataPrefix + id + streamDataSuffix)
+	c, err := client.TCP(streamDataPrefix + id + streamDataSuffix)
 	if err != nil {
 		return
 	}
+	stream := n.CountServed(peerName, c, true)
 	defer stream.Close()
 
 	n.conns.Add(1)
@@ -2222,10 +2239,11 @@ func (n *Node) dialUDPAndStream(ctx context.Context, peerName string, client hyc
 	udpConn = audit.Track(af, udpConn, false)
 	defer udpConn.Close()
 
-	stream, err := client.TCP(streamDataPrefix + id + streamDataSuffix)
+	c, err := client.TCP(streamDataPrefix + id + streamDataSuffix)
 	if err != nil {
 		return
 	}
+	stream := n.CountServed(peerName, c, true)
 	defer stream.Close()
 
 	n.conns.Add(1)
