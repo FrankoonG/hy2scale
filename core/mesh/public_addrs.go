@@ -84,6 +84,7 @@ func (manager *Manager) OwnInterface() func(addrs []netip.Addr) bool {
 		return slices.ContainsFunc(addrs, func(addr netip.Addr) bool { return own[addr.WithZone("")] })
 	}
 }
+
 // SetPublicAddrs is the controller form of Manager.SetPublicAddrs.
 func (controller *Controller) SetPublicAddrs(v4, v6 netip.Addr) {
 	if controller != nil && controller.manager != nil {
