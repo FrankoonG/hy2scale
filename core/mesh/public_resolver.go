@@ -22,8 +22,9 @@ import (
 // an on-path injector chooses the answer: the TLS certificate of the
 // resolver's IP is checked. With no endpoints it uses well-known public
 // resolvers. They are asked in a random order, those lately found silent
-// last; the next one is asked when one fails or takes dohHedge, and the first
-// answer counts. Queries are padded to 128-byte blocks
+// last; the next one is asked when one fails or has not answered for 0.7 to
+// 1 s, and the first answer counts: as a rule one resolver sees a name.
+// Queries are padded to 128-byte blocks
 // (RFC 8467), so a name's length does not show in the record sizes; answers
 // are cached for their TTL. When no DoH resolver answers, resolution fails:
 // a relay or STUN name is not looked up in a resolver that may be polluted.
@@ -55,12 +56,13 @@ func DoHResolver(endpoints ...string) PublicResolver {
 		default:
 			types = []uint16{1, 28}
 		}
+		ordered := cache.order(endpoints, time.Now()) // one for both types: they go to the same resolver
 		found := make([][]netip.Addr, len(types))
 		failed := make([]error, len(types))
 		var wait sync.WaitGroup
 		for index, kind := range types {
 			wait.Go(func() {
-				found[index], failed[index] = cache.resolve(ctx, client, endpoints, strings.ToLower(strings.TrimSuffix(host, ".")), kind)
+				found[index], failed[index] = cache.resolve(ctx, client, ordered, strings.ToLower(strings.TrimSuffix(host, ".")), kind)
 			})
 		}
 		wait.Wait()
@@ -77,9 +79,13 @@ func DoHResolver(endpoints ...string) PublicResolver {
 }
 
 const (
-	dohTimeout  = 4 * time.Second
-	dohHedge    = 400 * time.Millisecond // no answer yet: the next resolver is asked too
-	dohSilent   = 10 * time.Minute       // a resolver that failed or was overtaken is asked last
+	dohTimeout = 4 * time.Second
+	// no answer for dohHedge (and up to dohJitter more, so that the
+	// connections keep no fixed rhythm): the next resolver is asked too. A
+	// new connection to a far one takes some 3 round trips.
+	dohHedge    = 700 * time.Millisecond
+	dohJitter   = 300 * time.Millisecond
+	dohSilent   = 10 * time.Minute // a resolver that failed or was overtaken is asked last
 	dohMaxBody  = 64 << 10
 	dohMinTTL   = time.Minute
 	dohMaxTTL   = time.Hour
@@ -118,8 +124,8 @@ func (cache *dohCache) order(endpoints []string, now time.Time) []string {
 	return append(first, last...)
 }
 
-// ask asks the endpoints one after another, the next one as soon as one
-// fails or none has answered for dohHedge; the first answer counts.
+// ask asks the endpoints in their order, the next one as soon as one fails
+// or none has answered for dohHedge; the first answer counts.
 func (cache *dohCache) ask(ctx context.Context, client *http.Client, endpoints []string, host string, kind uint16) ([]netip.Addr, time.Duration, error) {
 	type answer struct {
 		endpoint string
@@ -140,9 +146,9 @@ func (cache *dohCache) ask(ctx context.Context, client *http.Client, endpoints [
 			delete(cache.silent, endpoint)
 		}
 	}
-	hedge := time.NewTimer(dohHedge)
+	hedge := time.NewTimer(time.Hour) // set with each question
 	defer hedge.Stop()
-	next := cache.order(endpoints, time.Now())
+	next := slices.Clone(endpoints)
 	var errs []error
 	for {
 		if len(next) != 0 {
@@ -154,7 +160,7 @@ func (cache *dohCache) ask(ctx context.Context, client *http.Client, endpoints [
 				answers <- answer{endpoint, addrs, ttl, err}
 			}()
 		}
-		hedge.Reset(dohHedge)
+		hedge.Reset(dohHedge + mathrand.N(dohJitter))
 		for again := true; again; {
 			var due <-chan time.Time
 			if len(next) != 0 {
@@ -166,11 +172,14 @@ func (cache *dohCache) ask(ctx context.Context, client *http.Client, endpoints [
 			case <-due:
 				again = false
 			case got := <-answers:
+				took := time.Since(waiting[got.endpoint])
 				delete(waiting, got.endpoint)
 				if got.err == nil {
 					note(got.endpoint, false)
 					for endpoint, since := range waiting {
-						if time.Since(since) >= dohHedge { // overtaken, not only just asked
+						// overtaken; one asked for less time than the answer
+						// took may only be as far away
+						if time.Since(since) >= max(dohHedge, took) {
 							note(endpoint, true)
 						}
 					}
@@ -202,6 +211,9 @@ func (cache *dohCache) resolve(ctx context.Context, client *http.Client, endpoin
 	addrs, ttl, err := cache.ask(ctx, client, endpoints, host, kind)
 	if err != nil {
 		return nil, err
+	}
+	if len(addrs) == 0 && kind == 1 {
+		ttl = dohMinTTL // one resolver's wrong "no such name" is not kept for an hour
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
