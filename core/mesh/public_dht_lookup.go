@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"sort"
@@ -16,6 +17,13 @@ const (
 	dhtMaxQueries    = 64
 	dhtMaxCandidates = 256
 	dhtMaxRecords    = 1024
+	// A node that has not answered for dhtPatience, and up to dhtPatienceSpread
+	// more, no longer holds one of the dhtAlpha places of a walk; its answer
+	// still counts when it comes. Once dhtReplicas nodes have answered, a
+	// closer one is waited for no longer than dhtLatePatience.
+	dhtPatience       = 400 * time.Millisecond
+	dhtPatienceSpread = 300 * time.Millisecond
+	dhtLatePatience   = 1200 * time.Millisecond
 )
 
 type dhtCandidate struct {
@@ -62,7 +70,18 @@ func (directory *DHTDirectory) seedCandidates() []dhtCandidate {
 	return candidates
 }
 
+// walk asks the nodes closest to target, and those they name, until the
+// dhtReplicas closest that answer are known, and returns the answers, closest
+// first; those that came in time when ctx ends. From many networks most nodes
+// never answer, so the walk must not wait for each of them.
 func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method string) []dhtResult {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	type question struct {
+		candidate dhtCandidate
+		at        time.Time
+		patience  time.Duration
+	}
 	candidates := directory.seedCandidates()
 	seen := make(map[netip.AddrPort]bool, len(candidates))
 	for _, candidate := range candidates {
@@ -70,46 +89,65 @@ func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method
 	}
 	var responses []dhtResult
 	closest := func(left, right dhtCandidate) bool { return dhtNear(left, right, target) }
-	for count := 0; count < dhtMaxQueries && len(candidates) != 0 && ctx.Err() == nil; {
+	// useful: its answer would be among the closest dhtReplicas
+	useful := func(candidate dhtCandidate) bool {
+		return len(responses) < dhtReplicas || closest(candidate, responses[dhtReplicas-1].candidate)
+	}
+	answers := make(chan dhtResult, dhtMaxQueries)
+	waiting := make(map[netip.AddrPort]question, dhtMaxQueries)
+	timer := time.NewTimer(dhtPatience)
+	defer timer.Stop()
+	for count := 0; ctx.Err() == nil; {
 		sort.Slice(candidates, func(left, right int) bool { return closest(candidates[left], candidates[right]) })
 		if len(candidates) > dhtMaxCandidates {
 			candidates = candidates[:dhtMaxCandidates]
 		}
-		width := min(dhtAlpha, len(candidates), dhtMaxQueries-count)
-		if len(responses) >= dhtReplicas {
-			threshold := responses[dhtReplicas-1].candidate
-			for width > 0 && !closest(candidates[width-1], threshold) {
-				width--
+		now := time.Now()
+		held := 0
+		for _, asked := range waiting {
+			if now.Sub(asked.at) < asked.patience {
+				held++
 			}
 		}
-		if width == 0 {
+		for ; held < dhtAlpha && count < dhtMaxQueries && len(candidates) != 0 && useful(candidates[0]); held++ {
+			candidate := candidates[0]
+			candidates = candidates[1:]
+			waiting[candidate.addr] = question{candidate, now, dhtPatience + rand.N(dhtPatienceSpread)}
+			count++
+			go func() { answers <- dhtResult{candidate, directory.ask(ctx, candidate, method, target)} }()
+		}
+		wait := time.Duration(-1)
+		for _, asked := range waiting {
+			left := asked.patience - now.Sub(asked.at)
+			if left <= 0 && useful(asked.candidate) {
+				left = dhtLatePatience - now.Sub(asked.at)
+				if len(responses) < dhtReplicas {
+					left = dhtPutTimeout // until its query ends
+				}
+			}
+			if left > 0 && (useful(asked.candidate) || count < dhtMaxQueries && len(candidates) != 0 && useful(candidates[0])) {
+				if wait < 0 || left < wait {
+					wait = left
+				}
+			}
+		}
+		if wait < 0 {
 			break
 		}
-		result := make(chan dhtResult, width)
-		for _, candidate := range candidates[:width] {
-			go func() {
-				reply := directory.query(ctx, candidate.addr, method, dhtDict{"target": target[:]})
-				if method == "get" && candidate.seed && len(reply.bytes("token")) == 0 && len(reply.bytes("nodes")) == 0 && reply["v"] == nil {
-					if bootstrap := directory.query(ctx, candidate.addr, "find_node", dhtDict{"target": target[:]}); bootstrap != nil {
-						reply = bootstrap
-					}
-				}
-				if reply != nil {
-					candidate.id = [20]byte(reply.bytes("id"))
-				}
-				result <- dhtResult{candidate: candidate, reply: reply}
-			}()
-		}
-		count += width
-		candidates = candidates[width:]
-		for range width {
-			response := <-result
+		timer.Reset(wait)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		case response := <-answers:
+			delete(waiting, response.candidate.addr)
 			if response.reply == nil {
 				continue
 			}
+			response.candidate.id = [20]byte(response.reply.bytes("id"))
 			token := response.reply.bytes("token")
 			if method != "get" || (len(token) > 0 && len(token) <= 64) || response.reply["v"] != nil {
 				responses = append(responses, response)
+				sort.Slice(responses, func(left, right int) bool { return closest(responses[left].candidate, responses[right].candidate) })
 			}
 			nodes := response.reply.bytes("nodes")
 			if len(nodes)%26 != 0 {
@@ -124,9 +162,20 @@ func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method
 				}
 			}
 		}
-		sort.Slice(responses, func(left, right int) bool { return closest(responses[left].candidate, responses[right].candidate) })
 	}
 	return responses
+}
+
+// ask is one question of a walk. A seed may be a router that knows no "get":
+// it is asked for its contacts then.
+func (directory *DHTDirectory) ask(ctx context.Context, candidate dhtCandidate, method string, target [20]byte) dhtDict {
+	reply := directory.query(ctx, candidate.addr, method, dhtDict{"target": target[:]})
+	if method == "get" && candidate.seed && len(reply.bytes("token")) == 0 && len(reply.bytes("nodes")) == 0 && reply["v"] == nil {
+		if bootstrap := directory.query(ctx, candidate.addr, "find_node", dhtDict{"target": target[:]}); bootstrap != nil {
+			return bootstrap
+		}
+	}
+	return reply
 }
 
 func (directory *DHTDirectory) operation(ctx context.Context) (context.Context, func(), error) {
@@ -202,7 +251,8 @@ func (directory *DHTDirectory) get(ctx context.Context, locator DHTLocator, salt
 			conflict = true
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	// a verified record counts although the time ran out before the walk ended
+	if err := ctx.Err(); err != nil && (!found || !errors.Is(err, context.DeadlineExceeded)) {
 		return DHTRecord{}, err
 	}
 	if !found {
@@ -281,7 +331,12 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 			delete(directory.publishing, target)
 		}
 	}()
-	lookup, stop := context.WithTimeout(ctx, dhtOperationTimeout-dhtPutTimeout)
+	// the lookup leaves a third of the caller's time to the puts
+	limit := dhtOperationTimeout - dhtPutTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline)*2/3)
+	}
+	lookup, stop := context.WithTimeout(ctx, limit)
 	responses := directory.walk(lookup, target, "get")
 	stop()
 	for _, response := range responses {
@@ -317,10 +372,20 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 			result <- reply != nil
 		}()
 	}
+	// once a replica has acknowledged, the others get dhtQueryTimeout more
 	stored := 0
-	for range targets {
-		if <-result {
-			stored++
+	var enough <-chan time.Time
+	for answered := 0; answered < len(targets); answered++ {
+		select {
+		case ok := <-result:
+			if ok {
+				stored++
+				if enough == nil {
+					enough = time.After(dhtQueryTimeout)
+				}
+			}
+		case <-enough:
+			return stored, nil
 		}
 	}
 	if stored == 0 {

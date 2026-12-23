@@ -154,6 +154,9 @@ func (manager *Manager) runDirectoryInvites(ctx context.Context, public *publicT
 	}
 }
 
+// directoryInviteTimeout bounds each DHT operation of an invite exchange.
+const directoryInviteTimeout = 12 * time.Second
+
 const directoryInviteAddresses = 2 + 6*(dhtInviteLimit+directoryDirectLimit)
 
 func packDirectoryInvite(contacts, candidates []netip.AddrPort) []byte {
@@ -185,6 +188,17 @@ func unpackDirectoryInvite(directory *DHTDirectory, value []byte) (contacts, can
 	return contacts, candidates
 }
 
+// directoryPause is the time from one DHT exchange to the next: interval and
+// up to spread more, up to four times that while no node answers at all.
+func directoryPause(interval, spread time.Duration, failures int) time.Duration {
+	return (interval + rand.N(spread)) * time.Duration(1+min(failures, 3))
+}
+
+// directoryAnswered reports whether a read reached the DHT, whatever it found.
+func directoryAnswered(err error) bool {
+	return err == nil || errors.Is(err, ErrDHTNotFound) || errors.Is(err, ErrDHTStale) || errors.Is(err, ErrDHTBusy)
+}
+
 func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *network, public *publicTransport, directory *DHTDirectory, item directoryInvite) {
 	direct, err := manager.openDirectoryDirect(ctx, public, item.scope, directory.permitPrivate, item.writer)
 	if err != nil {
@@ -212,15 +226,18 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 	var remote []netip.AddrPort
 	var nextRead, nextDial time.Time
 	contactRead := false
+	failures := 0 // reads in a row that reached no node
 	early := false // the candidates gained their mapping: put again before the hour is up
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(nextRead) && public.dhtEndpoint() != "" {
-			nextRead = now.Add(18*time.Second + rand.N(6*time.Second))
+			nextRead = now.Add(directoryPause(18*time.Second, 6*time.Second, failures))
 			early = direct.remap(ctx, public, directory.permitPrivate) || early
-			opCtx, stop := context.WithTimeout(ctx, 12*time.Second)
+			// each operation has its own time: a slow publication must not
+			// leave the read none
+			opCtx, stop := context.WithTimeout(ctx, directoryInviteTimeout)
 			var contacts []netip.AddrPort
 			if item.writer {
 				for _, node := range directory.RoutingTable() {
@@ -233,17 +250,24 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 			if _, err := directory.publishSignedSlot(opCtx, item.scope, writeKey, writer, packDirectoryInvite(contacts, direct.addresses), early); err == nil || errors.Is(err, ErrDHTPublishLimited) {
 				early = false
 			}
+			stop()
+			opCtx, stop = context.WithTimeout(ctx, directoryInviteTimeout)
 			record, err := directory.getSignedSlot(opCtx, item.scope, reader, readKey)
+			stop()
+			if failures++; directoryAnswered(err) {
+				failures = 0
+			}
 			if err == nil && ctx.Err() == nil {
 				contacts, remote = unpackDirectoryInvite(directory, record.Value)
 				if !contactRead && len(contacts) != 0 {
 					contactRead = true
 					directory.AddBootstrap(contacts...)
+					opCtx, stop = context.WithTimeout(ctx, directoryInviteTimeout)
 					_ = directory.Refresh(opCtx)
+					stop()
 					_ = directory.SaveRoutingTable()
 				}
 			}
-			stop()
 		}
 		if ctx.Err() == nil && !now.Before(nextDial) {
 			nextDial = now.Add(5 * time.Second)

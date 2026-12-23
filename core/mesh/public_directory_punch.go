@@ -5,7 +5,6 @@ import (
 	"crypto/ecdh"
 	"crypto/sha512"
 	"errors"
-	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -163,11 +162,12 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 	var remote []netip.AddrPort
 	var nextPoll time.Time
 	early := false // as in exchangeDirectoryInvite
+	failures := 0
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil && public.dhtEndpoint() != "" {
 		if now := time.Now(); !now.Before(nextPoll) {
-			nextPoll = now.Add(12*time.Second + rand.N(4*time.Second))
+			nextPoll = now.Add(directoryPause(12*time.Second, 4*time.Second, failures))
 			early = direct.remap(ctx, public, directory.permitPrivate) || early
 			operation, stop := context.WithTimeout(ctx, 10*time.Second)
 			if _, err := directory.publishPair(operation, pair, current.key, packDirectoryInvite(nil, direct.addresses), early); err == nil || errors.Is(err, ErrDHTPublishLimited) {
@@ -175,8 +175,12 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 			}
 			stop()
 			operation, stop = context.WithTimeout(ctx, 10*time.Second)
-			if record, err := directory.GetPair(operation, inbound); err == nil {
+			record, err := directory.GetPair(operation, inbound)
+			if err == nil {
 				_, remote = unpackDirectoryInvite(directory, record.Value)
+			}
+			if failures++; directoryAnswered(err) {
+				failures = 0
 			}
 			stop()
 		}
