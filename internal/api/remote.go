@@ -138,21 +138,17 @@ func (s *Server) remoteProxy(w http.ResponseWriter, r *http.Request) {
 	// Splitting the escaped form means %2F-inside-a-segment is preserved
 	// as part of that segment rather than promoted to a path separator.
 	segments := strings.Split(strings.TrimSuffix(raw, "/"), "/")
-	// Known path prefixes that mark the end of the peer chain.
+	// Known path prefixes that, like the pages, mark the end of the peer chain.
 	// The frontend builds links like "/scale/remote/{peer}/scale/..." so
 	// "scale" must be recognized as a base-path sentinel, not a peer name.
 	notPeer := map[string]bool{
-		"api": true, "login": true, "nodes": true, "proxies": true,
-		"tls": true, "settings": true, "remote": true,
-		"scale": true, "users": true, "rules": true, "assets": true,
-		"interfaces": true, "overview": true, "endpoints": true, "logs": true,
-		"tools": true, "audit": true,
+		"api": true, "remote": true, "scale": true, "assets": true,
 		// map data of a 1.4.0 pre-release (now under assets/)
 		"geo": true,
 	}
 	chainLen := 0
 	for _, seg := range segments {
-		if seg == "" || strings.Contains(seg, ".") || notPeer[seg] {
+		if seg == "" || strings.Contains(seg, ".") || notPeer[seg] || frontendRoutes[seg] {
 			break
 		}
 		chainLen++

@@ -94,6 +94,25 @@ func NewServer(a *app.App, addr, basePath string) *Server {
 	}
 }
 
+// frontendRoutes are the web UI's pages: each is served as index.html, here
+// and through /remote/ (where they also end the chain of node names).
+var frontendRoutes = map[string]bool{
+	"login":      true,
+	"overview":   true,
+	"nodes":      true,
+	"members":    true,
+	"proxies":    true,
+	"users":      true,
+	"tls":        true,
+	"rules":      true,
+	"interfaces": true,
+	"endpoints":  true,
+	"logs":       true,
+	"settings":   true,
+	"tools":      true,
+	"audit":      true,
+}
+
 func (s *Server) Start(ctx context.Context) error {
 	apiMux := http.NewServeMux()
 
@@ -164,24 +183,6 @@ func (s *Server) Start(ctx context.Context) error {
 	indexHTML := strings.Replace(string(rawIndex), "<head>", "<head>"+injected, 1)
 	indexBytes := []byte(indexHTML)
 
-	// Known frontend routes that should serve index.html
-	frontendRoutes := map[string]bool{
-		"":           true,
-		"login":      true,
-		"overview":   true,
-		"nodes":      true,
-		"proxies":    true,
-		"users":      true,
-		"tls":        true,
-		"rules":      true,
-		"interfaces": true,
-		"endpoints":  true,
-		"logs":       true,
-		"settings":   true,
-		"tools":      true,
-		"audit":      true,
-	}
-
 	// Remote node proxy — no local auth, remote handles its own
 	// Block if accessed through proxy (prevent proxy chaining)
 	// /remote/ is the relay-tunneling proxy from this hub to a managed
@@ -236,7 +237,7 @@ func (s *Server) Start(ctx context.Context) error {
 			}
 		}
 
-		if frontendRoutes[path] {
+		if path == "" || frontendRoutes[path] {
 			w.Header().Set("Content-Type", "text/html")
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 			w.Write(indexBytes)
