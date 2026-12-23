@@ -71,6 +71,7 @@ type MemberView struct {
 }
 
 type Manager struct {
+	addressGeneration atomic.Uint64 // counts the changes of the device's addresses (NetworkChanged)
 	publicLanes       atomic.Pointer[publicTransport]
 	budget            atomic.Pointer[RelayBudget]
 	direct            atomic.Pointer[DirectSettings]

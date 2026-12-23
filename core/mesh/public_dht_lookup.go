@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -291,11 +292,20 @@ func (directory *DHTDirectory) get(ctx context.Context, locator DHTLocator, salt
 	return best, nil
 }
 
-// publish puts a record at most once per DHTRepublishInterval per target.
-// early allows one more put within the interval, for a record that gained
-// what makes it usable (a candidate list that learned its public mapping
-// after the first put held interface addresses only).
-func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, salt []byte, sequence int64, sealed, signature []byte, early bool) (int, error) {
+// dhtChangeInterval: a changed value is put again this soon after the last
+// put, twice as long after each further change, up to DHTRepublishInterval.
+const dhtChangeInterval = 10 * time.Second
+
+func dhtChangeWait(changes int) time.Duration {
+	return min(dhtChangeInterval<<min(changes, 16), DHTRepublishInterval)
+}
+
+// publish puts a record at most once per DHTRepublishInterval per target
+// while its content stays the same; a changed one soon (dhtChangeInterval):
+// peers must not read the addresses of a socket or a network this device has
+// left. A record found in the DHT counts as well, so a restarted device
+// repeats nothing and replaces what is no longer true.
+func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, salt []byte, sequence int64, sealed, signature []byte, content dhtContent) (int, error) {
 	ctx, done, err := directory.operation(ctx)
 	if err != nil {
 		return 0, err
@@ -305,36 +315,33 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 	now := directory.now()
 	directory.mu.Lock()
 	for key, sent := range directory.publishing {
-		if !sent.IsZero() && now.Sub(sent) >= DHTRepublishInterval {
+		if !sent.busy && now.Sub(sent.at) >= DHTRepublishInterval {
 			delete(directory.publishing, key)
-			delete(directory.early, key)
 		}
 	}
 	previous, exists := directory.publishing[target]
-	if exists && (!early || previous.IsZero() || directory.early[target]) {
-		directory.mu.Unlock()
-		return 0, ErrDHTPublishLimited
-	}
-	early = exists
-	if !exists && len(directory.publishing) >= dhtMaxRecords {
+	if exists {
+		wait := DHTRepublishInterval
+		if !content.same(previous.value, content.value) {
+			wait = dhtChangeWait(previous.changes)
+		}
+		if previous.busy || now.Sub(previous.at) < wait {
+			directory.mu.Unlock()
+			return 0, ErrDHTPublishLimited
+		}
+	} else if len(directory.publishing) >= dhtMaxRecords {
 		directory.mu.Unlock()
 		return 0, ErrDHTBusy
 	}
-	directory.publishing[target] = time.Time{}
+	directory.publishing[target] = dhtPublication{busy: true}
 	directory.mu.Unlock()
-	var attempted bool
+	next, keep := previous, exists // what stays noted when nothing is put
 	defer func() {
 		directory.mu.Lock()
 		defer directory.mu.Unlock()
-		switch {
-		case attempted:
-			directory.publishing[target] = directory.now()
-			if early {
-				directory.early[target] = true
-			}
-		case early:
-			directory.publishing[target] = previous
-		default:
+		if keep {
+			directory.publishing[target] = next
+		} else {
 			delete(directory.publishing, target)
 		}
 	}()
@@ -351,7 +358,16 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 			if known.Sequence > sequence {
 				return 0, ErrDHTStale
 			}
-			if !early && sequence-known.Sequence < DHTRepublishInterval.Milliseconds() {
+			age := time.Duration(sequence-known.Sequence) * time.Millisecond
+			if exists || age >= DHTRepublishInterval {
+				continue
+			}
+			plain, ours := content.read(known)
+			if ours && content.same(plain, content.value) {
+				next, keep = dhtPublication{at: now.Add(-age), value: plain}, true
+				return 0, ErrDHTPublishLimited
+			}
+			if !ours && age < dhtChangeInterval { // our own from before a restart is replaced at once
 				return 0, ErrDHTPublishLimited
 			}
 		}
@@ -369,7 +385,10 @@ func (directory *DHTDirectory) publish(ctx context.Context, locator DHTLocator, 
 		return 0, directory.operationError(ctx, ErrDHTUnavailable)
 	}
 	result := make(chan bool, len(targets))
-	attempted = true
+	next, keep = dhtPublication{at: directory.now(), value: bytes.Clone(content.value)}, true
+	if exists {
+		next.changes = previous.changes + 1
+	}
 	for _, replica := range targets {
 		go func() {
 			reply := directory.query(ctx, replica.candidate.addr, "put", dhtDict{

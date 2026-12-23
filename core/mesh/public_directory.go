@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -109,6 +110,7 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 		}
 		if active && directory != nil && public.dhtEndpoint() != "" {
 			if invitesDone == nil {
+				go manager.watchAddresses(ctx)
 				invitesDone = make(chan struct{})
 				go func() {
 					defer close(invitesDone)
@@ -133,6 +135,42 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 		if directory != nil && ctx.Err() == nil {
 			_ = directory.SaveRoutingTable()
 		}
+	}
+}
+
+// NetworkChanged tells the manager that the device's addresses changed: what it
+// published of them on the DHT is replaced, from new sockets. It notices a
+// change by itself within some seconds.
+func (manager *Manager) NetworkChanged() { manager.addressGeneration.Add(1) }
+
+// watchAddresses calls NetworkChanged when the interface addresses a
+// directory exchange publishes are others than before, once they have
+// settled. Addresses that were all gone count as changed even when the same
+// come back: the network behind them may be another.
+func (manager *Manager) watchAddresses(ctx context.Context) {
+	addresses := func() []netip.Addr {
+		return directoryHostAddresses(manager, false)
+	}
+	settled, last := addresses(), []netip.Addr(nil)
+	gone := false
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := addresses()
+		if len(now) == 0 {
+			gone, last = true, nil
+			continue
+		}
+		if slices.Equal(now, last) && (gone || !slices.Equal(now, settled)) {
+			settled, gone = now, false
+			manager.NetworkChanged()
+		}
+		last = now
 	}
 }
 

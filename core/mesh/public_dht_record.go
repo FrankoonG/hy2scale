@@ -167,8 +167,15 @@ func (directory *DHTDirectory) getGroup(ctx context.Context, scope DHTScope, loc
 
 // Publish signs and replicates a group record. The returned count is the number
 // of acknowledged replicas, not a durability guarantee. A dispatched put starts
-// the hourly cooldown even if its acknowledgement is lost.
+// the cooldown even if its acknowledgement is lost: an hour for the same value,
+// a short one for a changed value.
 func (directory *DHTDirectory) Publish(ctx context.Context, scope DHTScope, deviceKey ed25519.PrivateKey, value []byte) (int, error) {
+	return directory.publishRecord(ctx, scope, deviceKey, value, bytes.Equal)
+}
+
+// publishRecord: Publish, with same telling whether two values say the same
+// (publish).
+func (directory *DHTDirectory) publishRecord(ctx context.Context, scope DHTScope, deviceKey ed25519.PrivateKey, value []byte, same func(left, right []byte) bool) (int, error) {
 	if len(value) > DHTMaxValue {
 		return 0, ErrDHTValueTooLarge
 	}
@@ -181,10 +188,10 @@ func (directory *DHTDirectory) Publish(ctx context.Context, scope DHTScope, devi
 		return 0, err
 	}
 	defer clear(key)
-	return directory.publishGroup(ctx, scope, key, now.UnixMilli(), value, false)
+	return directory.publishGroup(ctx, scope, key, now.UnixMilli(), value, same, nil)
 }
 
-func (directory *DHTDirectory) publishGroup(ctx context.Context, scope DHTScope, key ed25519.PrivateKey, sequence int64, value []byte, early bool) (int, error) {
+func (directory *DHTDirectory) publishGroup(ctx context.Context, scope DHTScope, key ed25519.PrivateKey, sequence int64, value []byte, same func(left, right []byte) bool, authenticate func(int64, []byte) bool) (int, error) {
 	locator := DHTLocator(key[ed25519.SeedSize:])
 	aead, err := scope.aead()
 	if err != nil {
@@ -192,5 +199,11 @@ func (directory *DHTDirectory) publishGroup(ctx context.Context, scope DHTScope,
 	}
 	sealed := aead.Seal(nil, nil, value, dhtAssociated(locator, sequence))
 	salt := scope.derive("salt", scope.Key[:])
-	return directory.publish(ctx, locator, salt[:], sequence, sealed, ed25519.Sign(key, dhtSigned(salt[:], sequence, sealed)), early)
+	return directory.publish(ctx, locator, salt[:], sequence, sealed, ed25519.Sign(key, dhtSigned(salt[:], sequence, sealed)), dhtContent{
+		value: value, same: same,
+		read: func(record DHTRecord) ([]byte, bool) {
+			plain, err := aead.Open(nil, nil, record.Value, dhtAssociated(locator, record.Sequence))
+			return plain, err == nil && (authenticate == nil || authenticate(record.Sequence, plain))
+		},
+	})
 }

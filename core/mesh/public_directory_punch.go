@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/sha512"
-	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -54,11 +53,16 @@ func (manager *Manager) runDirectoryPunches(ctx context.Context, public *publicT
 	finished := make(chan directoryPunchRoute, 8)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	generation := manager.addressGeneration.Load()
 	for ctx.Err() == nil {
 		changed := public.catalog.Changed()
 		routes := manager.directoryPunchRoutes(public, directory.now())
+		// the device's addresses changed: as in runDirectoryInvites
+		now := manager.addressGeneration.Load()
+		renew := now != generation
+		generation = now
 		for route, stop := range active {
-			if !slices.Contains(routes, route) {
+			if renew || !slices.Contains(routes, route) {
 				stop()
 			}
 		}
@@ -164,23 +168,24 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 	}
 	var remote []netip.AddrPort
 	var nextPoll time.Time
-	early := false // as in exchangeDirectoryInvite
 	failures := 0
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil && public.dhtEndpoint() != "" {
 		if now := time.Now(); !now.Before(nextPoll) {
 			nextPoll = now.Add(directoryPause(12*time.Second, 4*time.Second, failures))
-			early = direct.remap(ctx, public, directory.permitPrivate) || early
+			direct.remap(ctx, public, directory.permitPrivate)
 			operation, stop := context.WithTimeout(ctx, 10*time.Second)
-			if _, err := directory.publishPair(operation, pair, current.key, packDirectoryInvite(nil, direct.addresses), early); err == nil || errors.Is(err, ErrDHTPublishLimited) {
-				early = false
-			}
+			_, _ = directory.publishPair(operation, pair, current.key, packDirectoryInvite(nil, direct.addresses), sameDirectoryCandidates)
 			stop()
 			operation, stop = context.WithTimeout(ctx, 10*time.Second)
 			record, err := directory.GetPair(operation, inbound)
 			if err == nil {
+				before := remote
 				_, remote = unpackDirectoryInvite(directory, record.Value)
+				if !slices.Equal(before, remote) && direct.recheck(ctx, public, directory.permitPrivate) {
+					nextPoll = time.Now().Add(dhtChangeInterval) // as in exchangeDirectoryInvite
+				}
 			}
 			failures = directoryFailures(failures, err)
 			stop()
@@ -206,6 +211,7 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 				manager.syncMemberPlane(ctx, current, wire, wire.RoomID, stream, roomID, true)
 			}
 			_ = connection.CloseWithError(0, "")
+			direct.mappedAt = time.Time{} // unused meanwhile: it may be gone
 			break
 		}
 		select {

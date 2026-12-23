@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/binary"
@@ -8,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -77,6 +79,7 @@ func (manager *Manager) runDirectoryInvites(ctx context.Context, public *publicT
 	}()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	generation := manager.addressGeneration.Load()
 	for ctx.Err() == nil {
 		changed := public.catalog.Changed()
 		now := directory.now()
@@ -90,6 +93,15 @@ func (manager *Manager) runDirectoryInvites(ctx context.Context, public *publicT
 					wanted[directoryInviteRoute{current, item.invite.ID(), item.scope.Period, item.writer}] = item
 				}
 				current.mu.Unlock()
+			}
+		}
+		// the device's addresses changed: every exchange starts anew, on a new
+		// socket and with the new addresses
+		if now := manager.addressGeneration.Load(); now != generation {
+			generation = now
+			for route, worker := range active {
+				worker.stop()
+				delete(active, route)
 			}
 		}
 		for route, worker := range active {
@@ -171,6 +183,19 @@ func packDirectoryInvite(contacts, candidates []netip.AddrPort) []byte {
 	return value
 }
 
+// sameDirectoryCandidates: two packDirectoryInvite records name the same
+// candidates; the DHT contacts beside them change all the time.
+func sameDirectoryCandidates(left, right []byte) bool {
+	candidates := func(value []byte) []byte {
+		if len(value) != directoryInviteAddresses || value[0] > dhtInviteLimit || value[1] > directoryDirectLimit {
+			return nil
+		}
+		from := 2 + 6*int(value[0])
+		return value[from : from+6*int(value[1])]
+	}
+	return bytes.Equal(candidates(left), candidates(right))
+}
+
 func unpackDirectoryInvite(directory *DHTDirectory, value []byte) (contacts, candidates []netip.AddrPort) {
 	if len(value) != directoryInviteAddresses || value[0] > dhtInviteLimit || value[1] > directoryDirectLimit {
 		return nil, nil
@@ -234,15 +259,14 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 	var remote []netip.AddrPort
 	var nextRead, nextDial time.Time
 	contactRead := false
-	failures := 0  // reads in a row that reached no node
-	early := false // the candidates gained their mapping: put again before the hour is up
+	failures := 0 // reads in a row that reached no node
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(nextRead) && public.dhtEndpoint() != "" {
 			nextRead = now.Add(directoryPause(18*time.Second, 6*time.Second, failures))
-			early = direct.remap(ctx, public, directory.permitPrivate) || early
+			direct.remap(ctx, public, directory.permitPrivate)
 			// each operation has its own time: a slow publication must not
 			// leave the read none
 			opCtx, stop := context.WithTimeout(ctx, directoryInviteTimeout)
@@ -255,16 +279,18 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 					contacts = append(contacts, node.Addr)
 				}
 			}
-			if _, err := directory.publishSignedSlot(opCtx, item.scope, writeKey, writer, packDirectoryInvite(contacts, direct.addresses), early); err == nil || errors.Is(err, ErrDHTPublishLimited) {
-				early = false
-			}
+			_, _ = directory.publishSignedSlot(opCtx, item.scope, writeKey, writer, packDirectoryInvite(contacts, direct.addresses), sameDirectoryCandidates)
 			stop()
 			opCtx, stop = context.WithTimeout(ctx, directoryInviteTimeout)
 			record, err := directory.getSignedSlot(opCtx, item.scope, reader, readKey)
 			stop()
 			failures = directoryFailures(failures, err)
 			if err == nil && ctx.Err() == nil {
+				before := remote
 				contacts, remote = unpackDirectoryInvite(directory, record.Value)
+				if !slices.Equal(before, remote) && direct.recheck(ctx, public, directory.permitPrivate) {
+					nextRead = time.Now().Add(dhtChangeInterval) // the mapping has changed: the peer needs the new one now
+				}
 				if !contactRead && len(contacts) != 0 {
 					contactRead = true
 					directory.AddBootstrap(contacts...)
@@ -291,6 +317,7 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 				stopDial()
 				if err == nil {
 					manager.useDirectoryInvite(ctx, current, direct, connection, scope, false)
+					direct.mappedAt = time.Time{} // unused meanwhile: it may be gone
 					break
 				}
 			}

@@ -352,6 +352,20 @@ func (catalog *PublicCatalog) ActiveEndpoints() []PublicEndpoint {
 	})
 }
 
+// stunServers: the active STUN servers, those that failed last after the
+// others: a punch has a few seconds for all of them.
+func (catalog *PublicCatalog) stunServers() []PublicEndpoint {
+	servers := slices.DeleteFunc(catalog.ActiveEndpoints(), func(endpoint PublicEndpoint) bool { return endpoint.Kind != PublicSTUN })
+	failed := func(endpoint PublicEndpoint) int {
+		if endpoint.Health != nil && endpoint.Health.Error != "" {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(servers, func(left, right PublicEndpoint) int { return failed(left) - failed(right) })
+	return servers
+}
+
 // Changed closes after a committed policy update. Obtain it before reading policy to avoid missing updates.
 func (catalog *PublicCatalog) Changed() <-chan struct{} {
 	catalog.mu.RLock()

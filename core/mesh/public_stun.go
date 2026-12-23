@@ -3,6 +3,8 @@ package mesh
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -45,9 +47,12 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 		ipv4 := local.IP.To4() != nil
 		var observed []mappingObservation
 		successes := 0
-		for _, endpoint := range public.catalog.ActiveEndpoints() {
-			if endpoint.Kind != PublicSTUN || ctx.Err() != nil || successes == publicMappingServers {
-				continue
+		var failures []string
+		for _, endpoint := range public.catalog.stunServers() {
+			// past publicMappingServers only until two agree: a network may
+			// send some destinations out by another public address
+			if ctx.Err() != nil || successes >= publicMappingServers && len(agreedMappings(observed)) != 0 {
+				break
 			}
 			started := time.Now()
 			address, err := discoverPublicMapping(ctx, socket, endpoint.Address, ipv4)
@@ -62,6 +67,11 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 				continue
 			}
 			public.catalog.SetHealth(endpoint.ID, &PublicHealth{Error: "binding unavailable"})
+			reason := "no answer"
+			if errors.Is(err, errSTUNName) {
+				reason = "name not resolved"
+			}
+			failures = append(failures, publicEndpointHost(endpoint)+": "+reason)
 		}
 		mapped := agreedMappings(observed)
 		if len(mapped) == 0 && ctx.Err() == nil && public == plane.manager.publicLanes.Load() && !public.catalog.Snapshot().NeverPublic {
@@ -69,6 +79,11 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 			if ctx.Err() == nil {
 				mapped = agreedMappings(observed)
 			}
+		}
+		if len(mapped) == 0 && ipv4 {
+			public.noteUnmapped(successes, failures)
+		} else if ipv4 {
+			public.unmapped.Store(nil)
 		}
 		// remembered as this device's own (an exit refuses it) only when a
 		// STUN server reported it and another observer agreed: members
@@ -82,6 +97,24 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 		return mapped
 	}
 	return gatherer
+}
+
+// noteUnmapped logs that a punch learnt no public address and which STUN
+// servers failed, once until that changes.
+func (public *publicTransport) noteUnmapped(answered int, failures []string) {
+	slices.Sort(failures)
+	note := strings.Join(failures, ", ")
+	switch {
+	case answered > 1:
+		note = fmt.Sprintf("%d answered, no two with the same address; %s", answered, note)
+	case answered == 1:
+		note = "one answered, which is not enough; " + note
+	case note == "":
+		note = "no server to ask"
+	}
+	if last := public.unmapped.Swap(&note); last == nil || *last != note {
+		slog.Info("no public address agreed on for a punch", "stun", note)
+	}
 }
 
 type mappingObservation struct {
@@ -146,6 +179,8 @@ const (
 	stunResolveTimeout = 8 * time.Second
 )
 
+var errSTUNName = errors.New("reflector address unavailable")
+
 func discoverPublicMapping(ctx context.Context, socket net.PacketConn, address string, ipv4 bool) (netip.AddrPort, error) {
 	return discoverMapping(ctx, address, ipv4, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
 		return ProbeSTUN(ctx, socket, server)
@@ -173,11 +208,11 @@ func discoverMapping(ctx context.Context, address string, ipv4 bool, probe func(
 	select {
 	case result := <-resolved:
 		if result.err != nil {
-			return netip.AddrPort{}, result.err
+			return netip.AddrPort{}, fmt.Errorf("%w: %w", errSTUNName, result.err)
 		}
 		server = result.server
 	case <-budget.Done():
-		return netip.AddrPort{}, errors.New("reflector address unavailable")
+		return netip.AddrPort{}, errSTUNName
 	}
 	return probe(budget, server)
 }

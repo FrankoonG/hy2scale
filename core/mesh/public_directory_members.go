@@ -80,6 +80,10 @@ func (manager *Manager) directoryAdvertisement(current *network, peer DeviceID, 
 	return &advertisement
 }
 
+// sameDirectoryContacts: one list of DHT contacts serves as well as another;
+// its record is never put again before its hour is up.
+func sameDirectoryContacts(_, _ []byte) bool { return true }
+
 func directoryContactRecord(scope DHTScope, key ed25519.PrivateKey, addresses []netip.AddrPort) []byte {
 	value := make([]byte, 2+6*dhtInviteLimit)
 	value[0], value[1] = 1, byte(len(addresses))
@@ -158,7 +162,7 @@ func (manager *Manager) pollDirectoryPair(ctx context.Context, current *network,
 				}
 			}
 		}
-		_, _ = directory.PublishPair(ctx, pair, current.key, directoryContactRecord(scope, current.key, contacts))
+		_, _ = directory.publishPair(ctx, pair, current.key, directoryContactRecord(scope, current.key, contacts), sameDirectoryContacts)
 	}
 }
 
@@ -230,7 +234,7 @@ func (manager *Manager) pollDirectoryMember(ctx context.Context, public *publicT
 			manager.pollDirectoryPair(opCtx, current, public, directory, scope, pair, now)
 		} else if public.dhtEndpoint() != "" && opCtx.Err() == nil {
 			contacts := dhtBootstrapHints(directory.RoutingTable(), directory.usable)
-			_, _ = directory.Publish(opCtx, scope, current.key, directoryContactRecord(scope, current.key, contacts))
+			_, _ = directory.publishRecord(opCtx, scope, current.key, directoryContactRecord(scope, current.key, contacts), sameDirectoryContacts)
 		}
 		if locator != (DHTLocator{}) && opCtx.Err() == nil {
 			if record, err := directory.Get(opCtx, scope, locator); err == nil {

@@ -35,7 +35,10 @@ const directoryDirectLimit = 4
 
 type directoryDirect struct {
 	socket    net.PacketConn
+	mu        sync.Mutex // transport, closed
 	transport *quic.Transport
+	dialed    bool // transport carried a connection already (dial)
+	closed    bool
 	listener  *quic.Listener
 	tls       *tls.Config
 	auth      [32]byte // the scope proof's key (openLobbyStream)
@@ -43,9 +46,11 @@ type directoryDirect struct {
 	proofs    map[Tag]time.Time // dialers' tags proved lately
 	held      directoryHeld
 	addresses []netip.AddrPort
+	hosts     []netip.AddrPort // the interface addresses, of which addresses holds what fits
 	// mapped: a STUN server reported the socket's mapping (the first of
-	// addresses); until then remap asks again, at nextRemap
+	// addresses), last at mappedAt; until then remap asks again, at nextRemap
 	mapped     bool
+	mappedAt   time.Time
 	nextRemap  time.Time
 	remapDelay time.Duration
 }
@@ -55,6 +60,8 @@ type directoryDirect struct {
 const (
 	remapFirst = 10 * time.Second
 	remapMax   = 5 * time.Minute
+	remapFresh = 20 * time.Second // a NAT keeps an unused mapping at least this long
+	remapEvery = 30 * time.Minute // a mapping is confirmed this often
 )
 
 func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicTransport, scope DHTScope, allowLoopback, listen bool) (*directoryDirect, error) {
@@ -81,14 +88,14 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 	if !ok || local.Port <= 0 || local.Port > 65535 {
 		return nil, errors.New("invalid directory punch socket")
 	}
-	for _, endpoint := range public.catalog.ActiveEndpoints() {
-		if endpoint.Kind != PublicSTUN || ctx.Err() != nil {
-			continue
+	for _, endpoint := range public.catalog.stunServers() {
+		if ctx.Err() != nil {
+			break
 		}
 		mapped, err := discoverPublicMapping(ctx, socket, endpoint.Address, true)
 		if err == nil && usablePunchAddr(mapped, allowLoopback) {
 			direct.addresses = append(direct.addresses, mapped)
-			direct.mapped = true
+			direct.mapped, direct.mappedAt = true, time.Now()
 			break
 		}
 	}
@@ -98,17 +105,18 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 	}
 	add := func(ip netip.Addr) {
 		address := netip.AddrPortFrom(ip.Unmap(), uint16(local.Port))
-		if len(direct.addresses) < directoryDirectLimit && address.Addr().Is4() && usablePunchAddr(address, allowLoopback) && !slices.Contains(direct.addresses, address) {
-			direct.addresses = append(direct.addresses, address)
+		if address.Addr().Is4() && usablePunchAddr(address, allowLoopback) && !slices.Contains(direct.hosts, address) {
+			direct.hosts = append(direct.hosts, address)
 		}
 	}
 	if local.IP.IsUnspecified() {
-		for _, ip := range punch.OrderHost(punch.InterfaceIPs(0, manager.OwnInterface())) {
+		for _, ip := range directoryHostAddresses(manager, allowLoopback) {
 			add(ip)
 		}
 	} else {
 		add(local.AddrPort().Addr())
 	}
+	direct.setAddresses(direct.addresses)
 	if len(direct.addresses) == 0 || ctx.Err() != nil {
 		return nil, errors.New("no directory punch candidates")
 	}
@@ -131,6 +139,29 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 		direct.transport = &quic.Transport{Conn: socket, ConnectionIDGenerator: quic.ZeroLengthConnectionIDGenerator{}}
 	}
 	return direct, nil
+}
+
+// directoryHostAddresses: the interface addresses an exchange publishes, in
+// their order.
+func directoryHostAddresses(manager *Manager, allowLoopback bool) []netip.Addr {
+	var out []netip.Addr
+	for _, ip := range punch.OrderHost(punch.InterfaceIPs(0, manager.OwnInterface())) {
+		if ip.Is4() && usablePunchAddr(netip.AddrPortFrom(ip, 1), allowLoopback) && len(out) < directoryDirectLimit && !slices.Contains(out, ip) {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+// setAddresses: mapped (the mapping, or none) first, then the interfaces'.
+func (direct *directoryDirect) setAddresses(mapped []netip.AddrPort) {
+	addresses := slices.Clone(mapped)
+	for _, host := range direct.hosts {
+		if len(addresses) < directoryDirectLimit && !slices.Contains(addresses, host) {
+			addresses = append(addresses, host)
+		}
+	}
+	direct.addresses = addresses
 }
 
 // directoryRDNSET: a relative distinguished name (encoded as a SET).
@@ -249,32 +280,41 @@ func directoryServerQUIC() *quic.Config {
 
 // remap asks the STUN servers again, through the transport, when the direct
 // was opened without a mapping (no answer then, or no server's name resolved
-// within its budget). Its candidates are otherwise only interface addresses
-// for as long as it lasts (an invitation's exchange: the rest of the day), and
-// a peer behind another NAT never reaches them. Called from the goroutine that
-// publishes the candidates, before it publishes them; true when it learned
-// the mapping (the record is worth putting again before its hour is up).
+// within its budget), or when the one it has is due to be confirmed. Without
+// it the candidates are only interface addresses for as long as the direct
+// lasts (an invitation's exchange: the rest of the day), and a peer behind
+// another NAT never reaches them. Called from the goroutine that publishes the
+// candidates, before it publishes them; true when they changed.
 func (direct *directoryDirect) remap(ctx context.Context, public *publicTransport, allowLoopback bool) bool {
 	now := time.Now()
-	if direct.mapped || now.Before(direct.nextRemap) {
+	if direct.mapped && now.Sub(direct.mappedAt) < remapEvery || now.Before(direct.nextRemap) {
 		return false
 	}
 	direct.remapDelay = min(max(2*direct.remapDelay, remapFirst), remapMax)
 	direct.nextRemap = now.Add(direct.remapDelay)
-	for _, endpoint := range public.catalog.ActiveEndpoints() {
-		if endpoint.Kind != PublicSTUN || ctx.Err() != nil {
-			continue
+	for _, endpoint := range public.catalog.stunServers() {
+		if ctx.Err() != nil {
+			break
 		}
 		mapped, err := discoverMapping(ctx, endpoint.Address, true, direct.probeSTUN)
 		if err != nil || !usablePunchAddr(mapped, allowLoopback) {
 			continue
 		}
-		direct.mapped = true
-		addresses := append([]netip.AddrPort{mapped}, slices.DeleteFunc(slices.Clone(direct.addresses), func(address netip.AddrPort) bool { return address == mapped })...)
-		direct.addresses = addresses[:min(len(addresses), directoryDirectLimit)]
-		return true
+		changed := !direct.mapped || direct.addresses[0] != mapped
+		direct.mapped, direct.mappedAt, direct.remapDelay, direct.nextRemap = true, time.Now(), 0, time.Time{}
+		direct.setAddresses([]netip.AddrPort{mapped})
+		return changed
 	}
 	return false
+}
+
+// recheck is remap for when the peer's candidates changed: it is about to use
+// this side's mapping, which a NAT has dropped by now if nothing used it.
+func (direct *directoryDirect) recheck(ctx context.Context, public *publicTransport, allowLoopback bool) bool {
+	if direct.mapped && time.Since(direct.mappedAt) >= remapFresh {
+		direct.mappedAt = time.Time{}
+	}
+	return direct.remap(ctx, public, allowLoopback)
 }
 
 // probeSTUN is ProbeSTUN through the transport that owns the socket: the
@@ -323,10 +363,33 @@ func (direct *directoryDirect) probeSTUN(ctx context.Context, server netip.AddrP
 	return netip.AddrPort{}, context.DeadlineExceeded
 }
 
+// freshTransport: the dialing socket's transport for one connection. All
+// connections of one transport share the zero-length connection id, and
+// quic-go drops that id's handler some time after a connection has closed or
+// failed: one dialed right after it on the same transport went deaf (a mapped
+// address failing at once, then the LAN's).
+func (direct *directoryDirect) freshTransport() (*quic.Transport, error) {
+	direct.mu.Lock()
+	defer direct.mu.Unlock()
+	if direct.closed {
+		return nil, net.ErrClosed
+	}
+	if direct.dialed {
+		_ = direct.transport.Close() // the socket stays open
+		direct.transport = &quic.Transport{Conn: direct.socket, ConnectionIDGenerator: quic.ZeroLengthConnectionIDGenerator{}}
+	}
+	direct.dialed = true
+	return direct.transport, nil
+}
+
 // dial: the directory's direct connection to address (its IP as the server
 // name: Go sends no SNI for it, as a hysteria client to an IP).
 func (direct *directoryDirect) dial(ctx context.Context, address *net.UDPAddr) (*quic.Conn, error) {
-	return direct.transport.Dial(ctx, address, directoryClientTLS(direct.tls, address), directoryClientQUIC())
+	transport, err := direct.freshTransport()
+	if err != nil {
+		return nil, err
+	}
+	return transport.Dial(ctx, address, directoryClientTLS(direct.tls, address), directoryClientQUIC())
 }
 
 func directoryClientTLS(base *tls.Config, address *net.UDPAddr) *tls.Config {
@@ -463,6 +526,9 @@ func directoryAuth(seed [32]byte) [32]byte {
 }
 
 func (direct *directoryDirect) close() {
+	direct.mu.Lock()
+	defer direct.mu.Unlock()
+	direct.closed = true
 	if direct.transport != nil {
 		_ = direct.transport.Close()
 	}
