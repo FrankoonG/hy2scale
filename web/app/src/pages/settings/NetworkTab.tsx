@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Card, Button, Input, Toggle, Select, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
+import { Card, Input, Toggle, Select, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
 import type { UISettings } from '@/api';
 import type { SystemForm } from './forms';
 
@@ -69,7 +69,6 @@ export default function NetworkTab({ sys, settings }: { sys: SystemForm; setting
           </div>
         </FormGroup>
 
-        <Button variant="primary" className="align-start" onClick={() => sys.save('network')} loading={sys.saving === 'network'}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

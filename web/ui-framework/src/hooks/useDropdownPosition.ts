@@ -5,7 +5,12 @@ export interface DropdownPos {
   left: number;
   width: number;
   flip: boolean; // true = dropdown opens upward
+  /** the height free on the side it opens to (inside the window, a small margin kept) */
+  room: number;
 }
+
+/** Margin kept between a dropdown and the window's edge. */
+const EDGE = 8;
 
 /**
  * Calculates fixed position for a portal dropdown, flipping above
@@ -36,6 +41,7 @@ export function useDropdownPosition(
         left: rect.left,
         width: rect.width,
         flip,
+        room: Math.max(80, (flip ? rect.top - gap : spaceBelow) - EDGE),
       });
     };
 

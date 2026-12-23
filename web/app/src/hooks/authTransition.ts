@@ -79,15 +79,14 @@ export function playAppEnter(h: Handoff) {
   const appear = (els: Element[], start: number, step: number, dx = 0) => els.forEach((el, i) => el.animate(
     [{ opacity: 0, transform: `translateX(${dx}px)` }, { opacity: 1, transform: 'none' }],
     { duration: 320, delay: start + i * step, easing: 'ease-out', fill: 'backwards' }));
-  appear(all('.hy-sidebar-logo .version-menu-btn'), 420, 0);
   appear(all('.hy-sidebar-section, .hy-sidebar-item, .hy-sidebar-divider'), 240, 35, -10);
   // the page behind the divider: top bar, then overview cards one by one
-  appear(all('.hy-topbar'), 220, 0);
+  appear(all('.con-col, .con-bar'), 220, 0);
   const cards = all('.ov-grid > .hy-card');
   if (cards.length) cards.forEach((el, i) => el.animate(
     [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: 1, transform: 'none' }],
     { duration: 450, delay: 380 + i * 90, easing: EASE, fill: 'backwards' }));
-  else appear(all('.hy-content'), 260, 0);
+  else appear(all('.con-content'), 260, 0);
 }
 
 // ------------------------------------------------------------------ sign-out
@@ -99,7 +98,7 @@ export async function leaveApp(apply: () => void): Promise<void> {
   if (!enabled() || !side || !sideRect || sideRect.right <= 0 || !logo) { apply(); return; }
   const items = all('.hy-sidebar-section, .hy-sidebar-item, .hy-sidebar-divider').reverse();
   fadeOut(items, 180, 18);
-  fadeOut(all('.hy-main, .hy-sidebar-logo .version-menu-btn'), 260);
+  fadeOut(all('.con-main, .con-col'), 260);
   await sleep(Math.min(420, 200 + items.length * 18));
   handoff = { from: 'app', divider: sideRect.right, logo, brand: rectOf('.hy-sidebar-logo .hy-brand') };
   apply();

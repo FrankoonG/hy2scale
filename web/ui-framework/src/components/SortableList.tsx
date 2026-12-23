@@ -18,6 +18,10 @@ export interface SortableListProps<T extends { id: string | number }> {
   removeLabel: string;
   /** Rows that can never be deleted (default 1). */
   minItems?: number;
+  /** The row's own end control in place of the delete button (null = none). */
+  renderEnd?: (item: T) => ReactNode;
+  /** Extra class of a row (e.g. a switched-off one). */
+  rowClassName?: (item: T) => string | undefined;
   testId?: string;
   className?: string;
 }
@@ -27,7 +31,7 @@ export interface SortableListProps<T extends { id: string | number }> {
  * delete, dashed row to append. Row state stays with the caller.
  */
 export function SortableList<T extends { id: string | number }>({
-  items, onReorder, renderItem, onRemove, onAdd, addLabel, removeLabel, minItems = 1, testId, className,
+  items, onReorder, renderItem, onRemove, onAdd, addLabel, removeLabel, minItems = 1, renderEnd, rowClassName, testId, className,
 }: SortableListProps<T>) {
   const ref = useRef<HTMLUListElement>(null);
   const many = items.length > 1;
@@ -40,8 +44,9 @@ export function SortableList<T extends { id: string | number }>({
       <PresenceContext.Provider value={null}>
         <Reorder.Group ref={ref} axis="y" values={items} onReorder={onReorder} className="hy-sortable-list">
           {items.map((item) => (
-            <Row key={item.id} item={item} draggable={many} constraintsRef={ref}
-              onRemove={removable ? () => onRemove!(item) : undefined} removeLabel={removeLabel}>
+            <Row key={item.id} item={item} draggable={many} constraintsRef={ref} className={rowClassName?.(item)}
+              end={renderEnd ? renderEnd(item) : undefined}
+              onRemove={!renderEnd && removable ? () => onRemove!(item) : undefined} removeLabel={removeLabel}>
               {renderItem(item)}
             </Row>
           ))}
@@ -53,9 +58,11 @@ export function SortableList<T extends { id: string | number }>({
   );
 }
 
-function Row<T>({ item, draggable, constraintsRef, onRemove, removeLabel, children }: {
+function Row<T>({ item, draggable, constraintsRef, className, end, onRemove, removeLabel, children }: {
   item: T;
   draggable: boolean;
+  className?: string;
+  end?: ReactNode;
   constraintsRef: RefObject<HTMLElement | null>;
   onRemove?: () => void;
   removeLabel: string;
@@ -72,7 +79,7 @@ function Row<T>({ item, draggable, constraintsRef, onRemove, removeLabel, childr
       dragElastic={0.1}
       onDragStart={() => { setDragging(true); document.body.classList.add('dragging-active'); }}
       onDragEnd={() => { setDragging(false); document.body.classList.remove('dragging-active'); }}
-      className={clsx('hy-sortable-row', dragging && 'dragging')}
+      className={clsx('hy-sortable-row', className, dragging && 'dragging')}
     >
       {draggable && (
         <div className="hy-sortable-grip" onPointerDown={(e) => controls.start(e)} aria-hidden="true">
@@ -80,6 +87,7 @@ function Row<T>({ item, draggable, constraintsRef, onRemove, removeLabel, childr
         </div>
       )}
       {children}
+      {end}
       {onRemove && (
         <button type="button" className="hy-sortable-del" onClick={onRemove} title={removeLabel} aria-label={removeLabel}>
           <IconX size={16} />

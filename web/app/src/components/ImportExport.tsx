@@ -1,19 +1,18 @@
 import { useRef, useState, useCallback, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { BarAction } from '@/store/barActions';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Button, Modal, Toggle, FormStack, Hint, IconDownload, IconUpload, useToast, useModalState,
-  type ExpandAction,
 } from '@hy2scale/ui';
 import * as XLSX from 'xlsx';
 import { IMPORT_TARGETS, type ImportTargetKey } from '@/config/importTargets';
 
 /**
- * Export / Import of a list as .xlsx with the target's columns: secondary
- * actions for the list's add button, plus the import dialog, which the page
- * renders outside its action bar so it survives the bar's overflow menu.
+ * Export / Import of a list as .xlsx with the target's columns: page
+ * actions, plus the import dialog, which the page renders itself.
  */
-export function useImportExport(target: ImportTargetKey): { actions: ExpandAction[]; modal: ReactNode } {
+export function useImportExport(target: ImportTargetKey): { actions: BarAction[]; modal: ReactNode } {
   const { t } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -67,9 +66,9 @@ export function useImportExport(target: ImportTargetKey): { actions: ExpandActio
 
   const close = () => { dlg.close(); setResult(''); };
 
-  const actions = useMemo<ExpandAction[]>(() => [
-    { key: 'import', label: t('import.import'), icon: IconUpload, onClick: (e) => dlg.show(undefined, e), testId: `import-${target}` },
-    { key: 'export', label: t('import.export'), icon: IconDownload, onClick: handleExport, testId: `export-${target}` },
+  const actions = useMemo<BarAction[]>(() => [
+    { key: 'import', label: t('import.import'), icon: <IconUpload />, onClick: (e) => dlg.show(undefined, e), testId: `import-${target}` },
+    { key: 'export', label: t('import.export'), icon: <IconDownload />, onClick: handleExport, testId: `export-${target}` },
   ], [t, dlg, handleExport, target]);
 
   const modal = (

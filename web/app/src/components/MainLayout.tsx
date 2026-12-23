@@ -1,25 +1,29 @@
-import { type ReactNode, useLayoutEffect, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import clsx from 'clsx';
 import {
-  AppLayout, Sidebar, Topbar, useMediaQuery, useStoredState, boolCodec, type IconComponent,
+  HoverTip, Sidebar, useMediaQuery, type IconComponent, IconChevronLeft, IconChevronRight,
   IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconServer, IconPlug,
-  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconList, IconNetwork, IconWrench, IconClipboardList, useConfirm,
+  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconWrench, IconClipboardList,
 } from '@hy2scale/ui';
 import { useAuthStore } from '@/store/auth';
 import { useNodeStore } from '@/store/node';
+import { useColumn } from '@/store/layout';
 import UserMenu from '@/components/UserMenu';
 import VersionMenu from '@/components/VersionMenu';
 import { usePageViewStore, isTopoPage } from '@/store/pageView';
 import BrandLogo from '@/components/login/BrandLogo';
+import ContentBar from '@/shell/ContentBar';
+import { PanelContext } from '@/shell/area';
 import { playAppEnter, takeHandoff } from '@/hooks/authTransition';
 import { SELF_KEY } from '@/utils/nodeKeys';
 
-// Sidebar icons: one per page, matching what the page manages.
+// Navigation icons: one per page, matching what the page manages.
 const icons: Record<string, IconComponent> = {
   overview: IconLayoutDashboard,   // dashboard
   nodes: IconWaypoints,            // mesh peers
-  members: IconShare2,         // member networks
+  members: IconShare2,             // member networks
   interfaces: IconEthernetPort,    // network interfaces
   rules: IconSplit,                // traffic split by IP / domain
   users: IconUsers,
@@ -32,122 +36,107 @@ const icons: Record<string, IconComponent> = {
   settings: IconSettings,
 };
 
-// Sidebar groups. Tools, Audit, Logs and Settings are pinned to the bottom, above the collapse toggle.
 const navGroups: { key: string; label?: string; items: string[] }[] = [
   { key: 'main', items: ['overview'] },
   { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'members', 'interfaces', 'rules'] },
   { key: 'access', label: 'nav.groupAccess', items: ['users', 'proxies', 'endpoints', 'tls'] },
 ];
 const bottomNav = ['tools', 'audit', 'logs', 'settings'];
-const navPaths: Record<string, string> = {
-  overview: '/overview', nodes: '/nodes', members: '/members', interfaces: '/interfaces', rules: '/rules',
-  users: '/users', proxies: '/proxies', endpoints: '/endpoints', tls: '/tls', tools: '/tools', audit: '/audit', logs: '/logs', settings: '/settings',
-};
-const navKeys = Object.keys(navPaths);
+const navKeys = [...navGroups.flatMap((g) => g.items), ...bottomNav];
+const navPath = (key: string) => `/${key}`;
 
-const COLLAPSE_KEY = 'hy-sidebar-collapsed';
-
+/**
+ * The frame: an icon rail for the pages, the page's directory (its actions
+ * and objects), and the content under its own bar. The directory can be
+ * hidden per page. On narrow screens the rail and the directory are
+ * drawers.
+ */
 export default function MainLayout({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  // arriving from the login page: its divider slides in to the sidebar edge
+  // arriving from the login page: its divider slides in to the rail's edge
   useLayoutEffect(() => { const h = takeHandoff('login'); if (h) playAppEnter(h); }, []);
   const navigate = useNavigate();
   const location = useLocation();
   const node = useNodeStore((s) => s.node);
-  const isMobile = useMediaQuery('(max-width: 768px)');
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [collapsedPref, setCollapsedPref] = useStoredState(COLLAPSE_KEY, false, boolCodec);
-  const collapsed = !isMobile && collapsedPref;
-  const toggleCollapsed = () => setCollapsedPref((v) => !v);
+  const narrow = useMediaQuery('(max-width: 768px)');
+  const [navOpen, setNavOpen] = useState(false);
+  const [panel, setPanel] = useState<HTMLElement | null>(null);
 
   const forcePasswordChange = useAuthStore((s) => s.forcePasswordChange);
-  const activePage = navKeys.find((k) => location.pathname.startsWith(navPaths[k])) || 'overview';
-  const views = usePageViewStore((s) => s.views);
-  const toggleView = usePageViewStore((s) => s.toggle);
-  const confirm = useConfirm();
-  const switchable = isTopoPage(activePage);
-  const view = switchable ? views[activePage] : 'list';
-  const pageTitle = switchable ? (
-    <button
-      type="button"
-      className="hy-view-switch"
-      data-testid="view-switch"
-      title={t(view === 'topo' ? 'app.viewList' : 'app.viewTopo')}
-      onClick={async () => {
-        // the rules graph is experimental: confirmed on every switch to it
-        if (activePage === 'rules' && view === 'list' && !await confirm({
-          title: t('rules.graph.experimentalTitle'), message: t('rules.graph.experimentalMsg'), confirmText: t('rules.graph.experimentalGo'),
-        })) return;
-        toggleView(activePage);
-      }}
-    >
-      {t(`nav.${activePage}` as any)}
-      {view === 'topo' ? <IconList /> : <IconNetwork />}
-    </button>
-  ) : t(`nav.${activePage}` as any);
+  const page = navKeys.find((k) => location.pathname.startsWith(navPath(k))) || 'overview';
+  const view = usePageViewStore((s) => (isTopoPage(page) ? s.views[page] : 'list'));
+
+  const hasList = useColumn((s) => s.lists > 0);
+  const hidden = useColumn((s) => !!s.hidden[page]);
+  const setHidden = useColumn((s) => s.setHidden);
+  const drawer = useColumn((s) => s.drawer);
+  const setDrawer = useColumn((s) => s.setDrawer);
+  const listShown = hasList && !hidden && !narrow;
+
+  // another page starts at its top, its drawers shut
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (content.current) content.current.scrollTop = 0; setDrawer(false); }, [page, setDrawer]);
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) setDrawer(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawer, setDrawer]);
 
   const navItem = (key: string) => {
     const Icon = icons[key];
-    return {
-      key,
-      label: t(`nav.${key}` as any),
-      icon: <Icon />,
-      disabled: forcePasswordChange && key !== 'settings',
-    };
+    return { key, label: t(`nav.${key}`), icon: <Icon />, disabled: forcePasswordChange && key !== 'settings' };
   };
-  const sidebarSections = navGroups.map((g) => ({
-    key: g.key,
-    label: g.label ? t(g.label as any) : undefined,
-    items: g.items.map(navItem),
-  }));
 
-  const versionBadge = node?.version
-    ? <VersionMenu version={node.version} />
-    : null;
+  const identity = (
+    <div className="con-identity">
+      {node?.name && (
+        <button type="button" className="node-badge" title={t('app.selectSelfNode')} data-testid="node-badge"
+          onClick={() => { setNavOpen(false); navigate('/nodes', { state: { select: SELF_KEY } }); }}>{node.name}</button>
+      )}
+      {node?.version && <VersionMenu version={node.version} />}
+    </div>
+  );
 
   return (
-    <AppLayout
-      full={view === 'topo'}
-      sidebarCollapsed={collapsed}
-      sidebar={
+    <PanelContext.Provider value={panel}>
+      <div className={clsx('con-shell', narrow && 'narrow')}>
         <Sidebar
-          sections={sidebarSections}
+          sections={navGroups.map((g) => ({ key: g.key, label: g.label ? t(g.label) : undefined, items: g.items.map(navItem) }))}
           bottomItems={bottomNav.map(navItem)}
-          activeKey={activePage}
-          onSelect={(key) => { if (navPaths[key]) navigate(navPaths[key]); }}
-          mobile={isMobile && mobileOpen}
-          onClose={() => setMobileOpen(false)}
-          collapsed={collapsed}
-          onToggleCollapse={isMobile ? undefined : toggleCollapsed}
-          toggleLabel={t(collapsed ? 'app.expandNav' : 'app.collapseNav')}
-          logo={
-            <>
-              <BrandLogo />
-              <div>
-                <div className="hy-brand">HY2 SCALE</div>
-                {versionBadge}
-              </div>
-            </>
-          }
+          activeKey={page}
+          onSelect={(key) => navigate(navPath(key))}
+          mobile={narrow && navOpen}
+          onClose={() => setNavOpen(false)}
+          collapsed={!narrow}
+          logo={narrow ? <><BrandLogo /><div className="hy-brand">HY2 SCALE</div></> : <BrandLogo size={24} />}
+          header={narrow ? identity : undefined}
+          footer={<UserMenu side={narrow ? 'top' : 'right'} />}
         />
-      }
-      topbar={
-        <Topbar
-          title={pageTitle}
-          onMenuClick={isMobile ? () => setMobileOpen(true) : undefined}
-        >
-          <div className="spacer" />
-          {node?.name && (
-            <button type="button" className="node-badge" title={t('app.selectSelfNode')} data-testid="node-badge"
-              onClick={() => navigate('/nodes', { state: { select: SELF_KEY } })}>{node.name}</button>
+
+        {narrow && drawer && <div className="hy-modal-overlay con-veil" onClick={() => setDrawer(false)} />}
+        {/* always mounted: the page renders its directory into it */}
+        <div className={clsx('con-col', !hasList && 'none', hidden && !narrow && 'hidden', narrow && drawer && 'open')} data-testid="area-column">
+          {!narrow && <div className="con-col-bar">{listShown && identity}</div>}
+          <aside className="con-panel" ref={setPanel} data-testid="area-panel" />
+        </div>
+
+        <div className="con-main">
+          {hasList && !narrow && (
+            <HoverTip label={t(hidden ? 'nav.showList' : 'nav.hideList')} side="right">
+              <button type="button" className="con-col-toggle" aria-label={t(hidden ? 'nav.showList' : 'nav.hideList')}
+                aria-expanded={!hidden} onClick={() => setHidden(page, !hidden)} data-testid="col-toggle">
+                {hidden ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
+              </button>
+            </HoverTip>
           )}
-          <UserMenu />
-        </Topbar>
-      }
-    >
-      <div className="page-enter" key={activePage}>
-        {children}
+          <ContentBar title={t(`nav.${page}`)} listShown={listShown} narrow={narrow} onMenu={() => setNavOpen(true)}
+            identity={!listShown && !narrow ? identity : undefined} />
+          <div className={clsx('con-content', view === 'topo' && 'full')} ref={content}>
+            <div className="page-enter" key={page}>{children}</div>
+          </div>
+        </div>
       </div>
-    </AppLayout>
+    </PanelContext.Provider>
   );
 }

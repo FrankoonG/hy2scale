@@ -30,7 +30,7 @@ export { Autocomplete } from './components/Autocomplete';
 export { MultiSelect } from './components/MultiSelect';
 export { CheckSelect } from './components/CheckSelect';
 export type { CheckSelectProps, CheckSelectOption } from './components/CheckSelect';
-export type { MultiSelectProps, MultiSelectOption } from './components/MultiSelect';
+export type { MultiSelectProps, MultiSelectOption, MultiSelectAction } from './components/MultiSelect';
 export type { AutocompleteProps } from './components/Autocomplete';
 export { SegmentedControl } from './components/SegmentedControl';
 export type { SegmentedControlProps, SegmentedItem } from './components/SegmentedControl';
@@ -40,17 +40,21 @@ export { Collapsible, SectionDivider } from './components/Collapsible';
 export type { CollapsibleProps } from './components/Collapsible';
 
 // Overlay
-export { Modal } from './components/Modal';
+export { Modal, InlineDialogs, useInlineDialog } from './components/Modal';
+export { EditableTitle } from './components/EditableTitle';
+export { ActionDock } from './components/ActionDock';
+export type { ActionDockProps } from './components/ActionDock';
+export type { EditableTitleProps } from './components/EditableTitle';
 export type { ModalProps } from './components/Modal';
 export { ConfirmProvider, useConfirm } from './components/ConfirmDialog';
 export { ToastProvider, useToast, setImperativeToast, toast } from './components/Toast';
 export { Tooltip } from './components/Tooltip';
 export type { TooltipProps } from './components/Tooltip';
-export { Menu, MenuItem, MenuRadioItem, MenuSub, MenuSeparator, MenuCheck, DropdownMenu, popMotion } from './components/Menu';
-export type { MenuProps, MenuItemProps, MenuSubProps, MenuCheckProps, DropdownMenuProps, DropdownItem } from './components/Menu';
+export { HoverTip, HoverCard } from './components/HoverTip';
+export type { HoverTipProps, HoverCardProps, HoverSide } from './components/HoverTip';
+export { MenuItem, MenuRadioItem, MenuSub, MenuSeparator, MenuCheck } from './components/Menu';
+export type { MenuItemProps, MenuSubProps, MenuCheckProps } from './components/Menu';
 export { ActionBar } from './components/ActionBar';
-export { ExpandButton, ActionBarMenuContext } from './components/ExpandButton';
-export type { ExpandButtonProps, ExpandAction } from './components/ExpandButton';
 export type { ActionBarProps, ActionBarLabels } from './components/ActionBar';
 
 // Data

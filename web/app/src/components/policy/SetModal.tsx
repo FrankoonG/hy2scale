@@ -1,7 +1,7 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, FormGroup, Input, Modal, Tabs, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, FormGroup, Input, Modal, Tabs, useConfirm, useInlineDialog, useToast } from '@hy2scale/ui';
 import {
   createCondition, createPolicySet, deleteCondition, deletePolicySet, updateCondition, updatePolicySet,
   getPolicyCapabilities, PolicyValidationError,
@@ -25,15 +25,18 @@ interface Diag { from: number; to: number; message: string }
 /**
  * Dialog of one condition set or policy set: its name, and its rules
  * either as a flow (form) or in config mode (YAML). Leaving config mode
- * and saving from it both require the text to parse.
+ * and saving from it both require the text to parse. `onEdited` is told
+ * whether there are edits not saved.
  */
-export default function SetModal({ open, onClose, animateFrom, kind, editing, cfg }: {
+export default function SetModal({ open, onClose, animateFrom, kind, editing, cfg, onEdited }: {
   open: boolean; onClose: () => void; animateFrom?: { x: number; y: number };
   kind: SetKind; editing: ConditionSet | PolicySet | null; cfg?: PolicyConfig;
+  onEdited?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
   const confirm = useConfirm();
+  const inline = useInlineDialog();
   const qc = useQueryClient();
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: api.getUsers, enabled: open });
   const { data: caps } = useQuery({ queryKey: ['policyCaps'], queryFn: getPolicyCapabilities, enabled: open && kind === 'policy', retry: false });
@@ -57,6 +60,13 @@ export default function SetModal({ open, onClose, animateFrom, kind, editing, cf
     setDiags([]);
   });
 
+  // the config text as opened: only what was typed since counts as an edit
+  const openedText = useRef('');
+  const flowOf = (n: string, r: Rule[], d?: End) => JSON.stringify([n, r, d ?? null]);
+  const dirty = open && (flowOf(name, rules, def) !== flowOf(editing?.name ?? '', editing?.rules ?? [], editing?.default)
+    || (tab === 'config' && text !== openedText.current));
+  useEffect(() => { onEdited?.(dirty); }, [dirty, onEdited]);
+
   const isPolicy = kind === 'policy';
   const condCtx = {
     conditions: (cfg?.conditions || []).filter((c) => !(kind === 'condition' && c.id === editing?.id)).map((c) => ({ id: c.id, name: c.name })),
@@ -79,7 +89,8 @@ export default function SetModal({ open, onClose, animateFrom, kind, editing, cf
   const switchTab = async (k: string) => {
     if (k === tab) return;
     if (k === 'config') {
-      setText((await loadConfig()).toYaml({ rules, default: def }, names));
+      openedText.current = (await loadConfig()).toYaml({ rules, default: def }, names);
+      setText(openedText.current);
       setDiags([]);
       setError(null);
       setTab('config');
@@ -152,8 +163,8 @@ export default function SetModal({ open, onClose, animateFrom, kind, editing, cf
         <>
           {editing && <Button variant="danger" onClick={remove} data-testid="set-delete">{t('app.delete')}</Button>}
           <span className="spacer" />
-          <Button onClick={onClose}>{t('app.cancel')}</Button>
-          <Button variant="primary" onClick={save} loading={saving} data-testid="set-save">{t('app.save')}</Button>
+          <Button onClick={onClose} disabled={inline && !dirty} data-testid="set-cancel">{t(inline ? 'app.revert' : 'app.cancel')}</Button>
+          <Button variant="primary" onClick={save} loading={saving} disabled={inline && !dirty} data-testid="set-save">{t('app.save')}</Button>
         </>
       )}>
       <div className="pset" data-testid="set-modal">

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Badge, Button, Card, ExpandButton, Table, Tooltip, useModalState, type Column } from '@hy2scale/ui';
+import { Badge, Card, IconFilter, IconPlus, IconSearch, IconZap, Table, useModalState, type Column } from '@hy2scale/ui';
 import { LiveExitPopover } from '@/components/LiveExitPopover';
 import { dismissPolicyNotice, getPolicy, type ConditionSet, type PolicySet } from '@/api/policy';
 import SetModal from '@/components/policy/SetModal';
@@ -10,6 +10,11 @@ import DirectModal from '@/components/policy/DirectModal';
 import TestModal from '@/components/policy/TestModal';
 import { refsText } from '@/components/policy/RefsLine';
 import { useRulesImportExport } from '@/components/policy/RulesImportExport';
+import TopBanner from '@/components/TopBanner';
+import { AreaList, type AreaItem } from '@/shell/area';
+import { ObjectView, useShownObject } from '@/shell/ObjectView';
+import { useViewSwitch } from '@/shell/useViewSwitch';
+import { usePageActions } from '@/store/barActions';
 import { usePageView } from '@/store/pageView';
 import type { SetKind } from '@/components/policy/shared';
 
@@ -28,6 +33,8 @@ export default function RulesPage() {
   const test = useModalState();
   const [view, setView] = usePageView('rules');
   const io = useRulesImportExport(cfg);
+  const shown = useShownObject<string>();
+  const viewSwitch = useViewSwitch('rules');
   // leaving the page returns it to the list: entering always shows the list
   useEffect(() => () => setView('list'), []); // eslint-disable-line react-hooks/exhaustive-deps
   // Other pages may open a policy set (state: { openSet: id }); taken once.
@@ -39,7 +46,7 @@ export default function RulesPage() {
     const set = cfg.policies.find((s) => s.id === openSet);
     if (set) {
       setView('list');
-      edit.show({ kind: 'policy', set });
+      shown.set(set.id);
     }
     navigate(location.pathname, { replace: true, state: null });
   }, [openSet, cfg]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -72,19 +79,15 @@ export default function RulesPage() {
     qc.invalidateQueries({ queryKey: ['policy'] });
   };
 
-  const buttons = (
-    <div className="button-row">
-      <Tooltip content={<LiveExitPopover query={{ direct: true }} />}>
-        <Button onClick={(e) => direct.show(undefined, e)} data-testid="rules-direct">{t('policy.direct')}</Button>
-      </Tooltip>
-      <Button onClick={(e) => test.show(undefined, e)} data-testid="rules-test">{t('policy.test')}</Button>
-      <ExpandButton variant="primary" label={`+ ${t('policy.newPolicy')}`} moreLabel={t('app.moreActions')}
-        testId="rules-new-policy"
-        onClick={(e) => edit.show({ kind: 'policy', set: null }, e)}
-        actions={[{ key: 'condition', label: t('policy.newCondition'), testId: 'rules-new-condition',
-          onClick: (e) => edit.show({ kind: 'condition', set: null }, e) }, ...io.actions]} />
-    </div>
-  );
+  usePageActions('rules', [
+    { key: 'policy', icon: <IconPlus />, label: t('policy.newPolicy'), testId: 'rules-new-policy', onClick: (e) => edit.show({ kind: 'policy', set: null }, e) },
+    { key: 'condition', icon: <IconFilter />, label: t('policy.newCondition'), testId: 'rules-new-condition', onClick: (e) => edit.show({ kind: 'condition', set: null }, e) },
+    { key: 'direct', icon: <IconZap />, label: t('policy.direct'), testId: 'rules-direct', hover: <LiveExitPopover query={{ direct: true }} />, onClick: (e) => direct.show(undefined, e) },
+    { key: 'test', icon: <IconSearch />, label: t('policy.test'), testId: 'rules-test', onClick: (e) => test.show(undefined, e) },
+    ...io.actions,
+    { ...viewSwitch, onClick: async (e) => { if (await shown.guard()) viewSwitch.onClick?.(e); } },
+  ]);
+
   const modals = (
     <>
       <SetModal {...edit.modalProps} kind={edit.data?.kind ?? 'policy'} editing={edit.data?.set ?? null} cfg={cfg} />
@@ -98,33 +101,37 @@ export default function RulesPage() {
     return (
       <div className="hy-topo-full">
         <Suspense fallback={null}>
-          <RulesGraph cfg={cfg} onDirect={(e) => direct.show(undefined, e)}
-            actions={<Button onClick={(e) => test.show(undefined, e)} data-testid="rules-test">{t('policy.test')}</Button>} />
+          <RulesGraph cfg={cfg} onDirect={(e) => direct.show(undefined, e)} />
         </Suspense>
         {modals}
       </div>
     );
   }
 
+  const row = rows.find((r) => r.set.id === shown.shown);
+  const itemOf = (r: Row): AreaItem => ({
+    key: r.set.id, label: r.set.name, active: r === row, meta: r.set.rules.length, testId: `set-item-${r.set.id}`,
+    onClick: () => shown.show(r.set.id),
+  });
   return (
     <div className="hy-page rules-page" data-testid="rules-page">
-      {cfg?.migrated_notice && (
-        <div className="hy-warn-banner policy-notice" data-testid="policy-notice">
-          <span>{t('policy.migratedNotice')}</span>
-          <Button size="sm" onClick={dismiss}>{t('app.close')}</Button>
-        </div>
+      <AreaList count={rows.length} groups={[
+        { key: 'all', items: [{ key: 'all', label: t('app.all'), active: !row, testId: 'item-all', onClick: () => shown.show(null) }] },
+        { key: 'policies', label: t('policy.kindPolicy'), items: rows.filter((r) => r.kind === 'policy').map(itemOf) },
+        { key: 'conditions', label: t('policy.kindCondition'), items: rows.filter((r) => r.kind === 'condition').map(itemOf) },
+      ]} />
+      {cfg?.migrated_notice && <TopBanner onClose={dismiss} testId="policy-notice">{t('policy.migratedNotice')}</TopBanner>}
+      {row ? (
+        <ObjectView key={`${row.set.id}:${shown.turn}`}>
+          <SetModal open onClose={() => shown.set(row.set.id)} kind={row.kind} editing={row.set} cfg={cfg} onEdited={shown.edited} />
+        </ObjectView>
+      ) : (
+        <Card fill={1} noPadding>
+          <Table id="policy.sets" columns={cols} data={rows} rowKey={(r) => r.set.id}
+            emptyText={t('policy.noSets')}
+            onRowClick={(r, _i, o) => edit.show({ kind: r.kind, set: r.set }, o)} />
+        </Card>
       )}
-
-      <Card
-        title={t('policy.sets')}
-        count={rows.length}
-        noPadding
-        actions={buttons}
-      >
-        <Table id="policy.sets" columns={cols} data={rows} rowKey={(r) => r.set.id}
-          emptyText={t('policy.noSets')}
-          onRowClick={(r, _i, o) => edit.show({ kind: r.kind, set: r.set }, o)} />
-      </Card>
       {modals}
     </div>
   );

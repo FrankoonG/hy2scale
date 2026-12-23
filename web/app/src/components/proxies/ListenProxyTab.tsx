@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Button, Input, Toggle, Select, FormGroup, FormStack, FormRow, Hint, useToast } from '@hy2scale/ui';
+import { Card, Input, Toggle, Select, FormGroup, FormStack, FormRow, Hint, useToast } from '@hy2scale/ui';
 import * as api from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 
 /** Per-protocol bits: i18n namespace and the default listen address. */
 const PROTOCOLS = {
@@ -36,14 +37,12 @@ export default function ListenProxyTab({ protocol }: { protocol: keyof typeof PR
   const [loading, setLoading] = useState(false);
 
   // Seed once from the first fetch; refetches must not revert unsaved edits.
-  const resync = useServerFormInit(proxiesQ, (d) => {
+  const form = useServerForm(proxiesQ, (d) => {
     const p = (d ?? []).find((x) => x.protocol === protocol);
-    if (p) {
-      setEnabled(p.enabled);
-      setListen(p.listen || defaultListen);
-      setTlsCert(p.tls_cert || '');
-    }
-  });
+    setEnabled(!!p?.enabled);
+    setListen(p?.listen || defaultListen);
+    setTlsCert(p?.tls_cert || '');
+  }, { enabled, listen, tlsCert });
 
   const handleSave = async () => {
     setLoading(true);
@@ -52,7 +51,7 @@ export default function ListenProxyTab({ protocol }: { protocol: keyof typeof PR
       if (current) await api.updateProxy(current.id, { ...current, ...data });
       else await api.createProxy(data);
       toast.success(t(`${ns}.saved`));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['proxies'] });
     } catch (e: any) {
       toast.error(String(e.message || e));
@@ -68,6 +67,7 @@ export default function ListenProxyTab({ protocol }: { protocol: keyof typeof PR
 
   return (
     <Card fill={1} title={t(`${ns}.title`)}>
+      <SaveActions dirty={form.dirty} saving={loading} onSave={handleSave} onRevert={form.revert} />
       <FormStack maxWidth={400}>
         <FormRow>
           <FormGroup label={t('app.enabled')}>
@@ -81,7 +81,6 @@ export default function ListenProxyTab({ protocol }: { protocol: keyof typeof PR
           <Select value={tlsCert} onChange={(e) => setTlsCert(e.target.value)} options={tlsOptions} />
         </FormGroup>
         <Hint>{t(`${ns}.desc`)}</Hint>
-        <Button variant="primary" className="align-start" onClick={handleSave} loading={loading}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

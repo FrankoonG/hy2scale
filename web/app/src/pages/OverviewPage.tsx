@@ -600,7 +600,7 @@ export default function OverviewPage() {
 
   return (
     <div className="hy-page ov-page">
-      <div className="ov-grid">
+      <div className="ov-grid ov-top">
         {/* This node */}
         <Card className="ov-span-5" title={t('overview.thisNode')}>
           <div className="ov-node-head">
@@ -761,10 +761,10 @@ export default function OverviewPage() {
             )}
           </div>
         </Card>
-
+      </div>
+      <div className="ov-grid ov-tiles">
         {/* Users */}
         <Card
-          className="ov-span-4"
           title={<TitleLink label={t('nav.users')} onClick={() => navigate('/users')} />}
         >
           {(() => {
@@ -806,7 +806,6 @@ export default function OverviewPage() {
 
         {/* Network */}
         <Card
-          className="ov-span-4"
           title={<TitleLink label={t('overview.network')} onClick={() => navigate('/interfaces')} />}
         >
           {ifaces && (
@@ -829,7 +828,6 @@ export default function OverviewPage() {
 
         {/* Certificates */}
         <Card
-          className="ov-span-4"
           title={<TitleLink label={t('overview.certs')} onClick={() => navigate('/tls')} />}
           actions={certs.length ? <span className="ov-head-meta">{t('overview.totalOf', { count: certs.length })}</span> : undefined}
         >

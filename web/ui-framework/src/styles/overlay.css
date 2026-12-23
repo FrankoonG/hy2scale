@@ -5,10 +5,14 @@
 .hy-modal-backdrop{position:absolute;inset:0;background:var(--overlay)}
 .hy-modal{position:relative;background:var(--surface);border:1px solid var(--modal-border);border-radius:12px;width:100%;max-width:520px;max-height:85vh;display:flex;flex-direction:column;box-shadow:var(--shadow-modal)}
 .hy-modal.wide{max-width:680px}
-.hy-modal-header{display:flex;align-items:center;padding:20px 24px 16px;border-bottom:1px solid var(--border-light)}
+/* the header and footer keep their height however long the body is */
+.hy-modal-header{display:flex;align-items:center;flex-shrink:0;padding:20px 24px 16px;border-bottom:1px solid var(--border-light)}
 .hy-modal-header h2{font-size:16px;font-weight:600;flex:1}
-.hy-modal-body{padding:20px 24px;overflow-y:auto;flex:1}
-.hy-modal-footer{display:flex;justify-content:flex-end;gap:8px;padding:16px 24px;border-top:1px solid var(--border-light)}
+.hy-modal-body{padding:20px 24px;overflow-y:auto;flex:1;min-height:0}
+/* buttons keep their size; too many for one line wrap to the next */
+.hy-modal-footer{display:flex;flex-wrap:wrap;flex-shrink:0;justify-content:flex-end;align-items:center;gap:8px;padding:16px 24px;border-top:1px solid var(--border-light)}
+.hy-modal-footer>*{flex-shrink:0}
+.hy-modal-footer>.spacer{flex:1 1 0;min-width:0}
 
 /* ====== Toast ====== */
 .hy-toast-container{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
@@ -42,17 +46,14 @@
 .hy-dropdown-item.danger:hover{background:var(--red-bg)}
 
 /* ====== Menu (dropdown with icons, choices, accordion rows) ====== */
-.hy-dropdown-anchor{position:relative;display:inline-flex}
-.hy-dropdown-below{top:calc(100% + 6px);right:0}
-.hy-menu .hy-dropdown-item{font-family:var(--font)}
-.hy-menu .hy-dropdown-item>svg{width:16px;height:16px;flex-shrink:0;opacity:.7}
-.hy-menu .hy-dropdown-item.current svg{opacity:1}
-.hy-menu .hy-dropdown-item:disabled{opacity:.4;cursor:not-allowed;background:none}
-.hy-menu .hy-dropdown-item>.hy-dd-caret{width:14px;height:14px;margin-left:4px;transition:transform .15s}
-.hy-menu .hy-dropdown-item[aria-expanded="true"]>.hy-dd-caret{transform:rotate(90deg)}
+.hy-hovercard .hy-dropdown-item{font-family:var(--font);padding:7px 10px;border-radius:var(--radius-sm)}
+.hy-hovercard .hy-dropdown-item>svg{width:16px;height:16px;flex-shrink:0;opacity:.7}
+.hy-hovercard .hy-dropdown-item.current svg{opacity:1}
+.hy-hovercard .hy-dropdown-item:disabled{opacity:.4;cursor:not-allowed;background:none}
+.hy-hovercard .hy-dropdown-item>.hy-dd-caret{width:14px;height:14px;margin-left:4px;transition:transform .15s}
+.hy-hovercard .hy-dropdown-item[aria-expanded="true"]{background:var(--primary-light)}
 .hy-dd-meta{margin-left:auto;color:var(--text-muted);font-size:12px;white-space:nowrap}
-.hy-dd-sub{display:flex;flex-direction:column;padding-bottom:4px}
-.hy-dd-sub .hy-dropdown-item.current,.hy-menu>.hy-dropdown-item.current{color:var(--primary);font-weight:600}
+.hy-hovercard>.hy-dropdown-item.current{color:var(--primary);font-weight:600}
 .hy-dd-check{display:inline-flex;width:16px;height:16px;flex-shrink:0}
 .hy-dd-divider{height:1px;margin:4px 0;background:var(--border-light)}
 /* Checkbox row (view options in an action menu) */
@@ -60,3 +61,30 @@
 .hy-menu-check:hover{background:var(--primary-light)}
 .hy-menu-check input{margin:0;accent-color:var(--primary)}
 .hy-menu-check-count{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--text-muted)}
+/* HoverTip / HoverCard */
+.hy-hovertip{z-index:99999;padding:5px 9px;border-radius:6px;background:var(--text);color:var(--surface);font-size:12px;font-weight:500;line-height:1.4;white-space:nowrap;pointer-events:none;box-shadow:var(--shadow-tip)}
+.hy-hovercard{z-index:9999;max-height:calc(100vh - 16px);overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-pop);padding:5px}
+/* ====== Editable title (a dialog or card title that is the item's name) ====== */
+.hy-etitle{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;flex:1}
+.hy-etitle-input{align-self:stretch}
+.hy-etitle-kicker{font-size:11.5px;font-weight:500;color:var(--text-muted);letter-spacing:.2px}
+.hy-etitle-text{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-width:0;padding:2px 6px;margin:-2px -6px;border:1px solid transparent;border-radius:var(--radius-sm);background:none;font:inherit;color:inherit;text-align:left;cursor:text}
+.hy-etitle-text>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hy-etitle-text .placeholder{color:var(--text-muted);font-weight:500}
+.hy-etitle-pen{flex:none;color:var(--text-muted);opacity:0;transition:opacity .15s}
+.hy-etitle-text:hover{border-color:var(--border);background:var(--surface-hover)}
+.hy-etitle-text:hover .hy-etitle-pen,.hy-etitle-text:focus-visible .hy-etitle-pen{opacity:1}
+.hy-etitle-text:disabled{cursor:default}
+.hy-etitle-text:disabled:hover{border-color:transparent;background:none}
+.hy-etitle-input{font:inherit;color:inherit;width:100%;min-width:0;padding:2px 6px;margin:-2px -6px;border:1px solid var(--primary);border-radius:var(--radius-sm);background:var(--surface);outline:none;box-shadow:0 0 0 3px var(--primary-light)}
+.hy-etitle-input::placeholder{color:var(--text-muted);font-weight:500}
+.hy-etitle.error .hy-etitle-input{border-color:var(--red);box-shadow:0 0 0 3px var(--red-bg)}
+.hy-etitle-error{font-size:12px;font-weight:400;color:var(--red)}
+/* ====== Action dock (what is pending on the page, at the bottom) ====== */
+.hy-dock{position:fixed;left:50%;bottom:20px;z-index:150;width:min(560px,calc(100vw - 32px))}
+.hy-dock-inner{display:flex;align-items:center;gap:12px;padding:10px 10px 10px 18px;border-radius:18px;background:var(--surface);border:1px solid var(--border);box-shadow:0 14px 40px rgba(15,18,28,.22),0 2px 8px rgba(15,18,28,.08)}
+.hy-dock-label{flex:1;min-width:0;font-size:13px;font-weight:500;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hy-dock-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.hy-dock-inner:has(.hy-dock-x){padding-left:8px}
+.hy-dock-x{width:30px;height:30px;flex:none;display:flex;align-items:center;justify-content:center;border:none;border-radius:var(--radius-sm);background:none;color:var(--text-muted);cursor:pointer;margin-right:-4px}
+.hy-dock-x:hover{background:var(--surface-hover);color:var(--text)}

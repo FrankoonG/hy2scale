@@ -2,18 +2,20 @@
 /* ====== Toggle ====== */
 .hy-toggle{position:relative;width:36px;height:20px;cursor:pointer;display:inline-block;vertical-align:middle}
 .hy-toggle input{opacity:0;width:0;height:0;position:absolute}
-.hy-toggle .slider{position:absolute;inset:0;background:var(--border);border-radius:4px;transition:background .2s ease}
-.hy-toggle .slider::before{content:'';position:absolute;height:14px;width:14px;left:3px;bottom:3px;background:var(--knob);border-radius:3px;transition:transform .2s cubic-bezier(.4,0,.2,1);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+/* a square knob over a slightly lower track: the knob stands out above and below */
+.hy-toggle .slider{position:absolute;left:0;right:0;top:2px;bottom:2px;background:var(--border);border-radius:4px;transition:background .2s ease}
+.hy-toggle .slider::before{content:'';position:absolute;width:20px;height:20px;left:0;top:-2px;background:var(--knob);border:1px solid var(--border);box-sizing:border-box;border-radius:4px;transition:transform .2s cubic-bezier(.4,0,.2,1),border-color .2s ease;box-shadow:0 1px 3px rgba(0,0,0,.14)}
 .hy-toggle input:checked+.slider{background:var(--primary)}
-.hy-toggle input:checked+.slider::before{transform:translateX(16px)}
+.hy-toggle input:checked+.slider::before{transform:translateX(16px);border-color:var(--primary)}
+.hy-toggle input:focus-visible+.slider::before{outline:2px solid var(--primary);outline-offset:1px}
+.hy-toggle.sm .slider{border-radius:3px}
+.hy-toggle.sm .slider::before{width:16px;height:16px;border-radius:3px}
+.hy-toggle.sm input:checked+.slider::before{transform:translateX(14px)}
 .hy-toggle.disabled{opacity:.4;pointer-events:none}
 .hy-toggle:has(input:disabled){cursor:not-allowed}
 .hy-toggle input:disabled+.slider{opacity:.55}
 .hy-toggle input:disabled:checked+.slider{background:var(--text-muted)}
 .hy-toggle.sm{width:30px;height:16px}
-.hy-toggle.sm .slider{border-radius:3px}
-.hy-toggle.sm .slider::before{width:10px;height:10px;border-radius:2px}
-.hy-toggle.sm input:checked+.slider::before{transform:translateX(14px)}
 .hy-toggle-offset{padding-top:6px}
 .hy-toggle-row{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;user-select:none}
 .hy-toggle-row .hy-toggle-label{color:var(--text)}
@@ -44,6 +46,9 @@
 .hy-input.error{border-color:var(--red)}
 .hy-input.mono{font-family:var(--mono)}
 .hy-input.mono.small{font-size:11px}
+/* Edge / WebView2 draw their own reveal and clear buttons: the password
+   field has its own eye toggle */
+input::-ms-reveal,input::-ms-clear{display:none}
 
 .hy-textarea{background:var(--input-bg);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:var(--radius-sm);font-size:12px;font-family:var(--mono);outline:none;transition:border .15s;width:100%;min-height:80px;resize:vertical}
 .hy-textarea:focus{border-color:var(--primary);box-shadow:0 0 0 3px var(--focus-ring)}
@@ -156,6 +161,13 @@
 .hy-multi-item input{flex:none;margin:0;accent-color:var(--primary)}
 .hy-multi-item-label{white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .hy-multi-item-detail{margin-left:auto;padding-left:12px;font-size:12px;color:var(--text-muted);white-space:nowrap}
+/* an entry that does something (choose a file), above the options */
+.hy-multi-action{width:100%;border:0;border-bottom:1px solid var(--border);background:none;font:inherit;text-align:left;color:var(--primary)}
+.hy-multi-action .hy-multi-item-label{font-weight:500}
+/* the detail under the label (detailBelow) */
+.hy-multi-item-text{display:flex;flex-direction:column;min-width:0;gap:1px}
+.hy-multi-item-text .hy-multi-item-label{overflow:hidden;text-overflow:ellipsis}
+.hy-multi-item-text .hy-multi-item-detail{margin-left:0;padding-left:0;font-size:11px;overflow:hidden;text-overflow:ellipsis}
 .hy-multi-empty{padding:10px 12px;font-size:13px;color:var(--text-muted)}
 
 /* CheckSelect: a select whose list ticks options */
@@ -173,4 +185,11 @@
 .hy-opt-branch::after{content:'';position:absolute;left:7px;top:50%;width:8px;border-top:1.5px solid var(--border)}
 .hy-opt-branch.last::before{bottom:50%}
 .hy-opt-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hy-opt-detail{margin-left:auto;padding-left:12px;color:var(--text-muted);font-size:12px;white-space:nowrap}
+.hy-opt-detail{margin-left:auto;padding-left:12px;color:var(--text-muted);font-size:12px;white-space:normal;word-break:keep-all;text-align:right}
+/* a note longer than the list is wide goes under the label, never cut */
+.hy-dropdown-item:has(.hy-opt-detail){flex-wrap:wrap;row-gap:2px}
+
+/* a long list's search box, kept at the top while the list scrolls */
+.hy-select-search{position:sticky;top:0;z-index:1;padding:4px;background:inherit}
+.hy-select-search input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--input-bg);color:var(--text);font:inherit;font-size:12.5px;outline:none}
+.hy-select-search input:focus{border-color:var(--primary)}

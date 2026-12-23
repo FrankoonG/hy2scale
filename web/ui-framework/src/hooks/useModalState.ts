@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { recentPressIn } from '../utils/lastPress';
 
 /** Screen point a modal grows from / shrinks back to. */
 export interface ModalOrigin { x: number; y: number }
@@ -11,8 +12,10 @@ export interface ModalOrigin { x: number; y: number }
 export function originOf(src?: { clientX?: number; clientY?: number; currentTarget?: unknown } | Element | ModalOrigin | null): ModalOrigin | undefined {
   if (!src) return undefined;
   if (typeof Element !== 'undefined' && src instanceof Element) {
+    // the element just pressed: the press point itself (a wide row's
+    // middle is far from where it was clicked)
     const r = src.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    return recentPressIn(r) ?? { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }
   const e = src as { clientX?: number; clientY?: number; currentTarget?: unknown; x?: number; y?: number };
   if (typeof e.clientX === 'number' && typeof e.clientY === 'number' && (e.clientX || e.clientY)) {
@@ -30,7 +33,7 @@ export interface ModalState<T> {
   data: T | undefined;
   origin: ModalOrigin | undefined;
   /** Opens with `data`, animating from `from` (event, element or point);
-   *  without `from` the previous origin is reused. */
+   *  without `from` it grows from where the user just pressed. */
   show: (data?: T, from?: Parameters<typeof originOf>[0]) => void;
   close: () => void;
   /** Spread onto <Modal>: open, onClose, animateFrom. */
@@ -44,7 +47,8 @@ export function useModalState<T = undefined>(): ModalState<T> {
   );
   const show = useCallback((data?: T, from?: Parameters<typeof originOf>[0]) => {
     const o = originOf(from);
-    setS((p) => ({ open: true, data, origin: o ?? p.origin }));
+    // without one, the modal grows from where the user just pressed
+    setS({ open: true, data, origin: o });
   }, []);
   const close = useCallback(() => setS((p) => (p.open ? { ...p, open: false } : p)), []);
   return {

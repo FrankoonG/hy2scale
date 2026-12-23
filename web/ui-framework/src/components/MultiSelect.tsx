@@ -10,6 +10,8 @@ import { IconChevronDown, IconSearch, IconX } from '../icons';
 
 export interface MultiSelectOption {
   value: string;
+  /** shown before the label, in the list and on its tag (a flag, an icon) */
+  icon?: React.ReactNode;
   /** the text in the list */
   label: string;
   /** the text of its tag once chosen (default: label) */
@@ -21,8 +23,20 @@ export interface MultiSelectOption {
   disabled?: boolean;
 }
 
+/** An entry at the top of the list that does something instead of being chosen (choose a file). */
+export interface MultiSelectAction {
+  key: string;
+  label: string;
+  icon?: React.ReactNode;
+  onClick: () => void;
+}
+
 export interface MultiSelectProps {
   options: MultiSelectOption[];
+  /** Entries above the options; a click runs one and closes the list. */
+  actions?: MultiSelectAction[];
+  /** Each option's detail on a line of its own under its label (long details: paths). */
+  detailBelow?: boolean;
   value: string[];
   onChange: (value: string[]) => void;
   /** Shown when nothing is selected. */
@@ -43,7 +57,7 @@ const MAX_HEIGHT = 300;
  * options stay selected and show as tags.
  */
 export function MultiSelect({
-  options, value, onChange, placeholder, disabled, className, searchable = true, testId,
+  options, actions, detailBelow, value, onChange, placeholder, disabled, className, searchable = true, testId,
 }: MultiSelectProps) {
   const L = useUiLabels();
   const [open, setOpen] = useState(false);
@@ -123,6 +137,7 @@ export function MultiSelect({
           {value.map((v, i) => (
             <span key={v} data-tag className="hy-multi-tag" style={i >= fit ? { visibility: 'hidden', position: 'absolute' } : undefined}
               title={labelOf(v)}>
+              {options.find((x) => x.value === v)?.icon}
               <span className="hy-multi-tag-text">{labelOf(v).trim()}</span>
               {!disabled && (
                 <button type="button" className="hy-multi-tag-x" aria-label={L.clear} tabIndex={-1}
@@ -146,7 +161,7 @@ export function MultiSelect({
             <motion.div
               ref={dropRef}
               className="hy-dropdown hy-multi-dropdown"
-              style={{ ...dropStyle, maxHeight: MAX_HEIGHT, transformOrigin: pos.flip ? 'bottom' : 'top' }}
+              style={{ ...dropStyle, maxHeight: Math.min(MAX_HEIGHT, pos.room), transformOrigin: pos.flip ? 'bottom' : 'top' }}
               initial={{ opacity: 0, scaleY: 0.6 }}
               animate={{ opacity: 1, scaleY: 1 }}
               exit={{ opacity: 0, scaleY: 0.6 }}
@@ -161,13 +176,28 @@ export function MultiSelect({
                 </div>
               )}
               <div className="hy-multi-list" role="listbox" aria-multiselectable>
+                {!q && actions?.map((a) => (
+                  <button key={a.key} type="button" className="hy-multi-item hy-multi-action" data-testid={testId ? `${testId}-${a.key}` : undefined}
+                    onClick={() => { setOpen(false); a.onClick(); }}>
+                    {a.icon}
+                    <span className="hy-multi-item-label">{a.label}</span>
+                  </button>
+                ))}
                 {shown.length === 0 && <div className="hy-multi-empty">{L.noResults}</div>}
                 {shown.map((o) => (
-                  <label key={o.value} className={clsx('hy-multi-item', selected.has(o.value) && 'on', o.disabled && 'disabled')}>
+                  <label key={o.value} className={clsx('hy-multi-item', selected.has(o.value) && 'on', o.disabled && 'disabled', detailBelow && o.detail && 'stacked')}>
                     <input type="checkbox" checked={selected.has(o.value)} disabled={o.disabled} onChange={() => toggle(o.value)} />
                     {!q && <OptionTreeLines tree={o.tree} />}
-                    <span className="hy-multi-item-label">{o.label}</span>
-                    {o.detail && <span className="hy-multi-item-detail">{o.detail}</span>}
+                    {o.icon}
+                    {detailBelow && o.detail ? (
+                      <span className="hy-multi-item-text">
+                        <span className="hy-multi-item-label">{o.label}</span>
+                        <span className="hy-multi-item-detail">{o.detail}</span>
+                      </span>
+                    ) : <>
+                      <span className="hy-multi-item-label">{o.label}</span>
+                      {o.detail && <span className="hy-multi-item-detail">{o.detail}</span>}
+                    </>}
                   </label>
                 ))}
               </div>

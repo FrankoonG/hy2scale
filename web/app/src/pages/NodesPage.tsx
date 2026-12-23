@@ -3,7 +3,7 @@ import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, Badge, Tooltip, IconChevronRight, ExpandButton, IconLink,
+  Card, Button, Badge, Tooltip, IconChevronRight, IconLink, IconPlus,
   TreeTable, TreeCell, useToast, useConfirm, useSelection,
   type TreeNode, type TreeColumn,
 } from '@hy2scale/ui';
@@ -18,7 +18,6 @@ import NodeImportModal from '@/components/NodeImportModal';
 import EditSelfModal from '@/components/EditSelfModal';
 import RemoteModal from '@/components/RemoteModal';
 import NodeDetailModal from '@/components/NodeDetailModal';
-import ResponsiveActions from '@/components/ResponsiveActions';
 import { useImportExport } from '@/components/ImportExport';
 import NodesGraphView from '@/components/NodesGraphView';
 import { useDeselectOnBlankClick } from '@/hooks/useDeselectOnBlankClick';
@@ -28,6 +27,10 @@ import { fmtPunchAddr, punchesFor } from '@/utils/punch';
 import VersionBadge from '@/components/VersionBadge';
 import { boldMarkup } from '@/utils/richText';
 import { PublicIP } from '@/components/CountryFlag';
+import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import { AreaList, Dot, type AreaItem } from '@/shell/area';
+import { usePageActions } from '@/store/barActions';
+import { useViewSwitch } from '@/shell/useViewSwitch';
 import { remoteChains, useRemoteAccess } from '@/utils/remoteAuth';
 
 export default function NodesPage() {
@@ -73,9 +76,9 @@ export default function NodesPage() {
     setDetailKey(key);
     setDetailOpen(true);
   };
-  // List / topology view. The switch is the top bar title (MainLayout);
-  // the store persists the pick.
+  // List / topology view; the store persists the pick.
   const [view] = usePageView('nodes');
+  const viewSwitch = useViewSwitch('nodes');
   // The list-view scroll-to-selection effect is defined AFTER `selection`
   // is set up further down. JS hoists `function` declarations and `const`
   // bindings differently; this useEffect references `selection.*` so it
@@ -506,15 +509,10 @@ export default function NodesPage() {
     } catch (e: any) { toast.error(String(e.message || e)); }
   }, [selection, confirm, queryClient, toast, t]);
 
-  // Card header actions in list view; floated at the top-right of the
-  // graph in topology view.
+  // Actions of the selected nodes, in the content bar.
   // `more`: the topology canvas's own secondary controls (⋯ menu).
   const actionsFor = (more?: ReactNode) => (
-    <ResponsiveActions
-      selectedCount={selection.count}
-      onClearSelection={selection.clear}
-      more={more || undefined}
-    >
+    <SelectionBar count={selection.count} onClear={selection.clear} more={more || undefined}>
       {(() => {
         // Inspect selected nodes to decide which buttons to show.
         const sel = [...selection.selected];
@@ -605,20 +603,35 @@ export default function NodesPage() {
           >{t('app.edit')}</Button>
         );
       })()}
-      <ExpandButton
-        variant="primary"
-        label={t('nodes.addNode')}
-        testId="add-node-btn"
-        moreLabel={t('app.moreActions')}
-        onClick={openAddNode}
-        actions={[
-          { key: 'link', label: t('nodes.importTitle'), icon: IconLink, onClick: openImportLink, testId: 'add-node-link' },
-          ...ie.actions,
-        ]}
-      />
-    </ResponsiveActions>
+    </SelectionBar>
   );
   const actionsEl = actionsFor();
+
+  usePageActions('nodes', [
+    { key: 'add', icon: <IconPlus />, label: t('nodes.addNode'), testId: 'add-node-btn', onClick: openAddNode },
+    { key: 'link', icon: <IconLink />, label: t('nodes.importTitle'), testId: 'add-node-link', onClick: openImportLink },
+    ...ie.actions,
+    viewSwitch,
+  ]);
+
+  // The directory: every node, children under the node they are reached through.
+  const tone = (n: TopologyNode) => (n.is_self ? 'blue' : n.disabled ? 'gray' : n.incompatible || n.conflict || n.unsupported ? 'orange'
+    : n.connected === false || n.latency_ms === -1 ? 'red' : 'green');
+  const items: AreaItem[] = [];
+  const list = (nodes: TreeNode<TopologyNode>[], depth: number) => {
+    for (const x of nodes) {
+      const n = x.data;
+      items.push({
+        key: x.key, depth, label: n.name || (n.is_self ? node?.name : '') || x.key, lead: <Dot tone={tone(n)} />,
+        meta: !n.is_self && !n.disabled && n.latency_ms > 0 ? `${n.latency_ms}ms` : undefined,
+        active: selection.count === 1 && selection.selected.has(x.key), muted: n.disabled,
+        onClick: () => pickRow(selection, x.key),
+        onOpen: (el) => { const r = el.getBoundingClientRect(); openDetails(x.key, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
+      });
+      if (x.children) list(x.children, depth + 1);
+    }
+  };
+  list(treeNodes, 0);
 
   const graphEl = (
     <NodesGraphView
@@ -664,14 +677,10 @@ export default function NodesPage() {
 
   return (
     <div className={view === 'topo' ? 'hy-topo-full' : 'hy-page'}>
+      <AreaList count={topology.length} groups={[{ key: 'nodes', items }]} />
       {view === 'topo' ? scope(graphEl) : (
-        <Card
-          fill={1}
-          title={t('nodes.title')}
-          count={topology.length}
-          actions={actionsEl}
-          noPadding
-        >
+        <Card fill={1} noPadding>
+          {actionsEl}
           {scope(
             <TreeTable
               id="nodes"

@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Button, Input, Toggle, FormGroup, FormGrid, FormStack, Hint, useToast } from '@hy2scale/ui';
+import { Card, Input, Toggle, FormGroup, FormGrid, FormStack, Hint, useToast } from '@hy2scale/ui';
 import * as api from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 import VPNStatus from './VPNStatus';
 
 export default function L2TPTab() {
@@ -21,7 +22,7 @@ export default function L2TPTab() {
   const [loading, setLoading] = useState(false);
 
   // Seed once from the first fetch; refetches must not revert unsaved edits.
-  const resync = useServerFormInit(l2tpQ, (d) => {
+  const form = useServerForm(l2tpQ, (d) => {
     const l2tp = d;
     if (l2tp) {
       setEnabled(l2tp.enabled);
@@ -29,7 +30,7 @@ export default function L2TPTab() {
       setPsk(l2tp.psk || '');
       setMtu(String(l2tp.mtu || 1280));
     }
-  });
+  }, { enabled, pool, psk, mtu });
 
   const handleSave = async () => {
     if (!pool || !psk) {
@@ -40,7 +41,7 @@ export default function L2TPTab() {
     try {
       await api.updateL2TP({ enabled, pool, psk, mtu: parseInt(mtu) || 1280 });
       toast.success(t('l2tp.saved'));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['l2tp'] });
     } catch (e: any) {
       toast.error(String(e.message || e));
@@ -51,6 +52,7 @@ export default function L2TPTab() {
 
   return (
     <Card fill={1} title={<>{t('l2tp.title')} <VPNStatus running={l2tp?.running} connected={l2tp?.connected} /></>}>
+      <SaveActions dirty={form.dirty} saving={loading} onSave={handleSave} onRevert={form.revert} />
       <FormStack maxWidth={500}>
         <FormGroup label={t('app.enabled')}>
           <Toggle checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
@@ -67,7 +69,6 @@ export default function L2TPTab() {
           </FormGroup>
         </FormGrid>
         <Hint>{t('l2tp.desc')}</Hint>
-        <Button variant="primary" className="align-start" onClick={handleSave} loading={loading}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

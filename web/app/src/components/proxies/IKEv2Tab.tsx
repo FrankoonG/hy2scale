@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Button, Input, Select, Toggle, FormGroup, FormGrid, FormStack, Hint, useToast } from '@hy2scale/ui';
+import { Card, Input, Select, Toggle, FormGroup, FormGrid, FormStack, Hint, useToast } from '@hy2scale/ui';
 import { exitPathToApi, apiToExitPath, type ExitPathValue } from '@/components/ExitPathList';
 import ExitChoice from '@/components/policy/ExitChoice';
 import * as api from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 import VPNStatus from './VPNStatus';
 
 export default function IKEv2Tab() {
@@ -31,7 +32,7 @@ export default function IKEv2Tab() {
   const [loading, setLoading] = useState(false);
 
   // Seed once from the first fetch; refetches must not revert unsaved edits.
-  const resync = useServerFormInit(ikev2Q, (d) => {
+  const form = useServerForm(ikev2Q, (d) => {
     const ikev2 = d;
     if (ikev2) {
       setEnabled(ikev2.enabled);
@@ -46,7 +47,7 @@ export default function IKEv2Tab() {
       setExitPath(apiToExitPath(ikev2.default_exit, ikev2.default_exit_paths, ikev2.default_exit_mode, ikev2.default_exit_quality, ikev2.default_exit_iface, ikev2.default_exit_expand));
       setExitPolicy(ikev2.default_exit_policy || '');
     }
-  });
+  }, { enabled, mode, pool, pool6, certId, psk, pskUserMode, localId, mtu, exitPath, exitPolicy });
 
   const handleSave = async () => {
     if (!pool) { toast.error(t('ikev2.poolRequired')); return; }
@@ -68,7 +69,7 @@ export default function IKEv2Tab() {
         default_exit_policy: mode === 'psk' ? exitPolicy : undefined,
       } as any);
       toast.success(t('ikev2.saved'));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['ikev2'] });
     } catch (e: any) {
       toast.error(String(e.message || e));
@@ -84,6 +85,7 @@ export default function IKEv2Tab() {
 
   return (
     <Card fill={1} title={<>{t('ikev2.title')} <VPNStatus running={ikev2?.running} connected={ikev2?.connected} /></>}>
+      <SaveActions dirty={form.dirty} saving={loading} onSave={handleSave} onRevert={form.revert} />
       <FormStack maxWidth={450}>
         <FormGrid>
           <FormGroup label={t('ikev2.mode')}>
@@ -143,7 +145,6 @@ export default function IKEv2Tab() {
           </>
         )}
 
-        <Button variant="primary" className="align-start" onClick={handleSave} loading={loading}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

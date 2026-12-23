@@ -1,14 +1,20 @@
-import { type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import clsx from 'clsx';
+import { motion } from 'framer-motion';
+import { HoverTip } from './HoverTip';
 
 export interface SegmentedItem<K extends string = string> {
   key: K;
   label: ReactNode;
+  /** Icon before the label. */
+  icon?: ReactNode;
   /** Small number after the label. */
   count?: number;
   /** Colour of the selected segment: warn (orange) / danger (red). */
   tone?: 'warn' | 'danger';
   disabled?: boolean;
+  /** A line on what the choice does, shown on hover. */
+  tip?: ReactNode;
   testId?: string;
 }
 
@@ -16,28 +22,54 @@ export interface SegmentedControlProps<K extends string = string> {
   items: SegmentedItem<K>[];
   value: K;
   onChange: (key: K) => void;
+  /** md (30px; forms and dialogs) or sm (24px; toolbars, card headers). */
+  size?: 'sm' | 'md';
+  /** Stretch to the row's width, the segments sharing it. */
+  full?: boolean;
+  /** A pill track and pill segments (mode choices) instead of the squared look. */
+  round?: boolean;
   className?: string;
+  'aria-label'?: string;
 }
 
-/** A compact single-choice switch (range, level, mode …). */
-export function SegmentedControl<K extends string = string>({ items, value, onChange, className }: SegmentedControlProps<K>) {
+const slide = { type: 'spring', stiffness: 520, damping: 40, mass: 0.9 } as const;
+
+/**
+ * A single choice among a few (range, level, mode …): a squared track, the
+ * chosen segment a block in the primary colour (or its tone's) that slides
+ * from one to the next. Its own width unless full.
+ */
+export function SegmentedControl<K extends string = string>({ items, value, onChange, size = 'md', full, round, className, ...rest }: SegmentedControlProps<K>) {
+  const id = useId();
   return (
-    <div className={clsx('hy-seg', className)} role="tablist">
-      {items.map((it) => (
-        <button
-          key={it.key}
-          type="button"
-          role="tab"
-          aria-selected={value === it.key}
-          disabled={it.disabled}
-          className={clsx(value === it.key && 'on', it.tone && `tone-${it.tone}`, it.count !== undefined && 'has-count')}
-          onClick={() => onChange(it.key)}
-          data-testid={it.testId}
-        >
-          {it.label}
-          {it.count !== undefined && <b>{it.count}</b>}
-        </button>
-      ))}
+    <div className={clsx('hy-seg', `hy-seg-${size}`, full && 'hy-seg-full', round && 'hy-seg-round', className)} role="radiogroup" aria-label={rest['aria-label']}>
+      {items.map((it) => {
+        const on = value === it.key;
+        const button = (
+          <button
+            key={it.key}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            disabled={it.disabled}
+            className={clsx(on && 'on', it.tone && `tone-${it.tone}`)}
+            onClick={() => { if (!on) onChange(it.key); }}
+            data-testid={it.testId}
+          >
+            {on && <motion.span className="hy-seg-thumb" layoutId={`hy-seg-${id}`} transition={slide} aria-hidden="true" />}
+            <span className="hy-seg-label">
+              {it.icon && <span className="hy-seg-icon">{it.icon}</span>}
+              {it.label}
+              {it.count !== undefined && <b>{it.count}</b>}
+            </span>
+          </button>
+        );
+        if (!it.tip) return button;
+        // a disabled button takes no pointer: its tip (why) is on a wrapper
+        return it.disabled
+          ? <HoverTip key={it.key} label={it.tip}><span className="hy-seg-wrap">{button}</span></HoverTip>
+          : <HoverTip key={it.key} label={it.tip}>{button}</HoverTip>;
+      })}
     </div>
   );
 }

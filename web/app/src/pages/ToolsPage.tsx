@@ -1,7 +1,8 @@
 import { lazy, memo, Suspense, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Tabs } from '@hy2scale/ui';
+import { AreaList } from '@/shell/area';
+import { ContentActions } from '@/shell/ContentActions';
 import { getToolsInfo } from '@/api/tools';
 import PingTabView from '@/components/tools/PingTab';
 import MtrTabView from '@/components/tools/MtrTab';
@@ -24,20 +25,20 @@ const ORDER: Key[] = ['ping', 'mtr', 'speed', 'terminal'];
 /**
  * Tools: network tests run by this node, and a terminal on it. A tab stays
  * mounted once visited, so a running test or a shell survives switching;
- * the panel shown slides in from the side of the tab it replaces.
+ * the panel shown slides in from the side of the one it replaces.
  */
 export default function ToolsPage() {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Key>('ping');
   const [seen, setSeen] = useState<Set<Key>>(() => new Set(['ping']));
   // direction of the last switch (none before the first one)
-  const dir = useRef<'' | 'in-l' | 'in-r'>('');
+  const dir = useRef<'' | 'in-u' | 'in-d'>('');
   const { data: info } = useQuery({ queryKey: ['toolsInfo'], queryFn: getToolsInfo, staleTime: 60_000 });
 
   const show = (k: string) => {
     const next = k as Key;
     if (next === tab) return;
-    dir.current = ORDER.indexOf(next) > ORDER.indexOf(tab) ? 'in-r' : 'in-l';
+    dir.current = ORDER.indexOf(next) > ORDER.indexOf(tab) ? 'in-d' : 'in-u';
     setTab(next);
     setSeen((s) => (s.has(next) ? s : new Set(s).add(next)));
   };
@@ -47,12 +48,10 @@ export default function ToolsPage() {
 
   return (
     <div className="hy-page tools-page">
-      <Tabs
-        items={ORDER.map((key) => ({ key, label: t(`tools.${key}`) }))}
-        activeKey={tab}
-        onChange={show}
-        addon={tab !== 'terminal' && <HistoryLimit />}
-      />
+      <AreaList groups={[{ key: 'tools', items: ORDER.map((key) => ({
+        key, label: t(`tools.${key}`), active: key === tab, testId: `tab-${key}`, onClick: () => show(key),
+      })) }]} />
+      {tab !== 'terminal' && <ContentActions><HistoryLimit /></ContentActions>}
       {panel('ping', <PingTab avail={info?.ping} />)}
       {panel('mtr', <MtrTab avail={info?.mtr} />)}
       {panel('speed', <SpeedTab avail={info?.speed} />)}

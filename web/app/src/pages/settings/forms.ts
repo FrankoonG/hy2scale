@@ -5,7 +5,7 @@ import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useToast } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { UISettings } from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm, useServerFormInit } from '@/hooks/useFormInit';
 import { signOut } from '@/hooks/authTransition';
 import { sha256 } from '@/hooks/useAuth';
 import { toListItems, fromListItems, type ListItem } from '@/components/OrderedList';
@@ -107,12 +107,18 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
   const [saving, setSaving] = useState<SystemSection | null>(null);
   // After a section's save, the refetch re-seeds only that section.
   const saved = useRef<SystemSection | null>(null);
+  // what the server last said, per section: the state without edits
+  const [base, setBase] = useState<SystemValues | null>(null);
+  const only = (f: SystemValues, sec: SystemSection) => Object.fromEntries(SECTION_KEYS[sec].map((k) => [k, f[k]])) as Partial<SystemValues>;
   const resync = useServerFormInit(settingsQ, (s) => {
     const f = systemFrom(s);
     const sec = saved.current;
     saved.current = null;
-    setV((p) => (sec ? { ...p, ...Object.fromEntries(SECTION_KEYS[sec].map((k) => [k, f[k]])) } : f));
+    setV((p) => (sec ? { ...p, ...only(f, sec) } : f));
+    setBase((p) => (sec && p ? { ...p, ...only(f, sec) } : f));
   });
+  const dirty = (sec: SystemSection) => !!base && SECTION_KEYS[sec].some((k) => JSON.stringify(v[k]) !== JSON.stringify(base[k]));
+  const revert = (sec: SystemSection) => { if (base) setV((p) => ({ ...p, ...only(base, sec) })); };
 
   const set = <K extends keyof SystemValues>(k: K, val: SystemValues[K]) => setV((p) => ({ ...p, [k]: val }));
 
@@ -200,7 +206,7 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
   const restoreNestedDefaults = () =>
     setV((p) => ({ ...p, ...Object.fromEntries(NESTED_KEYS.map((k) => [k, String(SYSTEM_DEFAULTS[k])])) }));
 
-  return { v, set, save, saving, restoreNestedDefaults };
+  return { v, set, save, saving, dirty, revert, restoreNestedDefaults };
 }
 export type SystemForm = ReturnType<typeof useSystemForm>;
 
@@ -220,7 +226,7 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
   const [raPorts, setRaPorts] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const resync = useServerFormInit(settingsQ, (s) => {
+  const { resync, dirty, revert } = useServerForm(settingsQ, (s) => {
     setListen(s.listen || '');
     setBasePath(s.base_path || '');
     setHttpsCertId(s.https_cert_id || '');
@@ -228,7 +234,7 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
     setSubViaNodes(!s.sub_no_relay);
     setSubHTTP(!!s.sub_http);
     setRaPorts(s.remote_access_ports || '');
-  });
+  }, { listen, basePath, httpsCertId, sessionTimeout, subViaNodes, subHTTP, raPorts });
 
   const save = async () => {
     setSaving(true);
@@ -249,7 +255,7 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
   return {
     listen, setListen, basePath, setBasePath,
     httpsCertId, setHttpsCertId, sessionTimeout, setSessionTimeout,
-    subViaNodes, setSubViaNodes, subHTTP, setSubHTTP, raPorts, setRaPorts, save, saving,
+    subViaNodes, setSubViaNodes, subHTTP, setSubHTTP, raPorts, setRaPorts, save, saving, dirty, revert,
   };
 }
 export type WebForm = ReturnType<typeof useWebForm>;
@@ -280,6 +286,9 @@ export function usePasswordForm() {
     finally { setSaving(false); }
   };
 
-  return { curPw, setCurPw, newUser, setNewUser, newPw, setNewPw, confirmPw, setConfirmPw, save, saving };
+  const dirty = !!(curPw || newUser || newPw || confirmPw);
+  const revert = () => { setCurPw(''); setNewUser(''); setNewPw(''); setConfirmPw(''); };
+
+  return { curPw, setCurPw, newUser, setNewUser, newPw, setNewPw, confirmPw, setConfirmPw, save, saving, dirty, revert };
 }
 export type PasswordForm = ReturnType<typeof usePasswordForm>;

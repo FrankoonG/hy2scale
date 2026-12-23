@@ -1,10 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { useDismiss } from '../hooks/useDismiss';
+import { useEffect, useState, type ReactNode } from 'react';
 import { IconButton } from './Button';
+import { HoverCard } from './HoverTip';
 import { IconEllipsisVertical, IconSlidersHorizontal, IconX } from '../icons';
-import { ActionBarMenuContext } from './ExpandButton';
-import { popMotion } from './Menu';
 
 export interface ActionBarLabels {
   /** "N selected" (wide layout) and title of the narrow count pill. */
@@ -36,14 +33,10 @@ export interface ActionBarProps {
  * view-options button. Narrow (phones): a count pill and one overflow
  * button holding everything.
  *
- * The overflow menu deliberately stays open on clicks inside it: some
- * children (an import button) own a dialog that must stay mounted while it
- * opens. It closes on an outside press or Escape.
+ * Both menus open on hover and stay open on clicks inside.
  */
 export function ActionBar({ selectedCount = 0, onClearSelection, labels = {}, children, more, narrowAt = 640 }: ActionBarProps) {
   const [narrow, setNarrow] = useState(typeof window !== 'undefined' && window.innerWidth <= narrowAt);
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const evaluate = () => setNarrow(window.innerWidth <= narrowAt);
@@ -52,13 +45,11 @@ export function ActionBar({ selectedCount = 0, onClearSelection, labels = {}, ch
     return () => window.removeEventListener('resize', evaluate);
   }, [narrowAt]);
 
-  useDismiss(rootRef, () => setOpen(false), { enabled: open });
-
   const selectedText = labels.selected ?? `${selectedCount} selected`;
 
   if (!narrow) {
     return (
-      <div className="hy-actions-row" ref={rootRef}>
+      <div className="hy-actions-row">
         {selectedCount > 0 && (
           <span className="hy-bulk-bar">
             <span className="hy-bulk-count">{selectedText}</span>
@@ -72,37 +63,30 @@ export function ActionBar({ selectedCount = 0, onClearSelection, labels = {}, ch
         )}
         {children}
         {more && (
-          <span className="hy-actions-more">
-            <IconButton icon={IconSlidersHorizontal} label={labels.more ?? 'View options'} variant="outline"
-              className="hy-actions-overflow" active={open} aria-expanded={open} data-testid="actions-more"
-              onClick={() => setOpen((v) => !v)} />
-            <AnimatePresence>{open && <motion.div className="hy-actions-menu" {...popMotion}>{more}</motion.div>}</AnimatePresence>
-          </span>
+          <HoverCard menu className="hy-actions-menu" content={more}>
+            <IconButton icon={IconSlidersHorizontal} label={labels.more ?? 'View options'} title={undefined} variant="outline"
+              className="hy-actions-overflow" data-testid="actions-more" />
+          </HoverCard>
         )}
       </div>
     );
   }
 
   return (
-    <div className="hy-actions-row hy-actions-row--narrow" ref={rootRef}>
+    <div className="hy-actions-row hy-actions-row--narrow">
       {selectedCount > 0 && (
         <button type="button" className="hy-actions-count" onClick={onClearSelection} title={selectedText}>
           {selectedCount}
         </button>
       )}
-      <IconButton icon={IconEllipsisVertical} label={labels.actions ?? 'Actions'} variant="outline" iconSize={18}
-        className="hy-actions-overflow" active={open} aria-expanded={open} onClick={() => setOpen((v) => !v)} />
-      <AnimatePresence>
-        {open && (
-          <motion.div className="hy-actions-menu" {...popMotion}>
-            <ActionBarMenuContext.Provider value>
-              {children}
-              {more && <div className="hy-actions-menu-sep" />}
-              {more}
-            </ActionBarMenuContext.Provider>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <HoverCard menu className="hy-actions-menu" content={<>
+        {children}
+        {more && <div className="hy-actions-menu-sep" />}
+        {more}
+      </>}>
+        <IconButton icon={IconEllipsisVertical} label={labels.actions ?? 'Actions'} title={undefined} variant="outline" iconSize={18}
+          className="hy-actions-overflow" />
+      </HoverCard>
     </div>
   );
 }

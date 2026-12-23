@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, FormGrid, FormGroup, FormStack, Hint, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, Card, FormGrid, FormGroup, FormStack, Hint, IconSettings, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
 import { getStorageSettings, updateStorageSettings, wipeStorage, type StorageKind } from '@/api/storage';
 import { fmtBytes } from '@/hooks/useFormat';
+import type { BarAction } from '@/store/barActions';
 import type { StoredFeature } from './FeatureGate';
 
 const useStorage = () => useQuery({ queryKey: ['storageSettings'], queryFn: getStorageSettings });
@@ -95,18 +96,19 @@ export function StorageCard({ kind }: { kind: StoredFeature }) {
   );
 }
 
-/** A toolbar button opening the storage settings of logs or audit. */
-export function StorageButton({ kind }: { kind: StoredFeature }) {
+/** The storage settings of logs or audit as a page action, and their dialog. */
+export function useStorageDialog(kind: StoredFeature): { action: BarAction; dialog: ReactNode } {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   // a new form for every opening, seeded from the server (unsaved edits go)
   const [opening, setOpening] = useState(0);
-  return (
-    <>
-      <Button onClick={() => { setOpening((n) => n + 1); setOpen(true); }} data-testid={`storage-${kind}-open`}>{t('storage.openSettings')}</Button>
-      <StorageDialog key={opening} kind={kind} open={open} onClose={() => setOpen(false)} />
-    </>
-  );
+  return {
+    action: {
+      key: 'storage', icon: <IconSettings />, label: t('storage.openSettings'), testId: `storage-${kind}-open`,
+      onClick: () => { setOpening((n) => n + 1); setOpen(true); },
+    },
+    dialog: <StorageDialog key={opening} kind={kind} open={open} onClose={() => setOpen(false)} />,
+  };
 }
 
 /** The same settings in a dialog, the actions in its footer. */
