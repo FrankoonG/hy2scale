@@ -182,9 +182,7 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 			if err == nil {
 				_, remote = unpackDirectoryInvite(directory, record.Value)
 			}
-			if failures++; directoryAnswered(err) {
-				failures = 0
-			}
+			failures = directoryFailures(failures, err)
 			stop()
 		}
 		for _, address := range remote {

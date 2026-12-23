@@ -16,6 +16,7 @@ const (
 	dhtReplicas      = 8
 	dhtMaxQueries    = 64
 	dhtMaxCandidates = 256
+	dhtMaxUnanswered = 24 // a walk asks no more nodes than this while none has answered
 	dhtMaxRecords    = 1024
 	// A node that has not answered for dhtPatience, and up to dhtPatienceSpread
 	// more, no longer holds one of the dhtAlpha places of a walk; its answer
@@ -97,7 +98,12 @@ func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method
 	waiting := make(map[netip.AddrPort]question, dhtMaxQueries)
 	timer := time.NewTimer(dhtPatience)
 	defer timer.Stop()
-	for count := 0; ctx.Err() == nil; {
+	count, answered := 0, false
+	// more: another candidate is worth asking
+	more := func() bool {
+		return count < dhtMaxQueries && (answered || count < dhtMaxUnanswered) && len(candidates) != 0 && useful(candidates[0])
+	}
+	for ctx.Err() == nil {
 		sort.Slice(candidates, func(left, right int) bool { return closest(candidates[left], candidates[right]) })
 		if len(candidates) > dhtMaxCandidates {
 			candidates = candidates[:dhtMaxCandidates]
@@ -109,7 +115,7 @@ func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method
 				held++
 			}
 		}
-		for ; held < dhtAlpha && count < dhtMaxQueries && len(candidates) != 0 && useful(candidates[0]); held++ {
+		for ; held < dhtAlpha && more(); held++ {
 			candidate := candidates[0]
 			candidates = candidates[1:]
 			waiting[candidate.addr] = question{candidate, now, dhtPatience + rand.N(dhtPatienceSpread)}
@@ -125,7 +131,7 @@ func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method
 					left = dhtPutTimeout // until its query ends
 				}
 			}
-			if left > 0 && (useful(asked.candidate) || count < dhtMaxQueries && len(candidates) != 0 && useful(candidates[0])) {
+			if left > 0 && (useful(asked.candidate) || more()) {
 				if wait < 0 || left < wait {
 					wait = left
 				}
@@ -143,6 +149,7 @@ func (directory *DHTDirectory) walk(ctx context.Context, target [20]byte, method
 			if response.reply == nil {
 				continue
 			}
+			answered = true
 			response.candidate.id = [20]byte(response.reply.bytes("id"))
 			token := response.reply.bytes("token")
 			if method != "get" || (len(token) > 0 && len(token) <= 64) || response.reply["v"] != nil {

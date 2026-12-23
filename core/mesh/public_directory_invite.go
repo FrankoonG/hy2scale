@@ -194,9 +194,17 @@ func directoryPause(interval, spread time.Duration, failures int) time.Duration 
 	return (interval + rand.N(spread)) * time.Duration(1+min(failures, 3))
 }
 
-// directoryAnswered reports whether a read reached the DHT, whatever it found.
-func directoryAnswered(err error) bool {
-	return err == nil || errors.Is(err, ErrDHTNotFound) || errors.Is(err, ErrDHTStale) || errors.Is(err, ErrDHTBusy)
+// directoryFailures counts the reads in a row that did not get through to the
+// DHT; one that did, whatever it found, ends the row. A busy directory (this
+// device's own limit) tells nothing either way.
+func directoryFailures(failures int, err error) int {
+	switch {
+	case err == nil || errors.Is(err, ErrDHTNotFound) || errors.Is(err, ErrDHTStale):
+		return 0
+	case errors.Is(err, ErrDHTBusy):
+		return failures
+	}
+	return failures + 1
 }
 
 func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *network, public *publicTransport, directory *DHTDirectory, item directoryInvite) {
@@ -226,7 +234,7 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 	var remote []netip.AddrPort
 	var nextRead, nextDial time.Time
 	contactRead := false
-	failures := 0 // reads in a row that reached no node
+	failures := 0  // reads in a row that reached no node
 	early := false // the candidates gained their mapping: put again before the hour is up
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -254,9 +262,7 @@ func (manager *Manager) exchangeDirectoryInvite(ctx context.Context, current *ne
 			opCtx, stop = context.WithTimeout(ctx, directoryInviteTimeout)
 			record, err := directory.getSignedSlot(opCtx, item.scope, reader, readKey)
 			stop()
-			if failures++; directoryAnswered(err) {
-				failures = 0
-			}
+			failures = directoryFailures(failures, err)
 			if err == nil && ctx.Err() == nil {
 				contacts, remote = unpackDirectoryInvite(directory, record.Value)
 				if !contactRead && len(contacts) != 0 {
