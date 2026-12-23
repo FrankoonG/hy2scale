@@ -69,19 +69,17 @@ func (plane *relay) publicPunchGatherer(device DeviceID, gatherer punch.Gatherer
 			if ctx.Err() != nil || successes >= publicMappingServers && len(agreedMappings(observed)) != 0 {
 				break
 			}
-			started := time.Now()
-			address, err := discoverPublicMapping(ctx, socket, endpoint.Address, ipv4)
+			address, err := public.askSTUN(ctx, endpoint, ipv4, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
+				return ProbeSTUN(ctx, socket, server)
+			})
 			if ctx.Err() != nil {
 				break
 			}
 			if err == nil {
-				stamp, latency := time.Now(), time.Since(started).Milliseconds()
-				public.catalog.SetHealth(endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
 				observed = append(observed, mappingObservation{address, "stun/" + publicOperator(publicEndpointHost(endpoint))})
 				successes++
 				continue
 			}
-			public.catalog.SetHealth(endpoint.ID, &PublicHealth{Error: "binding unavailable"})
 			reason := "no answer"
 			if errors.Is(err, errSTUNName) {
 				reason = "name not resolved"
@@ -142,13 +140,14 @@ func (manager *Manager) takeGuess(device DeviceID, now time.Time) bool {
 	return true
 }
 
-// unagreedMappings: one mapping per IP that servers of different operators
-// told, at most two, in a fixed order.
+// unagreedMappings: one mapping per public IP that servers of different
+// operators told, at most two, in a fixed order. A private one takes two that
+// agree: a server alone must not send the peer into its own LAN.
 func unagreedMappings(observed []mappingObservation) []netip.AddrPort {
 	var out []netip.AddrPort
 	operators := make(map[string]bool)
 	for _, item := range observed {
-		if len(out) == 2 || !strings.HasPrefix(item.source, "stun/") || operators[item.source] ||
+		if len(out) == 2 || !strings.HasPrefix(item.source, "stun/") || punch.PrivateAddr(item.addr.Addr().Unmap()) || operators[item.source] ||
 			slices.ContainsFunc(out, func(address netip.AddrPort) bool { return address.Addr() == item.addr.Addr() }) {
 			continue
 		}
@@ -241,10 +240,20 @@ const (
 
 var errSTUNName = errors.New("reflector address unavailable")
 
-func discoverPublicMapping(ctx context.Context, socket net.PacketConn, address string, ipv4 bool) (netip.AddrPort, error) {
-	return discoverMapping(ctx, address, ipv4, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
-		return ProbeSTUN(ctx, socket, server)
-	})
+// askSTUN is discoverMapping, its outcome noted as the server's health (one
+// that failed is asked last: stunServers).
+func (public *publicTransport) askSTUN(ctx context.Context, endpoint PublicEndpoint, ipv4 bool, probe func(context.Context, netip.AddrPort) (netip.AddrPort, error)) (netip.AddrPort, error) {
+	started := time.Now()
+	address, err := discoverMapping(ctx, endpoint.Address, ipv4, probe)
+	switch {
+	case ctx.Err() != nil:
+	case err == nil:
+		stamp, latency := time.Now(), time.Since(started).Milliseconds()
+		public.catalog.SetHealth(endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
+	default:
+		public.catalog.SetHealth(endpoint.ID, &PublicHealth{Error: "binding unavailable"})
+	}
+	return address, err
 }
 
 // discoverMapping resolves the STUN server address and probes it with probe,

@@ -148,6 +148,10 @@ func directoryHostAddresses(manager *Manager, allowLoopback bool) []netip.Addr {
 	return out
 }
 
+// stunAgreeBudget: how long after the first answer further servers are asked
+// for one that agrees: silent ones in between take stunMappingBudget each.
+const stunAgreeBudget = 4 * time.Second
+
 // directoryMappings: the mapping two STUN servers of different operators agree
 // on; without such two, what the servers told, at most two addresses. One
 // server alone must not name the only address the peer's packets go to.
@@ -155,11 +159,10 @@ func (public *publicTransport) directoryMappings(ctx context.Context, allowLoopb
 	var observed []mappingObservation
 	var first time.Time
 	for _, endpoint := range public.catalog.stunServers() {
-		// servers that do not answer hold up the exchange only so long
-		if ctx.Err() != nil || len(observed) != 0 && time.Since(first) >= stunMappingBudget {
+		if ctx.Err() != nil || len(observed) != 0 && time.Since(first) >= stunAgreeBudget {
 			break
 		}
-		mapped, err := discoverMapping(ctx, endpoint.Address, true, probe)
+		mapped, err := public.askSTUN(ctx, endpoint, true, probe)
 		if err != nil || !usablePunchAddr(mapped, allowLoopback) {
 			continue
 		}
