@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,9 @@ import (
 // (RFC 8484) to resolvers addressed by IP, so neither the system resolver nor
 // an on-path injector chooses the answer: the TLS certificate of the
 // resolver's IP is checked. With no endpoints it uses well-known public
-// resolvers, asked in a random order. Queries are padded to 128-byte blocks
+// resolvers. They are asked in a random order, those lately found silent
+// last; the next one is asked when one fails or takes dohHedge, and the first
+// answer counts. Queries are padded to 128-byte blocks
 // (RFC 8467), so a name's length does not show in the record sizes; answers
 // are cached for their TTL. When no DoH resolver answers, resolution fails:
 // a relay or STUN name is not looked up in a resolver that may be polluted.
@@ -41,7 +44,7 @@ func DoHResolver(endpoints ...string) PublicResolver {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	cache := &dohCache{entries: make(map[dohKey]dohEntry)}
+	cache := &dohCache{entries: make(map[dohKey]dohEntry), silent: make(map[string]time.Time)}
 	return func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		var types []uint16
 		switch network {
@@ -52,16 +55,17 @@ func DoHResolver(endpoints ...string) PublicResolver {
 		default:
 			types = []uint16{1, 28}
 		}
-		var addrs []netip.Addr
-		var errs []error
-		for _, kind := range types {
-			found, err := cache.resolve(ctx, client, endpoints, strings.ToLower(strings.TrimSuffix(host, ".")), kind)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			addrs = append(addrs, found...)
+		found := make([][]netip.Addr, len(types))
+		failed := make([]error, len(types))
+		var wait sync.WaitGroup
+		for index, kind := range types {
+			wait.Go(func() {
+				found[index], failed[index] = cache.resolve(ctx, client, endpoints, strings.ToLower(strings.TrimSuffix(host, ".")), kind)
+			})
 		}
+		wait.Wait()
+		addrs := slices.Concat(found...)
+		errs := slices.DeleteFunc(failed, func(err error) bool { return err == nil })
 		if len(addrs) != 0 {
 			return addrs, nil
 		}
@@ -74,6 +78,8 @@ func DoHResolver(endpoints ...string) PublicResolver {
 
 const (
 	dohTimeout  = 4 * time.Second
+	dohHedge    = 400 * time.Millisecond // no answer yet: the next resolver is asked too
+	dohSilent   = 10 * time.Minute       // a resolver that failed or was overtaken is asked last
 	dohMaxBody  = 64 << 10
 	dohMinTTL   = time.Minute
 	dohMaxTTL   = time.Hour
@@ -94,6 +100,94 @@ type dohEntry struct {
 type dohCache struct {
 	mu      sync.Mutex
 	entries map[dohKey]dohEntry
+	silent  map[string]time.Time // endpoint → until when it is asked last
+}
+
+// order: the endpoints in a random order, the silent ones last.
+func (cache *dohCache) order(endpoints []string, now time.Time) []string {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	var first, last []string
+	for _, index := range mathrand.Perm(len(endpoints)) {
+		if endpoint := endpoints[index]; now.Before(cache.silent[endpoint]) {
+			last = append(last, endpoint)
+		} else {
+			first = append(first, endpoint)
+		}
+	}
+	return append(first, last...)
+}
+
+// ask asks the endpoints one after another, the next one as soon as one
+// fails or none has answered for dohHedge; the first answer counts.
+func (cache *dohCache) ask(ctx context.Context, client *http.Client, endpoints []string, host string, kind uint16) ([]netip.Addr, time.Duration, error) {
+	type answer struct {
+		endpoint string
+		addrs    []netip.Addr
+		ttl      time.Duration
+		err      error
+	}
+	asking, stop := context.WithCancel(ctx)
+	defer stop()
+	answers := make(chan answer, len(endpoints))
+	waiting := make(map[string]time.Time) // asked, no answer yet: since when
+	note := func(endpoint string, silent bool) {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		if silent {
+			cache.silent[endpoint] = time.Now().Add(dohSilent)
+		} else {
+			delete(cache.silent, endpoint)
+		}
+	}
+	hedge := time.NewTimer(dohHedge)
+	defer hedge.Stop()
+	next := cache.order(endpoints, time.Now())
+	var errs []error
+	for {
+		if len(next) != 0 {
+			endpoint := next[0]
+			next = next[1:]
+			waiting[endpoint] = time.Now()
+			go func() {
+				addrs, ttl, err := dohQuery(asking, client, endpoint, host, kind)
+				answers <- answer{endpoint, addrs, ttl, err}
+			}()
+		}
+		hedge.Reset(dohHedge)
+		for again := true; again; {
+			var due <-chan time.Time
+			if len(next) != 0 {
+				due = hedge.C
+			}
+			select {
+			case <-ctx.Done():
+				return nil, 0, errors.Join(append(errs, ctx.Err())...)
+			case <-due:
+				again = false
+			case got := <-answers:
+				delete(waiting, got.endpoint)
+				if got.err == nil {
+					note(got.endpoint, false)
+					for endpoint, since := range waiting {
+						if time.Since(since) >= dohHedge { // overtaken, not only just asked
+							note(endpoint, true)
+						}
+					}
+					return got.addrs, got.ttl, nil
+				}
+				if ctx.Err() == nil {
+					note(got.endpoint, true)
+				}
+				errs = append(errs, got.err)
+				if len(next) != 0 {
+					again = false
+				} else if len(waiting) == 0 {
+					return nil, 0, errors.Join(errs...)
+				}
+			}
+		}
+	}
 }
 
 func (cache *dohCache) resolve(ctx context.Context, client *http.Client, endpoints []string, host string, kind uint16) ([]netip.Addr, error) {
@@ -105,30 +199,21 @@ func (cache *dohCache) resolve(ctx context.Context, client *http.Client, endpoin
 		return entry.addrs, nil
 	}
 	cache.mu.Unlock()
-	order := mathrand.Perm(len(endpoints))
-	var errs []error
-	for _, index := range order {
-		addrs, ttl, err := dohQuery(ctx, client, endpoints[index], host, kind)
-		if err != nil {
-			errs = append(errs, err)
-			if ctx.Err() != nil {
-				break
-			}
-			continue
-		}
-		cache.mu.Lock()
-		if len(cache.entries) >= dohMaxCache {
-			for item, entry := range cache.entries {
-				if now.After(entry.expires) || len(cache.entries) >= dohMaxCache {
-					delete(cache.entries, item)
-				}
-			}
-		}
-		cache.entries[key] = dohEntry{addrs: addrs, expires: now.Add(min(max(ttl, dohMinTTL), dohMaxTTL))}
-		cache.mu.Unlock()
-		return addrs, nil
+	addrs, ttl, err := cache.ask(ctx, client, endpoints, host, kind)
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.Join(errs...)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if len(cache.entries) >= dohMaxCache {
+		for item, entry := range cache.entries {
+			if now.After(entry.expires) || len(cache.entries) >= dohMaxCache {
+				delete(cache.entries, item)
+			}
+		}
+	}
+	cache.entries[key] = dohEntry{addrs: addrs, expires: now.Add(min(max(ttl, dohMinTTL), dohMaxTTL))}
+	return addrs, nil
 }
 
 func dohQuery(ctx context.Context, client *http.Client, endpoint, host string, kind uint16) ([]netip.Addr, time.Duration, error) {
