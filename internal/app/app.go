@@ -499,7 +499,7 @@ func (a *App) Run(ctx context.Context) error {
 	// Interfaces before anything that dials: peer addresses may be bound to
 	// a child interface, and direct flows leave through the egress.
 	a.ifaces.Start(ctx)
-	a.ifaces.apply(cfg)
+	a.ifaces.apply()
 	go a.initEgress(ctx)
 	go a.ifaces.pub.Run(ctx, a.node)
 	a.ApplyIIDAttr()

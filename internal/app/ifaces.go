@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/FrankoonG/hy2scale/core/iface"
 	"github.com/FrankoonG/hy2scale/internal/publicip"
@@ -39,8 +40,9 @@ type PublicIPConfig = publicip.Config
 // ifaceManager: the interfaces (core/iface) and their public addresses.
 type ifaceManager struct {
 	*iface.Manager
-	a   *App
-	pub *publicip.Detector
+	a       *App
+	pub     *publicip.Detector
+	applyMu sync.Mutex
 }
 
 // pubHost: the public-address add-on's view of this node.
@@ -63,8 +65,13 @@ func newIfaceManager(a *App) *ifaceManager {
 	return m
 }
 
-// apply brings the interfaces in line with cfg.
-func (m *ifaceManager) apply(cfg Config) {
+// apply brings the interfaces in line with the configuration as it is now:
+// one at a time, never an earlier copy (the API answers before Run applies the
+// interfaces, and one added meanwhile was stopped again by the copy Run had).
+func (m *ifaceManager) apply() {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	cfg := m.a.store.Get()
 	m.SetEgress(cfg.Egress)
 	m.Apply(cfg.Interfaces)
 }
@@ -192,7 +199,7 @@ func (a *App) CreateInterface(c InterfaceConfig) (InterfaceConfig, error) {
 	if err != nil {
 		return c, err
 	}
-	a.ifaces.apply(a.store.Get())
+	a.ifaces.apply()
 	return c, nil
 }
 
@@ -240,7 +247,7 @@ func (a *App) UpdateInterface(name string, c InterfaceConfig) (InterfaceConfig, 
 		// Keep the DHCP lease and other saved state under the new name.
 		a.ifaces.RenameState(name, c.Name)
 	}
-	a.ifaces.apply(a.store.Get())
+	a.ifaces.apply()
 	a.restartRefNodes(refs)
 	return c, nil
 }
@@ -322,7 +329,7 @@ func (a *App) DeleteInterface(name, replacement string) ([]IfaceRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.ifaces.apply(a.store.Get())
+	a.ifaces.apply()
 	a.restartRefNodes(refs)
 	return refs, nil
 }
