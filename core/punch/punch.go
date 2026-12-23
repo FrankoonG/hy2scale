@@ -39,6 +39,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -310,6 +311,24 @@ func PeerReason(rep Reply) string {
 		return "peer_no_reflector"
 	}
 	return "peer_error"
+}
+
+// reasonCodes: the codes a punch fails with, this side's and a target's.
+var reasonCodes = []string{
+	ErrRefused.Error(), ErrSymmetric.Error(), ErrNoReflector.Error(), ErrNoPath.Error(), ErrUnsupported.Error(),
+	ErrNoRoute.Error(), ErrNoCreds.Error(), "peer_symmetric", "peer_no_reflector", "peer_error",
+	"busy", "version", "accept_off", "bind", "server",
+}
+
+// ReasonCode is the code err, a punch's error, begins with; "other" for one
+// not known here: a target writes its refusal's itself (Reply.Why), any text.
+func ReasonCode(err error) string {
+	if err != nil {
+		if code, _, _ := strings.Cut(err.Error(), ":"); slices.Contains(reasonCodes, code) {
+			return code
+		}
+	}
+	return "other"
 }
 
 func portOf(addr string) string {

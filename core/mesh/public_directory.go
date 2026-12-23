@@ -140,8 +140,32 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 
 // NetworkChanged tells the manager that the device's addresses changed: what it
 // published of them on the DHT is replaced, from new sockets. It notices a
-// change by itself within some seconds.
-func (manager *Manager) NetworkChanged() { manager.addressGeneration.Add(1) }
+// change by itself within some seconds. Changes in a row are taken together,
+// addressSpacing apart: each starts every exchange anew.
+func (manager *Manager) NetworkChanged() {
+	manager.addressMu.Lock()
+	defer manager.addressMu.Unlock()
+	if manager.addressPending {
+		return
+	}
+	count := func() {
+		manager.addressPending, manager.addressChanged = false, time.Now()
+		manager.addressGeneration.Add(1)
+	}
+	wait := addressSpacing - time.Since(manager.addressChanged)
+	if wait <= 0 {
+		count()
+		return
+	}
+	manager.addressPending = true
+	time.AfterFunc(wait, func() {
+		manager.addressMu.Lock()
+		defer manager.addressMu.Unlock()
+		count()
+	})
+}
+
+const addressSpacing = 30 * time.Second
 
 // watchAddresses calls NetworkChanged when the interface addresses a
 // directory exchange publishes are others than before, once they have

@@ -57,8 +57,8 @@ type punchState struct {
 
 type punchPeer struct {
 	standbyTries int
-	failure      string // why the last punch failed, as logged
-	hard         bool   // the last punch failed on a NAT giving a port per destination
+	failures     []string // why punches failed since the last that did not, as logged
+	hard         bool     // the last punch failed on a NAT giving a port per destination
 	busy         bool
 	next         time.Time
 	lastRequest  int64
@@ -170,14 +170,14 @@ func (plane *relay) punchSite(device DeviceID) []netip.Addr {
 	return nil
 }
 
-// punchFailedLocked logs why a punch with device failed, once per reason: the
-// reason's code only, which names no address.
+// punchFailedLocked logs why punches with device fail, each reason once: its
+// code only, which names no address and is not the peer's to word.
 func (peer *punchPeer) punchFailedLocked(device DeviceID, err error) {
-	reason, _, _ := strings.Cut(err.Error(), ":")
-	if reason == peer.failure {
+	reason := punch.ReasonCode(err)
+	if slices.Contains(peer.failures, reason) {
 		return
 	}
-	peer.failure = reason
+	peer.failures = append(peer.failures, reason)
 	slog.Info("no direct path to a member yet", "member", string(device[:min(len(device), 8)]), "reason", reason)
 }
 
@@ -205,7 +205,7 @@ func (plane *relay) punchGatherer(device DeviceID, call punch.Caller) punch.Gath
 		}
 	}
 	if plane.public {
-		return plane.publicPunchGatherer(gatherer)
+		return plane.publicPunchGatherer(device, gatherer)
 	}
 	if gatherer.Listen != nil {
 		return gatherer
@@ -369,7 +369,7 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 	}
 	succeeded = true
 	plane.punch.mu.Lock()
-	peer.failure = ""
+	peer.failures = nil
 	plane.punch.mu.Unlock()
 	token, ok := punchToken(result.Token)
 	if !ok || ctx.Err() != nil || !plane.validPeer(device, tag) || !usablePunchAddr(result.Addr.AddrPort(), plane.punchListener() != nil) ||

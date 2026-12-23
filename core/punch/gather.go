@@ -28,6 +28,11 @@ type Gatherer struct {
 	// servers (STUN) saw from sock, one new destination each, in probing
 	// order; they are classified and offered like reflector mappings.
 	Mappings func(ctx context.Context, sock net.PacketConn) []string
+	// Guesses: when Mappings gave none for sock, addresses that may be sock's
+	// all the same: the other side sends plain checks to them and nothing
+	// else follows from them (no classification, prediction or birthday
+	// method, no public address of this side; no_reflector stays the reason).
+	Guesses func(sock net.PacketConn) []string
 	// Manual: addresses the operator says this side is reached at: "ip" (the
 	// socket's port) or "ip:port" (forwarded to the socket's port by the
 	// operator).
@@ -172,6 +177,13 @@ func (gt *Gatherer) Gather(ctx context.Context, family string) (*Gathered, error
 	if g.NAT.Mapping == MapSequential {
 		for _, a := range Predict(mapped[len(mapped)-1], g.NAT.Delta) {
 			add(a, KindPredict)
+		}
+	}
+	if len(mapped) == 0 && gt.Guesses != nil {
+		for _, m := range gt.Guesses(sock) {
+			if a, err := netip.ParseAddrPort(m); err == nil && FamilyOf(a.Addr()) == family {
+				add(netip.AddrPortFrom(a.Addr().Unmap(), a.Port()).String(), KindPredict)
+			}
 		}
 	}
 	var routerExt netip.Addr

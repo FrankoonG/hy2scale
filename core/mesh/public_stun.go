@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,10 +24,23 @@ import (
 // name or one member cannot make this device advertise an address of their
 // choosing on their own. Ports may differ between observers (a NAT giving a
 // port per destination); all mappings with the agreed IP are kept.
-func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer {
+//
+// What servers told without agreeing goes to device now and then as a guess
+// (takeGuess): a network may send each destination out by another address.
+func (plane *relay) publicPunchGatherer(device DeviceID, gatherer punch.Gatherer) punch.Gatherer {
 	public := plane.manager.publicLanes.Load()
 	if public == nil {
 		return gatherer
+	}
+	var guesses sync.Map // of the IPv4 socket (true) and the IPv6 one
+	gatherer.Guesses = func(socket net.PacketConn) []string {
+		local, ok := socket.LocalAddr().(*net.UDPAddr)
+		if !ok {
+			return nil
+		}
+		addresses, _ := guesses.LoadAndDelete(local.IP.To4() != nil)
+		out, _ := addresses.([]string)
+		return out
 	}
 	gatherer.Mappings = func(ctx context.Context, socket net.PacketConn) []string {
 		ctx, stop := context.WithCancel(ctx)
@@ -80,6 +95,15 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 				mapped = agreedMappings(observed)
 			}
 		}
+		// (a member on this LAN sees a private address, which tells nothing)
+		reflected := slices.ContainsFunc(observed, func(item mappingObservation) bool {
+			return strings.HasPrefix(item.source, "member/") && !punch.PrivateAddr(item.addr.Addr().Unmap())
+		})
+		if len(mapped) == 0 && ctx.Err() == nil && !reflected {
+			if told := unagreedMappings(observed); len(told) == 2 && plane.manager.takeGuess(device, time.Now()) {
+				guesses.Store(ipv4, []string{told[0].String(), told[1].String()})
+			}
+		}
 		if len(mapped) == 0 && ipv4 {
 			public.noteUnmapped(successes, failures)
 		} else if ipv4 {
@@ -97,6 +121,42 @@ func (plane *relay) publicPunchGatherer(gatherer punch.Gatherer) punch.Gatherer 
 		return mapped
 	}
 	return gatherer
+}
+
+// guessEvery: how often a device is offered addresses STUN servers did not
+// agree on: one of them may be a lying server's choice, and the device sends
+// its checks there.
+const guessEvery = 10 * time.Minute
+
+func (manager *Manager) takeGuess(device DeviceID, now time.Time) bool {
+	manager.guessMu.Lock()
+	defer manager.guessMu.Unlock()
+	maps.DeleteFunc(manager.guessed, func(_ DeviceID, at time.Time) bool { return now.Sub(at) >= guessEvery })
+	if _, lately := manager.guessed[device]; lately {
+		return false
+	}
+	if manager.guessed == nil {
+		manager.guessed = make(map[DeviceID]time.Time)
+	}
+	manager.guessed[device] = now
+	return true
+}
+
+// unagreedMappings: one mapping per IP that servers of different operators
+// told, at most two, in a fixed order.
+func unagreedMappings(observed []mappingObservation) []netip.AddrPort {
+	var out []netip.AddrPort
+	operators := make(map[string]bool)
+	for _, item := range observed {
+		if len(out) == 2 || !strings.HasPrefix(item.source, "stun/") || operators[item.source] ||
+			slices.ContainsFunc(out, func(address netip.AddrPort) bool { return address.Addr() == item.addr.Addr() }) {
+			continue
+		}
+		operators[item.source] = true
+		out = append(out, item.addr)
+	}
+	slices.SortFunc(out, netip.AddrPort.Compare)
+	return out
 }
 
 // noteUnmapped logs that a punch learnt no public address and which STUN

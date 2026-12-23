@@ -72,6 +72,11 @@ type MemberView struct {
 
 type Manager struct {
 	addressGeneration atomic.Uint64 // counts the changes of the device's addresses (NetworkChanged)
+	addressMu         sync.Mutex
+	addressChanged    time.Time // of the last one counted
+	addressPending    bool      // another is counted once addressSpacing is over
+	guessMu           sync.Mutex
+	guessed           map[DeviceID]time.Time // takeGuess
 	publicLanes       atomic.Pointer[publicTransport]
 	budget            atomic.Pointer[RelayBudget]
 	direct            atomic.Pointer[DirectSettings]

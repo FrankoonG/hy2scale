@@ -47,8 +47,9 @@ type directoryDirect struct {
 	held      directoryHeld
 	addresses []netip.AddrPort
 	hosts     []netip.AddrPort // the interface addresses, of which addresses holds what fits
-	// mapped: a STUN server reported the socket's mapping (the first of
-	// addresses), last at mappedAt; until then remap asks again, at nextRemap
+	// mapped: STUN servers reported the socket's mapping (the first of
+	// addresses, see directoryMappings), last at mappedAt; until then remap
+	// asks again, at nextRemap
 	mapped     bool
 	mappedAt   time.Time
 	nextRemap  time.Time
@@ -88,18 +89,12 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 	if !ok || local.Port <= 0 || local.Port > 65535 {
 		return nil, errors.New("invalid directory punch socket")
 	}
-	for _, endpoint := range public.catalog.stunServers() {
-		if ctx.Err() != nil {
-			break
-		}
-		mapped, err := discoverPublicMapping(ctx, socket, endpoint.Address, true)
-		if err == nil && usablePunchAddr(mapped, allowLoopback) {
-			direct.addresses = append(direct.addresses, mapped)
-			direct.mapped, direct.mappedAt = true, time.Now()
-			break
-		}
-	}
-	if !direct.mapped {
+	direct.addresses = public.directoryMappings(ctx, allowLoopback, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
+		return ProbeSTUN(ctx, socket, server)
+	})
+	if len(direct.addresses) != 0 {
+		direct.mapped, direct.mappedAt = true, time.Now()
+	} else {
 		direct.remapDelay = remapFirst
 		direct.nextRemap = time.Now().Add(remapFirst)
 	}
@@ -153,7 +148,35 @@ func directoryHostAddresses(manager *Manager, allowLoopback bool) []netip.Addr {
 	return out
 }
 
-// setAddresses: mapped (the mapping, or none) first, then the interfaces'.
+// directoryMappings: the mapping two STUN servers of different operators agree
+// on; without such two, what the servers told, at most two addresses. One
+// server alone must not name the only address the peer's packets go to.
+func (public *publicTransport) directoryMappings(ctx context.Context, allowLoopback bool, probe func(context.Context, netip.AddrPort) (netip.AddrPort, error)) []netip.AddrPort {
+	var observed []mappingObservation
+	var first time.Time
+	for _, endpoint := range public.catalog.stunServers() {
+		// servers that do not answer hold up the exchange only so long
+		if ctx.Err() != nil || len(observed) != 0 && time.Since(first) >= stunMappingBudget {
+			break
+		}
+		mapped, err := discoverMapping(ctx, endpoint.Address, true, probe)
+		if err != nil || !usablePunchAddr(mapped, allowLoopback) {
+			continue
+		}
+		if len(observed) == 0 {
+			first = time.Now()
+		}
+		observed = append(observed, mappingObservation{mapped, "stun/" + publicOperator(publicEndpointHost(endpoint))})
+		if agreed := agreedMappings(observed); len(agreed) != 0 {
+			if address, err := netip.ParseAddrPort(agreed[0]); err == nil {
+				return []netip.AddrPort{address}
+			}
+		}
+	}
+	return unagreedMappings(observed)
+}
+
+// setAddresses: mapped (the mappings, or none) first, then the interfaces'.
 func (direct *directoryDirect) setAddresses(mapped []netip.AddrPort) {
 	addresses := slices.Clone(mapped)
 	for _, host := range direct.hosts {
@@ -292,20 +315,14 @@ func (direct *directoryDirect) remap(ctx context.Context, public *publicTranspor
 	}
 	direct.remapDelay = min(max(2*direct.remapDelay, remapFirst), remapMax)
 	direct.nextRemap = now.Add(direct.remapDelay)
-	for _, endpoint := range public.catalog.stunServers() {
-		if ctx.Err() != nil {
-			break
-		}
-		mapped, err := discoverMapping(ctx, endpoint.Address, true, direct.probeSTUN)
-		if err != nil || !usablePunchAddr(mapped, allowLoopback) {
-			continue
-		}
-		changed := !direct.mapped || direct.addresses[0] != mapped
-		direct.mapped, direct.mappedAt, direct.remapDelay, direct.nextRemap = true, time.Now(), 0, time.Time{}
-		direct.setAddresses([]netip.AddrPort{mapped})
-		return changed
+	mapped := public.directoryMappings(ctx, allowLoopback, direct.probeSTUN)
+	if len(mapped) == 0 {
+		return false
 	}
-	return false
+	before := direct.addresses
+	direct.mapped, direct.mappedAt, direct.remapDelay, direct.nextRemap = true, time.Now(), 0, time.Time{}
+	direct.setAddresses(mapped)
+	return !slices.Equal(before, direct.addresses)
 }
 
 // recheck is remap for when the peer's candidates changed: it is about to use

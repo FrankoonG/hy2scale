@@ -817,7 +817,13 @@ func publicIPs(cands []Cand, family string) []netip.Addr {
 func sameSite(theirs []Cand, ours []*Gathered, site []netip.Addr) []Cand {
 	keep := map[string]bool{}
 	for _, g := range ours {
-		mine := publicIPs(g.Cands, g.Family)
+		var known []Cand // a guessed address (Gatherer.Guesses) tells nothing
+		for _, c := range g.Cands {
+			if c.Kind != KindPredict {
+				known = append(known, c)
+			}
+		}
+		mine := publicIPs(known, g.Family) // a prediction's IP is among g.Mapped
 		for _, m := range g.Mapped {
 			if a, err := netip.ParseAddrPort(m); err == nil && !PrivateAddr(a.Addr()) && !slices.Contains(mine, a.Addr().Unmap()) {
 				mine = append(mine, a.Addr().Unmap())
