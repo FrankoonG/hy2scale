@@ -106,7 +106,7 @@ func (w *Watch) public(ctx context.Context) string {
 func hostFingerprint() string {
 	var all []string
 	for _, f := range []string{IPv4, IPv6} {
-		for _, ip := range systemIPs(f) {
+		for _, ip := range systemIPs(f, nil) {
 			all = append(all, ip.String())
 		}
 	}
@@ -115,32 +115,38 @@ func hostFingerprint() string {
 }
 
 // systemIPs: the usable addresses of the system's interfaces in family
-// (no loopback, link-local or point-to-point tunnels).
-func systemIPs(family string) []netip.Addr {
+// (no loopback, link-local or point-to-point tunnels, none own reports as
+// this program's).
+func systemIPs(family string, own func([]netip.Addr) bool) []netip.Addr {
+	return slices.DeleteFunc(InterfaceIPs(net.FlagLoopback|net.FlagPointToPoint, own), func(ip netip.Addr) bool {
+		return FamilyOf(ip) != family || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified()
+	})
+}
+
+// InterfaceIPs: the addresses of the system's interfaces that are up, but for
+// those with any of the flags skip and those own reports as this program's
+// (told an interface's addresses). An address also on another interface stays.
+func InterfaceIPs(skip net.Flags, own func([]netip.Addr) bool) []netip.Addr {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
 	var out []netip.Addr
 	for _, ifi := range ifs {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || ifi.Flags&net.FlagPointToPoint != 0 {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&skip != 0 {
 			continue
 		}
 		addrs, _ := ifi.Addrs()
+		var ips []netip.Addr
 		for _, a := range addrs {
-			pfx, ok := a.(*net.IPNet)
-			if !ok {
-				continue
+			if pfx, ok := a.(*net.IPNet); ok {
+				if ip, ok := netip.AddrFromSlice(pfx.IP); ok {
+					ips = append(ips, ip.Unmap())
+				}
 			}
-			ip, ok := netip.AddrFromSlice(pfx.IP)
-			if !ok {
-				continue
-			}
-			ip = ip.Unmap()
-			if FamilyOf(ip) != family || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
-				continue
-			}
-			out = append(out, ip)
+		}
+		if own == nil || !own(ips) {
+			out = append(out, ips...)
 		}
 	}
 	return out

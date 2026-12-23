@@ -62,29 +62,28 @@ func (manager *Manager) SetPublicAddrs(v4, v6 netip.Addr) {
 	}
 }
 
-// MemberAddrs: the addresses this device has in its member networks. They are
-// never punch candidates: a path must not run inside another network, and one
-// network's members are not told of the others. (The addresses, not the
-// networks' ranges: a range is its administrators' choice and may be the LAN's.)
-func (manager *Manager) MemberAddrs() []netip.Addr {
+// OwnInterface reports, as of now, whether an interface with the addresses
+// given is one of this device's member networks' (an embedder may put several
+// on one): it has this device's IPv6 address in a network. Its addresses are
+// never punch candidates: few are offered and the LAN's must be among them, a
+// path must not run inside another network, and one network's members are not
+// told of the others. Told by the IPv6 address, which follows from the network
+// id and the device key: the IPv4 range is its administrators' choice, who
+// could have it give this device the address it has on its LAN.
+func (manager *Manager) OwnInterface() func(addrs []netip.Addr) bool {
 	manager.mu.Lock()
 	networks := slices.Collect(maps.Values(manager.networks))
 	manager.mu.Unlock()
-	var out []netip.Addr
+	own := make(map[netip.Addr]bool, len(networks))
 	for _, current := range networks {
 		current.mu.Lock()
-		v4 := current.id.AllocateIPv4(current.snapshotLocked())[current.device]
-		v6 := current.id.DeviceIPv6(current.device)
+		own[current.id.DeviceIPv6(current.device)] = true
 		current.mu.Unlock()
-		for _, addr := range []netip.Addr{v4, v6} {
-			if addr.IsValid() {
-				out = append(out, addr)
-			}
-		}
 	}
-	return out
+	return func(addrs []netip.Addr) bool {
+		return slices.ContainsFunc(addrs, func(addr netip.Addr) bool { return own[addr.WithZone("")] })
+	}
 }
-
 // SetPublicAddrs is the controller form of Manager.SetPublicAddrs.
 func (controller *Controller) SetPublicAddrs(v4, v6 netip.Addr) {
 	if controller != nil && controller.manager != nil {

@@ -103,17 +103,8 @@ func (manager *Manager) openDirectoryDirect(ctx context.Context, public *publicT
 		}
 	}
 	if local.IP.IsUnspecified() {
-		if addresses, err := net.InterfaceAddrs(); err == nil {
-			var ips []netip.Addr
-			for _, address := range addresses {
-				if prefix, err := netip.ParsePrefix(address.String()); err == nil {
-					ips = append(ips, prefix.Addr())
-				}
-			}
-			own := manager.MemberAddrs()
-			for _, ip := range punch.OrderHost(ips, func(ip netip.Addr) bool { return slices.Contains(own, ip) }) {
-				add(ip)
-			}
+		for _, ip := range punch.OrderHost(punch.InterfaceIPs(0, manager.OwnInterface())) {
+			add(ip)
 		}
 	} else {
 		add(local.AddrPort().Addr())
