@@ -274,13 +274,13 @@ func (manager *Manager) runRoom(ctx context.Context, current *network, session *
 		if err == nil {
 			delay = time.Second
 			if session.rendezvous.Room != (RoomID{}) {
-				if provider != nil {
+				if inNodeRoom(stream) {
 					// a node's operator sees no lobby record kinds (room_mask.go)
 					stream = newMaskedLobbyStream(stream, session.rendezvous)
 				}
 				manager.syncLobby(ctx, current, stream, session.rendezvous)
 			} else {
-				manager.syncMembers(ctx, current, session.wireID, stream, session.target, func(plane *relay) { session.plane.Store(plane) }, provider != nil)
+				manager.syncMembers(ctx, current, session.wireID, stream, session.target, func(plane *relay) { session.plane.Store(plane) }, inNodeRoom(stream))
 			}
 		}
 		timer := time.NewTimer(delay)

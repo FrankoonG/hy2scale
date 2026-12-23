@@ -76,6 +76,14 @@ type coreRoomStream struct {
 	progress time.Time // the last frame that went out
 }
 
+// inNodeRoom reports whether stream is in a node's room, where every member
+// masks its frames (room_mask.go), however it got there: over a gateway
+// session (CoreRoom) or, for the node itself, straight into its own hub.
+func inNodeRoom(stream MemberStream) bool {
+	_, ok := stream.(*coreRoomStream)
+	return ok
+}
+
 func (stream *coreRoomStream) Tag() Tag { return RoomTag(stream.conn.Tag()) }
 
 func (stream *coreRoomStream) Send(ctx context.Context, to Tag, body []byte) error {
