@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -56,7 +57,8 @@ type punchState struct {
 
 type punchPeer struct {
 	standbyTries int
-	hard         bool // the last punch failed on a NAT giving a port per destination
+	failure      string // why the last punch failed, as logged
+	hard         bool   // the last punch failed on a NAT giving a port per destination
 	busy         bool
 	next         time.Time
 	lastRequest  int64
@@ -143,10 +145,47 @@ func (plane *relay) punchDevice(tag Tag) DeviceID {
 	return ""
 }
 
-func (plane *relay) punchGatherer(call punch.Caller) punch.Gatherer {
+// punchSite: device's private address when this device's directory stream to
+// it runs over a connection to one (public_directory_punch.go): both are on
+// one site then.
+func (plane *relay) punchSite(device DeviceID) []netip.Addr {
+	current := plane.current
+	current.mu.Lock()
+	hop := current.rooms[directoryRoomID(device)]
+	current.mu.Unlock()
+	if hop == nil {
+		return nil
+	}
+	room, ok := hop.packets.stream.(*directoryLobbyStream)
+	if !ok {
+		return nil
+	}
+	remote, ok := room.connection.RemoteAddr().(*net.UDPAddr)
+	if !ok {
+		return nil
+	}
+	if ip := remote.AddrPort().Addr().Unmap(); punch.PrivateAddr(ip) {
+		return []netip.Addr{ip}
+	}
+	return nil
+}
+
+// punchFailedLocked logs why a punch with device failed, once per reason: the
+// reason's code only, which names no address.
+func (peer *punchPeer) punchFailedLocked(device DeviceID, err error) {
+	reason, _, _ := strings.Cut(err.Error(), ":")
+	if reason == peer.failure {
+		return
+	}
+	peer.failure = reason
+	slog.Info("no direct path to a member yet", "member", string(device[:min(len(device), 8)]), "reason", reason)
+}
+
+func (plane *relay) punchGatherer(device DeviceID, call punch.Caller) punch.Gatherer {
 	own := sync.OnceValue(plane.manager.OwnInterface) // read when it gathers
 	gatherer := punch.Gatherer{Call: call, Timeout: 2 * time.Second, AllowLoopback: plane.punchListener() != nil,
-		Own: func(addrs []netip.Addr) bool { return own()(addrs) }}
+		Site: plane.punchSite(device),
+		Own:  func(addrs []netip.Addr) bool { return own()(addrs) }}
 	if listen := plane.punchListener(); listen != nil {
 		gatherer.Listen = func(network string, _ net.IP, _ int) (net.PacketConn, error) {
 			if network != "udp4" {
@@ -314,13 +353,14 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 			return punch.Reply{}, ctx.Err()
 		}
 	}
-	initiator := punch.Initiator{Name: plane.current.device, Gatherer: plane.punchGatherer(call), Birthday: punch.Birthday{Disable: !birthday}}
+	initiator := punch.Initiator{Name: plane.current.device, Gatherer: plane.punchGatherer(device, call), Birthday: punch.Birthday{Disable: !birthday}}
 	result, err := initiator.Punch(ctx, punch.Request{Target: device, Signal: [][]string{{device}}, Family: family, Window: punchWindow})
 	if err != nil {
 		plane.punch.mu.Lock()
 		if family != "" { // the other family failed: try any family next, soon
 			peer.next = time.Now()
 		}
+		peer.punchFailedLocked(device, err)
 		if !birthday {
 			peer.hard = errors.Is(err, punch.ErrSymmetric) || strings.Contains(err.Error(), "peer_symmetric")
 		}
@@ -328,6 +368,9 @@ func (plane *relay) initiatePunch(device DeviceID, tag Tag, peer *punchPeer, fam
 		return
 	}
 	succeeded = true
+	plane.punch.mu.Lock()
+	peer.failure = ""
+	plane.punch.mu.Unlock()
 	token, ok := punchToken(result.Token)
 	if !ok || ctx.Err() != nil || !plane.validPeer(device, tag) || !usablePunchAddr(result.Addr.AddrPort(), plane.punchListener() != nil) ||
 		!signalledAddr(result.Addr.AddrPort().Addr(), result.Theirs, targetHard) {
@@ -469,7 +512,7 @@ func (plane *relay) answerPunch(device DeviceID, tag Tag, id [16]byte, req punch
 	}
 	allowed := signalledIPs(req.Cands, hard)
 	target := punch.Target{
-		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(nil), Birthday: punch.Birthday{Disable: !birthday},
+		Ctx: plane.packets.ctx, Gatherer: plane.punchGatherer(device, nil), Birthday: punch.Birthday{Disable: !birthday},
 		Observed: plane.punchObserved(device, hard, req.Cands),
 		Serve: func(sockets []net.PacketConn, token string, _ punch.Msg, _ time.Duration) (<-chan struct{}, error) {
 			secret, ok := punchToken(token)

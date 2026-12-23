@@ -235,7 +235,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		families = append(families, g.Family)
 	}
 	// a target's private addresses only when it looks to be on our site
-	theirs := sameSite(FilterCands(rep.Cands, families, in.AllowLoopback), gs)
+	theirs := sameSite(FilterCands(rep.Cands, families, in.AllowLoopback), gs, in.Site)
 	stop := make(chan struct{})
 	pkt := key.packets(DirToTarget)
 	var socks []net.PacketConn

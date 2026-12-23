@@ -38,6 +38,10 @@ type Gatherer struct {
 	// program's own (a member network's); none of its addresses is offered.
 	// nil = none is.
 	Own func(addrs []netip.Addr) bool
+	// Site: private addresses of the other side that this side is in contact
+	// with already (its signalling runs over a connection to one): they are
+	// of a site this side is on, whatever mapping either side knows.
+	Site []netip.Addr
 	// AllowLoopback: the other side's loopback candidates are taken (tests
 	// on one host); never otherwise.
 	AllowLoopback bool

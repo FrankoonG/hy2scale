@@ -103,6 +103,9 @@ func (manager *Manager) runDirectoryPunches(ctx context.Context, public *publicT
 	}
 }
 
+// directoryRoomID names the plane of the directory stream to peer.
+func directoryRoomID(peer DeviceID) string { return "directory/" + string(peer) }
+
 func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publicTransport, directory *DHTDirectory, route directoryPunchRoute, wire Identity) {
 	current, scope := route.network, route.scope
 	if wire.RoomID == (RoomID{}) {
@@ -145,7 +148,7 @@ func (manager *Manager) exchangeDirectoryPunch(ctx context.Context, public *publ
 	defer direct.close()
 	stopDirect := context.AfterFunc(ctx, direct.close)
 	defer stopDirect()
-	roomID := "directory/" + string(route.peer)
+	roomID := directoryRoomID(route.peer)
 	var server sync.WaitGroup
 	if listener {
 		server.Go(func() {

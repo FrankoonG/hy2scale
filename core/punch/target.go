@@ -222,7 +222,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 		return Reply{Reason: gErr.Error()}, nil
 	}
 	// their private addresses only when we look to be on their site
-	theirs = sameSite(theirs, kept)
+	theirs = sameSite(theirs, kept, gt.Site)
 	reply := Reply{OK: true, V: Version, Cands: cands, Creds: t.Creds,
 		Symmetric: sym, NoReflector: noRefl && !sym, CertSHA256: t.CertSHA256, Ufrag: pr.ufrag}
 	for _, g := range kept {

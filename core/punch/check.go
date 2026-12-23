@@ -811,8 +811,10 @@ func publicIPs(cands []Cand, family string) []netip.Addr {
 // family only when both sides look to be on one site: they share a public
 // address, or this side knows none of its own in that family (a network
 // without reflectors). Packets for a request never go to the private
-// networks of a site the requester is not on.
-func sameSite(theirs []Cand, ours []*Gathered) []Cand {
+// networks of a site the requester is not on. Those at an address in site
+// (Gatherer.Site) are kept always: one LAN may have several public addresses,
+// or only one of the two learnt its own.
+func sameSite(theirs []Cand, ours []*Gathered, site []netip.Addr) []Cand {
 	keep := map[string]bool{}
 	for _, g := range ours {
 		mine := publicIPs(g.Cands, g.Family)
@@ -830,7 +832,7 @@ func sameSite(theirs []Cand, ours []*Gathered) []Cand {
 	}
 	var out []Cand
 	for _, c := range theirs {
-		if a, err := netip.ParseAddrPort(c.Addr); err == nil && PrivateAddr(a.Addr()) && !keep[FamilyOf(a.Addr())] {
+		if a, err := netip.ParseAddrPort(c.Addr); err == nil && PrivateAddr(a.Addr()) && !keep[FamilyOf(a.Addr())] && !slices.Contains(site, a.Addr().Unmap()) {
 			continue
 		}
 		out = append(out, c)
