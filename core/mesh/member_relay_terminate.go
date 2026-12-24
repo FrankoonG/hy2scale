@@ -43,7 +43,7 @@ const (
 	hopQueueLen   = 256 // envelopes waiting per next member; more are dropped
 	hopIdle       = 30 * time.Second
 	hopReassembly = 2 * time.Second
-	hopPending    = 64 // envelopes being reassembled per connection
+	hopPending    = 64 // envelopes being reassembled per member
 	// an envelope is a link packet with a relay header (a few KB at most):
 	// bounds on its fragments and on the bytes held for reassembly
 	hopMaxParts     = 16
@@ -183,9 +183,14 @@ func (link *memberLink) runHop(next DeviceID, sender *hopSender) {
 // sendHopDatagram sends env as one or more hop datagrams (blocking while the
 // connection's datagram queue is full: its controller paces the hop).
 func (conn *linkConn) sendHopDatagram(env []byte, id uint32) {
+	conn.sendParts(hopDatagram, env, id, hopMaxParts)
+}
+
+// sendParts sends env in as few datagrams of kind as carry it, at most most.
+func (conn *linkConn) sendParts(kind byte, env []byte, id uint32, most int) {
 	limit := int(conn.hopLimit.Load())
 	if limit == 0 || len(env)+hopHeader <= limit {
-		err := conn.conn.SendDatagram(hopFrame(id, 0, 1, env))
+		err := conn.conn.SendDatagram(hopFrame(kind, id, 0, 1, env))
 		var tooLarge *quic.DatagramTooLargeError
 		if !errors.As(err, &tooLarge) {
 			return
@@ -198,20 +203,20 @@ func (conn *linkConn) sendHopDatagram(env []byte, id uint32) {
 		return
 	}
 	count := (len(env) + size - 1) / size
-	if count > hopMaxParts {
+	if count > most {
 		return
 	}
 	for index := range count {
 		piece := env[index*size : min(len(env), (index+1)*size)]
-		if conn.conn.SendDatagram(hopFrame(id, index, count, piece)) != nil {
+		if conn.conn.SendDatagram(hopFrame(kind, id, index, count, piece)) != nil {
 			return
 		}
 	}
 }
 
-func hopFrame(id uint32, index, count int, piece []byte) []byte {
+func hopFrame(kind byte, id uint32, index, count int, piece []byte) []byte {
 	frame := make([]byte, hopHeader, hopHeader+len(piece))
-	frame[0] = hopDatagram
+	frame[0] = kind
 	binary.BigEndian.PutUint32(frame[1:], id)
 	frame[5], frame[6] = byte(index), byte(count)
 	return append(frame, piece...)
@@ -221,8 +226,9 @@ func hopFrame(id uint32, index, count int, piece []byte) []byte {
 // for a member whatever the number of its connections (a sender numbers its
 // hop envelopes per next member, not per connection).
 type hopAssemblies struct {
-	mu     sync.Mutex
-	member map[DeviceID]*hopAssembler
+	parts, pending int // the most pieces of one, and the most being joined
+	mu             sync.Mutex
+	member         map[DeviceID]*hopAssembler
 }
 
 // add takes one hop datagram from device; returns the envelope once complete.
@@ -242,7 +248,7 @@ func (all *hopAssemblies) add(device DeviceID, frame []byte, now time.Time) []by
 				delete(all.member, other)
 			}
 		}
-		asm = &hopAssembler{}
+		asm = &hopAssembler{most: all.parts, room: all.pending}
 		all.member[device] = asm
 	}
 	return asm.add(frame, now)
@@ -250,8 +256,9 @@ func (all *hopAssemblies) add(device DeviceID, frame []byte, now time.Time) []by
 
 // hopAssembler joins the fragments of hop datagrams from one member.
 type hopAssembler struct {
-	pending map[uint32]*hopParts
-	bytes   int // held in pending
+	most, room int // hopAssemblies.parts, pending
+	pending    map[uint32]*hopParts
+	bytes      int // held in pending
 }
 
 type hopParts struct {
@@ -273,7 +280,7 @@ func (asm *hopAssembler) add(frame []byte, now time.Time) []byte {
 	}
 	id, index, count := binary.BigEndian.Uint32(frame[1:]), int(frame[5]), int(frame[6])
 	piece := frame[hopHeader:]
-	if count == 0 || index >= count || count > hopMaxParts {
+	if count == 0 || index >= count || count > asm.most {
 		return nil
 	}
 	if count == 1 {
@@ -289,7 +296,7 @@ func (asm *hopAssembler) add(frame []byte, now time.Time) []byte {
 	}
 	parts := asm.pending[id]
 	if parts == nil {
-		if len(asm.pending) >= hopPending {
+		if len(asm.pending) >= asm.room {
 			return nil
 		}
 		parts = &hopParts{parts: make([][]byte, count), at: now}

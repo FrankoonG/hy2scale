@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -79,6 +80,32 @@ type DiscoveryDatagram struct {
 	Payload             []byte
 }
 
+// DiscoveryNetwork is a network a discovery datagram is about to go to, with
+// this device's addresses in it.
+type DiscoveryNetwork struct {
+	ID         string
+	IPv4, IPv6 netip.Addr
+}
+
+// DiscoveryFilter returns the payload to send to network (datagram.Source is
+// this device's address there already, datagram.Payload a copy of its own),
+// or false to send it nothing. The payload may name addresses that are not
+// this device's in that network: in A and AAAA records, reverse (PTR) names
+// and the known answers of an mDNS query, and in an SSDP LOCATION. A payload
+// the filter cannot read is better not sent. Unicast answers (SSDP's, mDNS
+// ones asked for by unicast) are ordinary flows and do not come here.
+type DiscoveryFilter func(network DiscoveryNetwork, datagram DiscoveryDatagram) (payload []byte, send bool)
+
+// SetDiscoveryFilter sets the filter called, with no lock held, once per
+// network for each datagram ForwardDiscovery sends (nil: sent as they are).
+func (manager *Manager) SetDiscoveryFilter(filter DiscoveryFilter) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if !manager.closed {
+		manager.discoveryFilter = filter
+	}
+}
+
 type discoveryPlane struct {
 	ctx    context.Context
 	stream MemberStream
@@ -114,14 +141,19 @@ func (manager *Manager) deliverDiscovery(datagram DiscoveryDatagram) {
 	}
 }
 
-// ForwardDiscovery consumes a matching discovery datagram even if its room
-// is offline. Only the caller's TUN source is eligible for source rewriting.
+// ForwardDiscovery consumes a matching discovery datagram even if its network
+// is offline or takes no discovery. One from this device's address in a
+// network goes to that network; one from the caller's TUN (tunSource) to
+// every network it matches, from this device's address there.
 func (manager *Manager) ForwardDiscovery(datagram DiscoveryDatagram, multicast, tunSource bool) bool {
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
-	var selected *network
-	var source netip.Addr
+	type target struct {
+		network *network
+		source  netip.Addr
+	}
+	var targets []target
 	matched := false
+	manager.mu.Lock()
+	filter := manager.discoveryFilter
 	for _, current := range manager.networks {
 		current.mu.Lock()
 		if !current.cfg.Enabled || !current.discoveryTargetLocked(datagram.Destination, multicast) {
@@ -133,40 +165,43 @@ func (manager *Manager) ForwardDiscovery(datagram DiscoveryDatagram, multicast, 
 			current.mu.Unlock()
 			break
 		}
-		address := current.id.DeviceIPv6(current.device)
-		if datagram.Source.Addr().Is4() {
-			address = current.id.AllocateIPv4(current.snapshotLocked())[current.device]
-		}
+		ipv4, ipv6 := current.ownAddressesLocked()
 		current.mu.Unlock()
+		address := ipv6
+		if datagram.Source.Addr().Is4() {
+			address = ipv4
+		}
 		if address.IsValid() && datagram.Source.Addr() == address {
-			selected, source = current, address
+			targets = []target{{current, address}}
 			break
 		}
-		if tunSource && address.IsValid() && (selected == nil || bytes.Compare(current.id.RoomID[:], selected.id.RoomID[:]) < 0) {
-			selected, source = current, address
+		if tunSource && address.IsValid() {
+			targets = append(targets, target{current, address})
 		}
 	}
-	if selected != nil {
-		selected.mu.Lock()
-		datagram.Source = netip.AddrPortFrom(source, datagram.Source.Port())
-		datagram.Payload = bytes.Clone(datagram.Payload)
-		for device := range selected.records {
-			// a public plane (a member met only over public services, reached
-			// directly) carries no discovery
-			if plane, live := selected.peerLocked(device, ""); plane != nil && plane.discovery != nil {
-				select {
-				case plane.discovery.send <- discoverySend{datagram, live.tag}:
-				default:
-				}
-			}
-		}
-		selected.mu.Unlock()
+	manager.mu.Unlock()
+	for _, to := range targets {
+		copied := DiscoveryDatagram{Source: netip.AddrPortFrom(to.source, datagram.Source.Port()), Destination: datagram.Destination, Payload: bytes.Clone(datagram.Payload)}
+		to.network.sendDiscovery(copied, filter)
 	}
 	return matched
 }
 
+// ownAddressesLocked are this device's addresses in the network.
+func (current *network) ownAddressesLocked() (ipv4, ipv6 netip.Addr) {
+	return current.id.AllocateIPv4(current.snapshotLocked())[current.device], current.id.DeviceIPv6(current.device)
+}
+
+// discoveryBlockedPorts: NetBIOS names and datagrams, and LLMNR. A member
+// answering for a name nobody has makes a Windows host connect to it and
+// offer the user's credentials; subnet broadcasts would carry the first two.
+var discoveryBlockedPorts = [...]uint16{137, 138, 5355}
+
 func validDiscovery(datagram DiscoveryDatagram) bool {
 	src, dst := datagram.Source, datagram.Destination
+	if slices.Contains(discoveryBlockedPorts[:], src.Port()) || slices.Contains(discoveryBlockedPorts[:], dst.Port()) {
+		return false
+	}
 	return src.IsValid() && dst.IsValid() && src.Port() != 0 && dst.Port() != 0 &&
 		src.Addr().Zone() == "" && dst.Addr().Zone() == "" && !src.Addr().Is4In6() && !dst.Addr().Is4In6() &&
 		src.Addr().Is4() == dst.Addr().Is4() && len(datagram.Payload) <= MaxDiscoveryPayload
@@ -206,6 +241,12 @@ func (plane *discoveryPlane) sendLoop(current *network, roomID RoomID) {
 			return
 		case next := <-plane.send:
 			datagram := next.datagram
+			current.mu.Lock()
+			on := current.discoveryOnLocked()
+			current.mu.Unlock()
+			if !on { // switched off, or left, while it waited
+				continue
+			}
 			sequence++
 			body := append(make([]byte, 0, discoveryHeader+len(datagram.Payload)+ed25519.SignatureSize), public...)
 			body = binary.BigEndian.AppendUint64(body, sequence)
@@ -256,18 +297,8 @@ func (plane *discoveryPlane) receiveLoop(manager *Manager, room *relay) {
 				!ed25519.Verify(public, append(aad, body...), signature) {
 				continue
 			}
-			current.mu.Lock()
-			var ipv4 map[DeviceID]netip.Addr
-			if datagram.Source.Addr().Is4() {
-				ipv4 = current.id.AllocateIPv4(current.snapshotLocked())
-			}
-			valid := current.discoveryTargetLocked(datagram.Destination, true) && room.validPeerLocked(device, frame.Sender) && current.ownsLocked(device, datagram.Source.Addr(), ipv4)
-			current.mu.Unlock()
-			if !valid || plane.ctx.Err() != nil {
-				continue
-			}
 			seen[device] = replayState{frame.Sender, sequence}
-			manager.deliverDiscovery(datagram)
+			current.takeDiscovery(device, datagram, func() bool { return plane.ctx.Err() == nil && room.validPeerLocked(device, frame.Sender) })
 		}
 	}
 }

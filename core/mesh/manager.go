@@ -19,27 +19,28 @@ import (
 )
 
 type NetworkView struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Enabled     bool              `json:"enabled"`
-	Quarantined bool              `json:"-"`
-	AllowExit   bool              `json:"allow_exit"`
-	AllowRelay  bool              `json:"allow_relay"`
-	Exit        *ExitConfig       `json:"exit"`
-	State       string            `json:"state"`
-	Reason      string            `json:"reason,omitempty"`
-	DERP        []string          `json:"derp"`
-	Device      DeviceID          `json:"device"`
-	IPv4        netip.Addr        `json:"ipv4"`
-	IPv6        netip.Addr        `json:"ipv6"`
-	IPv4Prefix  netip.Prefix      `json:"ipv4_prefix"`
-	IPv6Prefix  netip.Prefix      `json:"ipv6_prefix"`
-	Members     []MemberView      `json:"members"`
-	Creator     DeviceID          `json:"creator"`
-	Role        MembershipRole    `json:"role,omitempty"`
-	MyRights    []string          `json:"my_rights"`
-	Events      []MembershipEvent `json:"events"`
-	Departure   *MembershipEvent  `json:"departure,omitempty"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Enabled      bool              `json:"enabled"`
+	Quarantined  bool              `json:"-"`
+	AllowExit    bool              `json:"allow_exit"`
+	AllowRelay   bool              `json:"allow_relay"`
+	DiscoveryOff bool              `json:"discovery_off"` // NetworkConfig.DiscoveryOff
+	Exit         *ExitConfig       `json:"exit"`
+	State        string            `json:"state"`
+	Reason       string            `json:"reason,omitempty"`
+	DERP         []string          `json:"derp"`
+	Device       DeviceID          `json:"device"`
+	IPv4         netip.Addr        `json:"ipv4"`
+	IPv6         netip.Addr        `json:"ipv6"`
+	IPv4Prefix   netip.Prefix      `json:"ipv4_prefix"`
+	IPv6Prefix   netip.Prefix      `json:"ipv6_prefix"`
+	Members      []MemberView      `json:"members"`
+	Creator      DeviceID          `json:"creator"`
+	Role         MembershipRole    `json:"role,omitempty"`
+	MyRights     []string          `json:"my_rights"`
+	Events       []MembershipEvent `json:"events"`
+	Departure    *MembershipEvent  `json:"departure,omitempty"`
 }
 
 type MemberView struct {
@@ -106,11 +107,13 @@ type Manager struct {
 	closeDone         chan struct{}
 	closed            bool
 	discoveryReceiver DiscoveryReceiver
+	discoveryFilter   DiscoveryFilter
 }
 
 type network struct {
 	manager                             *Manager
 	link                                *memberLink
+	discovery                           *discoveryState
 	laneHints                           map[string]laneHint // relays members announced
 	lanesInUse                          []string            // public relays this device uses for the network
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
@@ -244,7 +247,7 @@ func (manager *Manager) Apply(cfg Config) error {
 		start := current == nil || current.device != device
 		if start {
 			ctx, cancel := context.WithCancel(context.Background())
-			replacement := &network{manager: manager, id: id, key: key, device: device, ctx: ctx, cancel: cancel,
+			replacement := &network{manager: manager, discovery: newDiscoveryState(), id: id, key: key, device: device, ctx: ctx, cancel: cancel,
 				records: make(map[DeviceID]Record), rooms: make(map[string]*relay), announced: make(map[DeviceID]roomAnnouncement)}
 			if current != nil {
 				current.mu.Lock()
@@ -343,7 +346,7 @@ func (manager *Manager) List() []NetworkView {
 			continue
 		}
 		config := current.cfg
-		view := NetworkView{ID: current.id.RoomID.String(), Name: config.Name, Enabled: config.Enabled, AllowExit: config.AllowExit, AllowRelay: config.AllowRelay,
+		view := NetworkView{ID: current.id.RoomID.String(), Name: config.Name, Enabled: config.Enabled, AllowExit: config.AllowExit, AllowRelay: config.AllowRelay, DiscoveryOff: config.DiscoveryOff,
 			Exit: config.Exit, Device: current.device, IPv4Prefix: current.id.IPv4, IPv6Prefix: current.id.IPv6, State: "off", Members: []MemberView{}, DERP: append([]string{}, config.DERP...)}
 		entry, departed := current.membership.departure(current.device)
 		if !departed && !current.membershipState.Left && current.toldRemovedLocked() {
@@ -510,7 +513,7 @@ func (manager *Manager) Close() {
 	if public := manager.publicLanes.Swap(nil); public != nil {
 		public.stop()
 	}
-	manager.discoveryReceiver = nil
+	manager.discoveryReceiver, manager.discoveryFilter = nil, nil
 	networks := manager.networks
 	for _, current := range networks {
 		current.mu.Lock()

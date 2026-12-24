@@ -37,7 +37,10 @@ type NetworkConfig struct {
 	// networks (private, CGNAT, ULA, the prefixes and routes it is on, its
 	// gateways) and the host's own addresses (ExitTargetAllowedOn). Off by
 	// default.
-	AllowExitLAN bool        `yaml:"allow_exit_lan,omitempty" json:"allow_exit_lan"`
+	AllowExitLAN bool `yaml:"allow_exit_lan,omitempty" json:"allow_exit_lan"`
+	// DiscoveryOff: this device neither sends discovery datagrams (mDNS,
+	// SSDP, subnet broadcasts) to the network's members nor takes theirs.
+	DiscoveryOff bool        `yaml:"discovery_off,omitempty" json:"discovery_off"`
 	DERP         []string    `yaml:"derp,omitempty" json:"derp"`
 	Exit         *ExitConfig `yaml:"exit,omitempty" json:"exit"`
 	Members      []Record    `yaml:"members,omitempty" json:"-"`

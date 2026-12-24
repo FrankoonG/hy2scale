@@ -81,6 +81,7 @@ type memberLink struct {
 	steer       steering
 	hops        map[DeviceID]*hopSender // terminated hops by next member (member_relay_terminate.go; mu)
 	assembly    hopAssemblies           // terminated hops being joined, by sending member
+	discoveryLink
 }
 
 // linkLocked returns the network's member link, starting it on first use.
@@ -108,6 +109,8 @@ func newMemberLink(current *network) (*memberLink, error) {
 		changed: make(chan struct{}), paths: make(map[DeviceID][]*directPath), conns: make(map[DeviceID][]*linkConn),
 		dialing: make(map[DeviceID]chan struct{}), active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16),
 		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}}
+	link.assembly.parts, link.assembly.pending = hopMaxParts, hopPending
+	link.discoveryJoins.parts, link.discoveryJoins.pending = discoveryParts, discoveryPending
 	link.transport = &quic.Transport{Conn: link, StatelessResetKey: statelessResetKey(current.key, "member-link/"+current.id.RoomID.String())}
 	link.listener, err = link.transport.Listen(&tls.Config{Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, ClientAuth: tls.RequireAnyClientCert}, quicListenConfig())
 	if err != nil {
@@ -680,8 +683,8 @@ func (link *memberLink) sendDatagram(ctx context.Context, device DeviceID, packe
 	return conn.conn.SendDatagram(packet)
 }
 
-// receiveDatagrams: raw IP packets for the packet link, and terminated relay
-// hops (member_relay_terminate.go).
+// receiveDatagrams: raw IP packets for the packet link, terminated relay hops
+// (member_relay_terminate.go) and discovery (discovery_link.go).
 func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID) {
 	valid := func() bool { return link.peerOnlineLocked(device) }
 	for {
@@ -693,6 +696,10 @@ func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID)
 			if env := link.assembly.add(device, packet, time.Now()); len(env) != 0 && (env[0] == envForward || env[0] == envForwarded) {
 				link.receiveEnvelope(linkLine{link: link, hop: device}, device, env)
 			}
+			continue
+		}
+		if len(packet) != 0 && packet[0] == discoveryKind {
+			link.receiveDiscovery(device, packet)
 			continue
 		}
 		link.current.receiveDatagram(connection, device, valid, packet)

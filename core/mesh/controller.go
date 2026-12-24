@@ -233,6 +233,7 @@ type NetworkPatch struct {
 	Name, IPv4Range, MyIPv4        *string
 	Enabled, AllowExit, AllowRelay *bool
 	AllowExitLAN                   *bool
+	DiscoveryOff                   *bool
 	DERP                           *[]string
 	Exit                           **ExitConfig
 }
@@ -244,7 +245,7 @@ func (controller *Controller) Patch(id string, patch NetworkPatch) error {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	shared := patch.Name != nil || patch.IPv4Range != nil
-	local := patch.Enabled != nil || patch.AllowExit != nil || patch.AllowExitLAN != nil || patch.AllowRelay != nil || patch.DERP != nil || patch.Exit != nil
+	local := patch.Enabled != nil || patch.AllowExit != nil || patch.AllowExitLAN != nil || patch.DiscoveryOff != nil || patch.AllowRelay != nil || patch.DERP != nil || patch.Exit != nil
 	if patch.MyIPv4 != nil && (shared || local) {
 		return controlError(ControlBadRequest, "my_ipv4 requires a separate PATCH request")
 	}
@@ -293,6 +294,9 @@ func (controller *Controller) Patch(id string, patch NetworkPatch) error {
 		}
 		if patch.AllowExitLAN != nil {
 			network.AllowExitLAN = *patch.AllowExitLAN
+		}
+		if patch.DiscoveryOff != nil {
+			network.DiscoveryOff = *patch.DiscoveryOff
 		}
 		if patch.AllowRelay != nil {
 			network.AllowRelay = *patch.AllowRelay
