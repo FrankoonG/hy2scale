@@ -1,5 +1,5 @@
-sequence 1797055360
-expires 2027-12-12T06:02:40Z
+sequence 1798122257
+expires 2027-12-24T14:24:17Z
 # Public services for hy2scale and its clients.
 #
 # This file is compiled into every build (the built-in list), and published:
@@ -20,11 +20,13 @@ expires 2027-12-12T06:02:40Z
 #   [dht]     Mainline DHT bootstrap routers, IPv4:port.
 #   [nostr]   Nostr relays, wss://.
 #   [mqtt]    MQTT brokers, mqtts:// or wss://.
-#   [stun]    STUN servers, host:port.
+#   [stun]    STUN servers, host:port: member networks and this node's own
+#             public-IP detection both use them.
 #   [deny]    Hosts that may not be used, custom ones included.
-#   [ip]      Public IP lookup servers, in order: stun:host:port, or an https
-#             URL whose answer holds the address (plain text, or key=value
-#             lines with "ip="). A node's own server list overrides these.
+#   [ip]      Public IP lookups over HTTPS, tried after the STUN servers: an
+#             https URL whose answer holds the address (plain text, or
+#             key=value lines with "ip="). A node's own server list
+#             overrides both.
 #   [geoip]   GeoIP database downloads, "name URL": dbip_city, dbip_asn
 #             ({month} = YYYY-MM), iplocate_country, iplocate_asn.
 # "needs-permission" after a relay, broker or STUN server: the operator has
@@ -66,18 +68,14 @@ mqtts://test.mosquitto.org:8883 needs-permission
 [stun]
 stun.cloudflare.com:3478
 stun.l.google.com:19302
+stun.miwifi.com:3478
+stun.hitv.com:3478
 
 [deny]
 
 [ip]
-# global first; a failure moves on to the next
-stun:stun.cloudflare.com:3478
-stun:stun.l.google.com:19302
 https://www.cloudflare.com/cdn-cgi/trace
 https://api64.ipify.org
-# mainland China
-stun:stun.miwifi.com:3478
-stun:stun.hitv.com:3478
 https://ipv4.ddnspod.com
 https://ipv6.ddnspod.com
 
