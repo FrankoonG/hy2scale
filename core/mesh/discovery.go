@@ -116,7 +116,8 @@ type discoveryPlane struct {
 
 type discoverySend struct {
 	datagram DiscoveryDatagram
-	to       Tag
+	to       []Tag
+	at       time.Time
 }
 
 type DiscoveryReceiver func(DiscoveryDatagram)
@@ -213,7 +214,7 @@ func discoveryAAD(room RoomID, tag Tag) []byte {
 
 func (manager *Manager) startDiscovery(ctx context.Context, room *relay) *discoveryPlane {
 	plane := &discoveryPlane{ctx: ctx, stream: room.packets.stream, aead: memberCipher(room.wireID),
-		send: make(chan discoverySend, discoveryDepth), recv: make(chan Frame, discoveryDepth)}
+		send: make(chan discoverySend, discoverySendBurst), recv: make(chan Frame, discoveryDepth)}
 	go plane.sendLoop(room.current, room.wireID.RoomID)
 	go plane.receiveLoop(manager, room)
 	return plane
@@ -241,12 +242,6 @@ func (plane *discoveryPlane) sendLoop(current *network, roomID RoomID) {
 			return
 		case next := <-plane.send:
 			datagram := next.datagram
-			current.mu.Lock()
-			on := current.discoveryOnLocked()
-			current.mu.Unlock()
-			if !on { // switched off, or left, while it waited
-				continue
-			}
 			sequence++
 			body := append(make([]byte, 0, discoveryHeader+len(datagram.Payload)+ed25519.SignatureSize), public...)
 			body = binary.BigEndian.AppendUint64(body, sequence)
@@ -257,9 +252,17 @@ func (plane *discoveryPlane) sendLoop(current *network, roomID RoomID) {
 			body = binary.BigEndian.AppendUint16(body, datagram.Destination.Port())
 			body = append(body, datagram.Payload...)
 			body = append(body, ed25519.Sign(current.key, append(bytes.Clone(aad), body...))...)
-			ctx, stop := context.WithTimeout(plane.ctx, 150*time.Millisecond)
-			_ = plane.stream.Send(ctx, next.to, plane.aead.Seal([]byte{discoveryFrame}, nil, body, aad))
-			stop()
+			for _, to := range next.to {
+				current.mu.Lock()
+				on := current.discoveryOnLocked()
+				current.mu.Unlock()
+				if !on || time.Since(next.at) > discoveryStale { // switched off, left or a slow room while it waited
+					break
+				}
+				ctx, stop := context.WithTimeout(plane.ctx, 150*time.Millisecond)
+				_ = plane.stream.Send(ctx, to, plane.aead.Seal([]byte{discoveryFrame}, nil, body, aad))
+				stop()
+			}
 		}
 	}
 }

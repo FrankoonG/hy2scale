@@ -57,6 +57,32 @@ type linkConn struct {
 	cc       atomic.Pointer[string] // how this device sends on it (congestion.go)
 	hopLimit atomic.Int64           // largest hop datagram it takes (0 = not learned)
 	loss     congestion.LossCounter // packets its controller saw sent and lost (member_stall.go)
+	// when it last carried a flow or a packet, and a discovery datagram
+	// (unix ms; 0 = never)
+	used, discovered atomic.Int64
+}
+
+// A connection over member relays is closed once it carried no flow or
+// packet for linkRelayedIdle, one that carried discovery only (or nothing)
+// linkDiscoveryIdle after it: its keepalives count as traffic to the member,
+// so the route would be probed every second for as long as it is open, by both
+// ends and over the relay. Setting it up again costs less than ten seconds of
+// that. (Over a direct path keepalives alone cost less than the set-up.)
+const (
+	linkRelayedIdle   = time.Minute
+	linkDiscoveryIdle = 20 * time.Second
+)
+
+func (conn *linkConn) use() { conn.used.Store(time.Now().UnixMilli()) }
+
+func (conn *linkConn) quiet(now time.Time) bool {
+	if conn.streams.Load() > 0 {
+		return false
+	}
+	if used := conn.used.Load(); used != 0 && now.UnixMilli()-used < linkRelayedIdle.Milliseconds() {
+		return false
+	}
+	return now.UnixMilli()-max(conn.since.UnixMilli(), conn.discovered.Load()) >= linkDiscoveryIdle.Milliseconds()
 }
 
 type memberLink struct {
@@ -111,6 +137,7 @@ func newMemberLink(current *network) (*memberLink, error) {
 		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: current.key}}
 	link.assembly.parts, link.assembly.pending = hopMaxParts, hopPending
 	link.discoveryJoins.parts, link.discoveryJoins.pending = discoveryParts, discoveryPending
+	link.warming = make(chan struct{}, discoveryWarming)
 	link.transport = &quic.Transport{Conn: link, StatelessResetKey: statelessResetKey(current.key, "member-link/"+current.id.RoomID.String())}
 	link.listener, err = link.transport.Listen(&tls.Config{Certificates: []tls.Certificate{link.cert}, NextProtos: []string{linkALPN}, ClientAuth: tls.RequireAnyClientCert}, quicListenConfig())
 	if err != nil {
@@ -553,10 +580,10 @@ func (conn *linkConn) track(stream *quic.Stream) {
 }
 
 func (link *memberLink) serveConnection(conn *linkConn) {
-	connection, device := conn.conn, conn.device
+	connection := conn.conn
 	defer connection.CloseWithError(0, "")
 	if connection.ConnectionState().SupportsDatagrams.Remote {
-		go link.receiveDatagrams(connection, device)
+		go link.receiveDatagrams(conn)
 	}
 	ctx := link.ctx
 	for ctx.Err() == nil {
@@ -569,7 +596,7 @@ func (link *memberLink) serveConnection(conn *linkConn) {
 		case link.active <- struct{}{}:
 			go func() {
 				defer func() { <-link.active }()
-				link.serveFlow(ctx, stream, device)
+				link.serveFlow(ctx, stream, conn)
 			}()
 		default:
 			stream.CancelRead(1)
@@ -578,7 +605,8 @@ func (link *memberLink) serveConnection(conn *linkConn) {
 	}
 }
 
-func (link *memberLink) serveFlow(ctx context.Context, stream *quic.Stream, device DeviceID) {
+func (link *memberLink) serveFlow(ctx context.Context, stream *quic.Stream, conn *linkConn) {
+	device := conn.device
 	defer stream.CancelRead(0)
 	defer stream.Close()
 	stream.SetDeadline(time.Now().Add(flowSetupTimeout))
@@ -594,11 +622,13 @@ func (link *memberLink) serveFlow(ctx context.Context, stream *quic.Stream, devi
 		link.servePair(stream, device)
 		return
 	}
+	conn.use()
+	defer conn.use()
 	link.current.serveFlowRequest(ctx, link.manager, &relayFlow{Stream: stream}, device, func() bool { return link.peerOnlineLocked(device) }, request)
 }
 
-// tend closes connections to devices that left the network and spare
-// connections whose streams have all ended.
+// tend closes connections to devices that left the network, spare
+// connections whose streams have all ended and quiet relayed ones.
 func (link *memberLink) tend() {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
@@ -610,7 +640,8 @@ func (link *memberLink) tend() {
 		}
 		link.current.mu.Lock()
 		link.mu.Lock()
-		var closing []*linkConn
+		var closing, quiet []*linkConn
+		now := time.Now()
 		for device, conns := range link.conns {
 			allowed := link.peerAllowedLocked(device)
 			preferred := link.preferredLocked(device)
@@ -624,14 +655,16 @@ func (link *memberLink) tend() {
 					continue
 				}
 				if conn != preferred {
-					now := time.Now().UnixMilli()
-					conn.spareAt.CompareAndSwap(0, now)
-					if conn.streams.Load() <= 0 && now-conn.spareAt.Load() >= 10_000 {
+					conn.spareAt.CompareAndSwap(0, now.UnixMilli())
+					if conn.streams.Load() <= 0 && now.UnixMilli()-conn.spareAt.Load() >= 10_000 {
 						closing = append(closing, conn)
 						continue
 					}
 				} else {
 					conn.spareAt.Store(0)
+				}
+				if conn.quiet(now) {
+					quiet = append(quiet, conn)
 				}
 				kept = append(kept, conn)
 			}
@@ -643,6 +676,11 @@ func (link *memberLink) tend() {
 		}
 		link.mu.Unlock()
 		link.current.mu.Unlock()
+		for _, conn := range quiet {
+			if path, _, _ := link.direct(conn.device); path == nil {
+				closing = append(closing, conn)
+			}
+		}
 		for _, conn := range closing {
 			conn.conn.CloseWithError(0, "")
 		}
@@ -662,6 +700,8 @@ func (link *memberLink) open(ctx context.Context, device DeviceID, kind byte, so
 		stream, err := conn.conn.OpenStreamSync(ctx)
 		if err == nil {
 			conn.track(stream)
+			conn.use()
+			context.AfterFunc(stream.Context(), conn.use)
 			flow, err = openFlowStream(ctx, stream, kind, source, target)
 		}
 		// The connection itself died under the request (the peer no longer
@@ -680,12 +720,14 @@ func (link *memberLink) sendDatagram(ctx context.Context, device DeviceID, packe
 	if err != nil {
 		return err
 	}
+	conn.use()
 	return conn.conn.SendDatagram(packet)
 }
 
 // receiveDatagrams: raw IP packets for the packet link, terminated relay hops
 // (member_relay_terminate.go) and discovery (discovery_link.go).
-func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID) {
+func (link *memberLink) receiveDatagrams(conn *linkConn) {
+	connection, device := conn.conn, conn.device
 	valid := func() bool { return link.peerOnlineLocked(device) }
 	for {
 		packet, err := connection.ReceiveDatagram(connection.Context())
@@ -699,9 +741,11 @@ func (link *memberLink) receiveDatagrams(connection *quic.Conn, device DeviceID)
 			continue
 		}
 		if len(packet) != 0 && packet[0] == discoveryKind {
+			conn.discovered.Store(time.Now().UnixMilli())
 			link.receiveDiscovery(device, packet)
 			continue
 		}
+		conn.use()
 		link.current.receiveDatagram(connection, device, valid, packet)
 	}
 }

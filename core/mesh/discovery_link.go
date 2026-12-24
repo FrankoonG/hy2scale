@@ -31,6 +31,7 @@ const (
 	discoveryEcho       = time.Second            // see discoveryState.echoes
 	discoveryQueueDepth = 32
 	discoveryRetry      = time.Minute // a member no relay led to is tried again after
+	discoveryWarming    = 8           // members whose relayed routes are brought up at a time
 )
 
 // Limits of one network, on both ways discovery takes (packets, then bytes
@@ -203,16 +204,15 @@ func (current *network) sendDiscovery(datagram DiscoveryDatagram, filter Discove
 	now := time.Now()
 	link := current.linkLocked()
 	var relayed []DeviceID
+	relays := sync.OnceValue(link.relaysLocked)
+	rooms := make(map[*discoveryPlane][]Tag)
 	for device := range current.records { // in no order: none is always the one left out
 		if device == current.device || !current.memberLocked(device) {
 			continue
 		}
 		if plane, live := current.peerLocked(device, ""); plane != nil && plane.discovery != nil {
 			if state.fan.AllowN(now, size) {
-				select {
-				case plane.discovery.send <- discoverySend{datagram, live.tag}:
-				default:
-				}
+				rooms[plane.discovery] = append(rooms[plane.discovery], live.tag)
 			}
 			continue
 		}
@@ -223,8 +223,14 @@ func (current *network) sendDiscovery(datagram DiscoveryDatagram, filter Discove
 			if link.peerAllowedLocked(device) && state.fan.AllowN(now, size) {
 				link.queueDiscovery(device, datagram)
 			}
-		} else if link.reachableLocked(device) || link.peerOnlineLocked(device) && link.relayableLocked(device) {
+		} else if link.reachableLocked(device) || link.peerOnlineLocked(device) && link.relayableLocked(device, relays()) {
 			relayed = append(relayed, device)
+		}
+	}
+	for plane, tags := range rooms {
+		select {
+		case plane.send <- discoverySend{datagram, tags, now}:
+		default:
 		}
 	}
 	for _, device := range relayed { // after the others
@@ -267,15 +273,44 @@ type discoveryItem struct {
 	at       time.Time
 }
 
-// relayableLocked: some member reached now relays, so a route to device over
-// it may come up once asked for (relayed routes are not probed while unused).
-func (link *memberLink) relayableLocked(device DeviceID) bool {
-	for _, route := range link.routesLocked(device) {
-		if (route.kind == RouteMember || route.kind == RouteCustom) && len(route.via) != 0 && link.reachableLocked(route.via[0]) {
-			return true
+// relaysLocked: the members reached now that relay for others.
+func (link *memberLink) relaysLocked() (relays []DeviceID) {
+	for device, record := range link.current.records {
+		if record.Relay.Value == "true" && link.reachableLocked(device) {
+			relays = append(relays, device)
 		}
 	}
-	return false
+	return relays
+}
+
+// relayableLocked: a route to device over one of relays, or a custom path,
+// may come up once asked for (relayed routes are not probed while unused).
+func (link *memberLink) relayableLocked(device DeviceID, relays []DeviceID) bool {
+	if slices.ContainsFunc(relays, func(relay DeviceID) bool { return relay != device }) {
+		return true
+	}
+	if len(link.current.cfg.MemberPaths[string(device)].Custom) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(link.routesLocked(device), func(route linkRoute) bool {
+		return route.kind == RouteCustom && len(route.via) != 0 && link.reachableLocked(route.via[0])
+	})
+}
+
+// warmDiscovery brings up a relayed route to device, a few members at a time;
+// tried tells whether its turn came before until.
+func (link *memberLink) warmDiscovery(device DeviceID, until time.Time) (reachable, tried bool) {
+	wait := time.NewTimer(time.Until(until))
+	defer wait.Stop()
+	select {
+	case link.warming <- struct{}{}:
+	case <-wait.C:
+		return false, false
+	case <-link.ctx.Done():
+		return false, false
+	}
+	defer func() { <-link.warming }()
+	return link.warm(link.ctx, device), true
 }
 
 func (link *memberLink) queueDiscovery(device DeviceID, datagram DiscoveryDatagram) {
@@ -327,9 +362,14 @@ func (link *memberLink) runDiscovery(device DeviceID, to *discoveryQueue) {
 			if !ok || !reachable && time.Since(to.noWay) < discoveryRetry {
 				continue
 			}
-			if !reachable && !link.warm(link.ctx, device) {
-				to.noWay = time.Now()
-				continue
+			if !reachable {
+				up, tried := link.warmDiscovery(device, item.at.Add(discoveryStale))
+				if !up {
+					if tried {
+						to.noWay = time.Now()
+					}
+					continue
+				}
 			}
 			ctx, cancel := context.WithTimeout(link.ctx, flowSetupTimeout)
 			conn, err := link.connect(ctx, device)
@@ -340,6 +380,7 @@ func (link *memberLink) runDiscovery(device DeviceID, to *discoveryQueue) {
 			if ok, _ := allowed(); !ok { // it may have taken seconds
 				continue
 			}
+			conn.discovered.Store(time.Now().UnixMilli())
 			conn.sendParts(discoveryKind, item.datagram.join(), link.discoveryID.Add(1), discoveryParts)
 		}
 	}
@@ -388,4 +429,5 @@ type discoveryLink struct {
 	discoveries    map[DeviceID]*discoveryQueue // by member (memberLink.mu)
 	discoveryJoins hopAssemblies
 	discoveryID    atomic.Uint32
+	warming        chan struct{} // discoveryWarming slots
 }

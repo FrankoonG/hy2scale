@@ -183,6 +183,7 @@ func (link *memberLink) runHop(next DeviceID, sender *hopSender) {
 // sendHopDatagram sends env as one or more hop datagrams (blocking while the
 // connection's datagram queue is full: its controller paces the hop).
 func (conn *linkConn) sendHopDatagram(env []byte, id uint32) {
+	conn.use()
 	conn.sendParts(hopDatagram, env, id, hopMaxParts)
 }
 
