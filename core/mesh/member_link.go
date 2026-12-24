@@ -58,31 +58,53 @@ type linkConn struct {
 	hopLimit atomic.Int64           // largest hop datagram it takes (0 = not learned)
 	loss     congestion.LossCounter // packets its controller saw sent and lost (member_stall.go)
 	// when it last carried a flow or a packet, and a discovery datagram
-	// (unix ms; 0 = never)
+	// (unix ms; 0 = never): only the first is use (inUse)
 	used, discovered atomic.Int64
 }
 
-// A connection over member relays is closed once it carried no flow or
-// packet for linkRelayedIdle, one that carried discovery only (or nothing)
-// linkDiscoveryIdle after it: its keepalives count as traffic to the member,
-// so the route would be probed every second for as long as it is open, by both
-// ends and over the relay. Setting it up again costs less than ten seconds of
-// that. (Over a direct path keepalives alone cost less than the set-up.)
-const (
-	linkRelayedIdle   = time.Minute
-	linkDiscoveryIdle = 20 * time.Second
-)
+// linkRelayedIdle: a connection over member relays that carried nothing for
+// this long is closed. While it is open its routes are probed every
+// probeIdleMin-probeIdleMax, by both ends and over the relay: about this long
+// of that costs what setting it up again does. (Over a direct path keepalives
+// alone cost less than the set-up.)
+const linkRelayedIdle = 75 * time.Second
 
 func (conn *linkConn) use() { conn.used.Store(time.Now().UnixMilli()) }
 
 func (conn *linkConn) quiet(now time.Time) bool {
-	if conn.streams.Load() > 0 {
-		return false
+	last := max(conn.since.UnixMilli(), conn.used.Load(), conn.discovered.Load())
+	return conn.streams.Load() <= 0 && now.UnixMilli()-last >= linkRelayedIdle.Milliseconds()
+}
+
+// carriesLocked: conn still vouches for its member: the member proved its key
+// when conn was set up. (Being heard lately is no condition: an idle relayed
+// route is probed seldom.)
+func (link *memberLink) carriesLocked(conn *linkConn) bool {
+	return conn.conn.Context().Err() == nil && link.peerAllowedLocked(conn.device)
+}
+
+// inUse: a connection to device is being set up, has a flow open or carried a
+// packet within probeCarrying. Keepalives and discovery are no use: they must
+// not hold a relayed route on the fast probes. Without a connection the
+// packets written are a handshake's, on the answering side too: its answer
+// needs a route within the handshake's few seconds.
+func (link *memberLink) inUse(device DeviceID, now time.Time) bool {
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if link.dialing[device] != nil {
+		return true
 	}
-	if used := conn.used.Load(); used != 0 && now.UnixMilli()-used < linkRelayedIdle.Milliseconds() {
-		return false
+	open := false
+	for _, conn := range link.conns[device] {
+		if conn.conn.Context().Err() != nil {
+			continue
+		}
+		open = true
+		if conn.streams.Load() > 0 || now.UnixMilli()-conn.used.Load() < probeCarrying.Milliseconds() {
+			return true
+		}
 	}
-	return now.UnixMilli()-max(conn.since.UnixMilli(), conn.discovered.Load()) >= linkDiscoveryIdle.Milliseconds()
+	return !open
 }
 
 type memberLink struct {
@@ -624,7 +646,7 @@ func (link *memberLink) serveFlow(ctx context.Context, stream *quic.Stream, conn
 	}
 	conn.use()
 	defer conn.use()
-	link.current.serveFlowRequest(ctx, link.manager, &relayFlow{Stream: stream}, device, func() bool { return link.peerOnlineLocked(device) }, request)
+	link.current.serveFlowRequest(ctx, link.manager, &relayFlow{Stream: stream}, device, func() bool { return link.carriesLocked(conn) }, request)
 }
 
 // tend closes connections to devices that left the network, spare
@@ -728,13 +750,14 @@ func (link *memberLink) sendDatagram(ctx context.Context, device DeviceID, packe
 // (member_relay_terminate.go) and discovery (discovery_link.go).
 func (link *memberLink) receiveDatagrams(conn *linkConn) {
 	connection, device := conn.conn, conn.device
-	valid := func() bool { return link.peerOnlineLocked(device) }
+	valid := func() bool { return link.carriesLocked(conn) }
 	for {
 		packet, err := connection.ReceiveDatagram(connection.Context())
 		if err != nil {
 			return
 		}
 		if len(packet) != 0 && packet[0] == hopDatagram {
+			conn.use()
 			if env := link.assembly.add(device, packet, time.Now()); len(env) != 0 && (env[0] == envForward || env[0] == envForwarded) {
 				link.receiveEnvelope(linkLine{link: link, hop: device}, device, env)
 			}
@@ -742,7 +765,7 @@ func (link *memberLink) receiveDatagrams(conn *linkConn) {
 		}
 		if len(packet) != 0 && packet[0] == discoveryKind {
 			conn.discovered.Store(time.Now().UnixMilli())
-			link.receiveDiscovery(device, packet)
+			link.receiveDiscovery(device, packet, valid)
 			continue
 		}
 		conn.use()

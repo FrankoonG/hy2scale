@@ -80,11 +80,11 @@ const (
 	probeLostAck  = 3                // probes unanswered: the route is down (after probeLostTime)
 	probeLostTime = 3 * time.Second
 	probeFresh    = 5 * time.Second // a relayed route is usable while acknowledged this recently
-	// a destination written or watched this recently is in use: its routes
-	// are probed at probeFast; otherwise every probeIdleMin-probeIdleMax and
+	// a destination in use (inUse) and written this recently, or watched:
+	// its routes are probed at probeFast; otherwise every probeIdleMin-probeIdleMax and
 	// a relayed route is usable on an answer probeIdleFresh old
 	probeActive    = 3 * time.Second
-	probeCarrying  = 15 * time.Second // the chosen route of a destination written this recently: the fast pace
+	probeCarrying  = 15 * time.Second // the chosen route of one in use, written this recently: the fast pace
 	probeIdleMin   = 5 * time.Second
 	probeIdleMax   = 10 * time.Second
 	probeIdleFresh = 25 * time.Second
@@ -853,11 +853,12 @@ func (link *memberLink) ackProbe(device DeviceID, body []byte, relayed bool) {
 	st.health.answered(now, st.rtt)
 }
 
-// heardRelayed: a packet from device came through a relay within onlineTTL.
+// heardRelayed: a probe or answer from device came through a relay as lately
+// as an idle route is probed.
 func (link *memberLink) heardRelayed(device DeviceID) bool {
 	link.steer.mu.Lock()
 	defer link.steer.mu.Unlock()
-	return time.Since(link.steer.heard[device]) < onlineTTL
+	return time.Since(link.steer.heard[device]) < probeIdleFresh
 }
 
 // warm probes device's routes now and waits (bounded) for one to answer,
@@ -1078,7 +1079,7 @@ func (link *memberLink) steerOnce(now time.Time) {
 	}
 }
 
-func (link *memberLink) planLocked(device DeviceID, now time.Time) steerPlan {
+func (link *memberLink) planLocked(device DeviceID, now time.Time, inUse bool) steerPlan {
 	cfg := link.current.cfg.MemberPaths[string(device)]
 	plan := steerPlan{device: device, routes: link.routesLocked(device), mode: cfg.Mode, pref: preferredOf(cfg), usable: map[string]bool{}}
 	plan.order, _ = orderRoutes(plan.routes, cfg)
@@ -1103,7 +1104,7 @@ func (link *memberLink) planLocked(device DeviceID, now time.Time) steerPlan {
 	// answers while another answered within the last one carries nothing
 	// for now (a line blacked out by turns would otherwise hold the
 	// connection on whichever route went quiet last)
-	if now.Sub(dest.written) < probeActive && now.Sub(freshest) < probeFast+probeFast/2 {
+	if inUse && now.Sub(dest.written) < probeActive && now.Sub(freshest) < probeFast+probeFast/2 {
 		for id, at := range answered {
 			if now.Sub(at) > 2*probeFast+probeFast/2 {
 				plan.usable[id] = false
@@ -1156,8 +1157,9 @@ func (link *memberLink) lastAnswerSteerLocked(device DeviceID, route linkRoute, 
 }
 
 func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
+	inUse := link.inUse(device, now)
 	link.current.mu.Lock()
-	plan := link.planLocked(device, now)
+	plan := link.planLocked(device, now, inUse)
 	link.current.mu.Unlock()
 	usable := func(id string) bool { return plan.usable[id] }
 	link.steer.mu.Lock()
@@ -1172,7 +1174,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 	// probes: direct paths probe themselves; rooms and the chosen, earlier
 	// and best member relays often while the destination is in use (seldom
 	// when idle), the other member relays seldom
-	active := now.Sub(dest.written) < probeActive || now.Sub(dest.watched) < probeActive
+	active := inUse && now.Sub(dest.written) < probeActive || now.Sub(dest.watched) < probeActive
 	ci := slices.Index(plan.order, dest.chosen)
 	var relayed []string
 	for _, route := range plan.routes {
@@ -1210,7 +1212,7 @@ func (link *memberLink) steerDevice(device DeviceID, now time.Time) {
 		// a while after the last write: an outage silences the flow, the side
 		// only answering it (an echo, a download's acknowledgements) has nothing
 		// to write, and would otherwise judge its dark route on an old answer
-		carrying := route.id == dest.chosen && now.Sub(dest.written) < probeCarrying
+		carrying := inUse && route.id == dest.chosen && now.Sub(dest.written) < probeCarrying
 		if interval == probeFast && !active && !carrying {
 			// idle: sparse, like a connection's keepalives; a route stays
 			// usable on an older answer meanwhile

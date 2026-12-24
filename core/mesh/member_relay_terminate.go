@@ -125,7 +125,23 @@ func (link *memberLink) sendHop(next DeviceID, room string, env []byte) bool {
 		link.queueHop(next, env)
 		return true // queued or dropped like a full router queue: no other line
 	}
-	return link.sendLine(next, room, env)
+	if link.sendLine(next, room, env) {
+		return true
+	}
+	if room != "" {
+		return false
+	}
+	// no other line, and the direct path is not verified (it was idle until
+	// now): over it all the same while it is not known to be bad. The packet
+	// may be the only one (a discovery datagram, a probe).
+	path, remote, _ := link.direct(next)
+	if path == nil {
+		return false
+	}
+	path.mu.Lock()
+	healthy := path.healthyLocked(time.Now())
+	path.mu.Unlock()
+	return healthy && link.writeDirect(path, remote, next, env, false)
 }
 
 type hopSender struct {

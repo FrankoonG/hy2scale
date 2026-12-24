@@ -223,7 +223,7 @@ func (current *network) sendDiscovery(datagram DiscoveryDatagram, filter Discove
 			if link.peerAllowedLocked(device) && state.fan.AllowN(now, size) {
 				link.queueDiscovery(device, datagram)
 			}
-		} else if link.reachableLocked(device) || link.peerOnlineLocked(device) && link.relayableLocked(device, relays()) {
+		} else if link.reachableLocked(device) || (link.peerOnlineLocked(device) || current.metLatelyLocked(device)) && link.relayableLocked(device, relays()) {
 			relayed = append(relayed, device)
 		}
 	}
@@ -271,6 +271,17 @@ type discoveryQueue struct {
 type discoveryItem struct {
 	datagram DiscoveryDatagram
 	at       time.Time
+}
+
+// metLatelyLocked: device was present in a public room not long ago. (Its
+// presences come once a minute there, longer than it counts as online.)
+func (current *network) metLatelyLocked(device DeviceID) bool {
+	for _, plane := range current.rooms {
+		if live, ok := plane.presence[device]; ok && plane.public && plane.packets.ctx.Err() == nil && time.Since(live.seen) < publicPresenceStale {
+			return true
+		}
+	}
+	return false
 }
 
 // relaysLocked: the members reached now that relay for others.
@@ -415,13 +426,13 @@ func splitDiscovery(body []byte) (datagram DiscoveryDatagram, ok bool) {
 
 // receiveDiscovery takes one piece from device: the connection's peer, never
 // something the piece says.
-func (link *memberLink) receiveDiscovery(device DeviceID, piece []byte) {
+func (link *memberLink) receiveDiscovery(device DeviceID, piece []byte, validLocked func() bool) {
 	if !link.current.discovery.member(device).pieces.Allow() {
 		return
 	}
 	datagram, ok := splitDiscovery(link.discoveryJoins.add(device, piece, time.Now()))
 	if ok {
-		link.current.takeDiscovery(device, datagram, func() bool { return link.peerOnlineLocked(device) })
+		link.current.takeDiscovery(device, datagram, validLocked)
 	}
 }
 
