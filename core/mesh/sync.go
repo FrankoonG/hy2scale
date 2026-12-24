@@ -396,6 +396,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 	var lastAddrs []string   // the public addresses the last full presence carried
 	fullRepeats := 0         // full presences still to send after a change of them
 	forceRecord := true
+	unsent := 0 // presences in a row that could not be sent
 	if public {
 		publicBusy.Store(plane, &planeBusy{members: make(map[DeviceID]*memberBusy)})
 		defer publicBusy.Delete(plane)
@@ -518,8 +519,13 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		if public || !sent.bare() {
 			message.Public, message.PublicProof = addrs, ed25519.Sign(current.key, publicProof(wireID, tag, millis, addrs))
 		}
-		if !send(message) && !sent.bare() {
-			forceRecord = true // a full presence not sent: the next one is full
+		if send(message) {
+			unsent = 0
+		} else {
+			unsent++
+			if !sent.bare() {
+				forceRecord = true // a full presence not sent: the next one is full
+			}
 		}
 		if assisted, ok := stream.(*memberHelpStream); ok {
 			assisted.check(plane)
@@ -545,6 +551,12 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			delay = plane.publicPresenceDelay(busy || helping, punchingHere, time.Now())
 			if plane.assisted && time.Since(started) >= memberHelpFast {
 				delay = durationBetween(presenceEveryMin, presenceEveryMax)
+			}
+			// one not sent (a slow moment, a relay's limit) is tried again
+			// soon, later each time: nobody here knows this device until then
+			if unsent > 0 {
+				wait := presenceRetry << min(unsent-1, 5)
+				delay = min(delay, durationBetween(wait, 2*wait))
 			}
 		}
 		// between presences on a public plane, member help is still asked
@@ -717,6 +729,7 @@ const (
 	presenceEveryMin  = 5 * time.Second
 	presenceEveryMax  = 10 * time.Second
 	presenceTTL       = 25 * time.Second
+	presenceRetry     = 2 * time.Second // a public presence not sent: again after 1-2 of these, doubled each time
 	presenceAloneMin  = 20 * time.Second // alone in a node room
 	presenceAloneMax  = 30 * time.Second
 	memberHelpFast    = 10 * time.Second // a member-help stream's punching pace lasts this long
