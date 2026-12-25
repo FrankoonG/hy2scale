@@ -67,50 +67,77 @@ func (host *ExitHost) addGateway(address netip.Addr) {
 	}
 }
 
-// readExitHost reads this host's interfaces, and where the system offers
-// them its routes (exit_host_linux.go).
+// readExitHost is this host's networks: those of own, its interfaces'
+// addresses, and where the system offers them its routes (exit_host_linux.go).
 // What cannot be read is left out, never everything refused: on Android an
 // app may read neither (an embedder there gives them with SetExitHost); the
 // fixed ranges and this device's own public addresses are refused anyway.
-func readExitHost() ExitHost {
+func readExitHost(own []netip.Prefix) ExitHost {
 	var host ExitHost
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, addr := range addrs {
-			prefix, err := netip.ParsePrefix(addr.String())
-			if err != nil {
-				continue
-			}
-			host.addAddr(prefix.Addr())
-			host.addPrefix(prefix)
-		}
+	for _, prefix := range own {
+		host.addAddr(prefix.Addr())
+		host.addPrefix(prefix)
 	}
 	_ = readHostRoutes(&host)
 	return host
 }
 
+// hostPrefixes: the interfaces' addresses, each with its network's length.
+func hostPrefixes() (own []netip.Prefix) {
+	addrs, _ := net.InterfaceAddrs()
+	for _, addr := range addrs {
+		if prefix, err := netip.ParsePrefix(addr.String()); err == nil {
+			own = append(own, prefix)
+		}
+	}
+	return own
+}
+
 // systemExitHost caches readExitHost.
 var systemExitHost struct {
 	sync.Mutex
-	at   time.Time
-	host ExitHost
+	at      time.Time // host read
+	checked time.Time // own compared with the interfaces
+	moved   time.Time // own last changed
+	own     []netip.Prefix
+	host    ExitHost
 }
 
-const exitHostTTL = 10 * time.Second
+const (
+	// exitHostTTL: the routes, which can be many, are read again this often...
+	exitHostTTL = 10 * time.Second
+	// exitHostCheck: ...and at once when the interfaces' addresses, looked at
+	// this often, are others: on a network the host just came to, the devices
+	// beside it are refused from then on. For exitHostTTL after such a change
+	// the routes are read every exitHostCheck too: one of the new network may
+	// come after the address (IPv6: a DHCPv6 /128, then the router's prefix).
+	exitHostCheck = time.Second
+)
 
 // currentExitHost: this host's networks, as far as they can be read.
 func currentExitHost() ExitHost {
-	systemExitHost.Lock()
-	defer systemExitHost.Unlock()
-	if systemExitHost.at.IsZero() || time.Since(systemExitHost.at) > exitHostTTL {
-		systemExitHost.host, systemExitHost.at = readExitHost(), time.Now()
+	cache := &systemExitHost
+	cache.Lock()
+	defer cache.Unlock()
+	if !cache.checked.IsZero() && time.Since(cache.checked) < exitHostCheck {
+		return cache.host
 	}
-	return systemExitHost.host
+	own := hostPrefixes()
+	if !slices.Equal(own, cache.own) {
+		cache.moved = time.Now()
+	}
+	if cache.at.IsZero() || time.Since(cache.at) > exitHostTTL || time.Since(cache.moved) < exitHostTTL {
+		cache.own, cache.host, cache.at = own, readExitHost(own), time.Now()
+	}
+	cache.checked = time.Now()
+	return cache.host
 }
 
 // SetExitHost replaces where this device as an exit learns its host's
 // networks (nil: read from the system; an error: what it returned still
-// counts). Every public address this device learned it has (SetPublicAddrs,
-// agreed mappings) is added to what it returns.
+// counts). It is asked for every flow: what it caches must not outlive a move
+// to another network. Every public address this device learned it has
+// (SetPublicAddrs, agreed mappings) is added to what it returns.
 func (manager *Manager) SetExitHost(source func() (ExitHost, error)) {
 	if source == nil {
 		manager.exitHost.Store(nil)
