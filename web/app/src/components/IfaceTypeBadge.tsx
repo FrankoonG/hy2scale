@@ -5,7 +5,7 @@ import type { IfaceEntry } from '@/api/types';
 // sub-interfaces and 'virtual' when the kernel doesn't say.
 export const IFACE_TYPES = [
   'ethernet', 'wlan', 'child', 'bridge', 'bond', 'vlan', 'veth', 'macvlan', 'ipvlan',
-  'tun', 'wireguard', 'vxlan', 'ovs', 'dummy', 'loopback', 'virtual',
+  'tun', 'tap', 'wireguard', 'vxlan', 'ovs', 'dummy', 'loopback', 'virtual',
 ] as const;
 export type IfaceType = (typeof IFACE_TYPES)[number];
 
@@ -17,8 +17,8 @@ export function ifaceType(x: IfaceEntry): IfaceType {
   return 'virtual';
 }
 
-/** Hidden by default: anything that is neither a NIC, one of our sub-interfaces nor a router's WAN / LAN. */
-export const isHiddenIface = (x: IfaceEntry) => x.kind !== 'physical' && x.kind !== 'child' && !x.role;
+/** Show all interfaces (tun, tap, eth1, bridge, wireguard, ...). */
+export const isHiddenIface = (_x: IfaceEntry) => false;
 
 /** Coloured link-type badge shown beside an interface name. */
 export default function IfaceTypeBadge({ iface }: { iface: IfaceEntry }) {
