@@ -101,6 +101,10 @@ type LobbyHooks struct {
 	Notices       func() [][]byte
 	RemovalNotice func(DeviceID) []byte
 	Notice        func([]byte)
+	// Behind: the peer's request names history this device does not have, so
+	// this device's own request is due now, not at the next keepalive (one to
+	// a quiet peer would never be)
+	Behind func(LobbyMessage) bool
 	// ResponderRank: in a retained lobby, this device's turn to answer a
 	// beacon from tag now (0 at once; n after n·historicalFallback, only when
 	// no other member has answered by then; negative: never). One member
@@ -171,6 +175,9 @@ const (
 	historicalReply      = time.Second      // a beacon this soon after ours answers it
 	historicalAnswerOnce = 20 * time.Second // a tag answered this lately is not answered again
 	lobbyRotationRepeat  = 4 * time.Second  // a rotation offer counts while 8 s fresh
+	// least gap between requests sent early for the same history of a peer:
+	// two devices whose histories do not merge must not keep each other going
+	lobbyPullRepeat = 30 * time.Second
 	// a quiet peer (reached another way, hooks.Quiet) is sent packets only
 	// when they change and is kept this long without hearing from it
 	quietIdle = 15 * time.Minute
@@ -190,6 +197,10 @@ type lobbyPeer struct {
 	lastPacket []byte
 	lastSent   time.Time
 	keepalive  time.Duration
+
+	// pulled: the peer's revision this device last asked for early, and when
+	pulled   MembershipHash
+	pulledAt time.Time
 
 	// waiting: the peer's last request, not answered because this device's
 	// membership was being saved: handled again each tick until it is. The
@@ -771,7 +782,13 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					continue
 				}
 				peer.rotation = lobbyRotationOffer{revision: packet.Rotation, seen: stamp}
-				if packet.Message != nil {
+				if message := packet.Message; message != nil {
+					if message.Request && hooks.Behind != nil && hooks.Behind(*message) &&
+						(message.Known != peer.pulled || stamp.Sub(peer.pulledAt) >= lobbyPullRepeat) {
+						peer.pulled, peer.pulledAt = message.Known, stamp
+						clear(peer.lastPacket)
+						peer.lastPacket = nil // sent at the next tick
+					}
 					handle(frame.Sender, peer, *packet.Message, size)
 				}
 			}

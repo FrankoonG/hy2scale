@@ -68,6 +68,7 @@ func (manager *Manager) runRooms(current *network) {
 		enabled, pins := current.cfg.Enabled, current.cfg.DERP
 		wireID := current.dataRoomLocked()
 		now := time.Now()
+		manager.finishLeaveLocked(current, now)
 		scopes := current.rendezvousScopesLocked(now)
 		publicScopes := current.publicScopesLocked(scopes)
 		hints := current.lobbyHintsLocked()

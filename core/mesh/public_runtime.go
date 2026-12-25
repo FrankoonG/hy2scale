@@ -206,10 +206,16 @@ func (current *network) lobbyLiveLocked(peer DeviceID, now time.Time) bool {
 // epoch lobby (lobbyLiveLocked), the epoch lobby and the data room only
 // while some member is not met in a node room.
 func (current *network) publicScopesLocked(scopes []RendezvousScope) []RendezvousScope {
+	now := time.Now()
+	if current.leavingLocked(now) {
+		// only to hand over the entry that says so
+		return slices.DeleteFunc(slices.Clone(scopes), func(scope RendezvousScope) bool {
+			return scope.Invite != (MembershipHash{}) || scope.Mailbox || scope.Historical
+		})
+	}
 	if !current.publicEnabledLocked() || !current.lobbyEnabledLocked() {
 		return nil
 	}
-	now := time.Now()
 	state := current.membership.State()
 	needPeer := false
 	for device := range state.Members {

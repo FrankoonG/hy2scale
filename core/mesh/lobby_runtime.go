@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -86,7 +87,7 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			return message, ok
 		},
 		Handle: func(session *Session, message LobbyMessage) (LobbyMessage, bool) {
-			if message.Removal != nil {
+			if message.Removal != nil && (message.Removal.Change.Kind != MembershipLeave || manager.acceptLobbyLeave(current, session.Peer(), scope, *message.Removal)) {
 				manager.acceptLobbyRemoval(current, session.Peer(), scope, *message.Removal)
 				return LobbyMessage{}, false
 			}
@@ -96,6 +97,15 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			return manager.handleLobby(current, session, scope, message)
 		},
 		Expire: func(now time.Time) { manager.expireLobby(current, now) },
+		Behind: func(message LobbyMessage) bool {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			if message.Removal != nil && !current.takesLeaveLocked(message.Removal.Author, time.Now()) {
+				return false
+			}
+			return current.membershipState.PendingJoin == nil && ValidLobbyTips(message.Known, message.Tips) &&
+				slices.ContainsFunc(message.Tips, func(tip MembershipHash) bool { return !current.membership.knows(tip) })
+		},
 	}
 	if scope.Historical {
 		// one member answers a beacon in a retained lobby: the members this

@@ -114,6 +114,11 @@ func (manager *Manager) lobbyRequest(current *network, session *Session, scope R
 		return LobbyMessage{Removal: notice}, true
 	}
 	message, ok := current.lobbyRequestLocked(session.Peer(), session, scope)
+	if now := time.Now(); ok && current.leavingLocked(now) && current.membership.State().HasMember(session.Peer()) {
+		// a member that has taken it ends the session
+		entry, _ := current.membership.departure(current.device)
+		message.Removal, current.leaveServed = &entry, now
+	}
 	if current.membershipRevision != current.membershipSaved && !current.membershipSaving {
 		manager.refreshMembershipLocked(current)
 	}
@@ -487,6 +492,8 @@ func (manager *Manager) handleLobby(current *network, session *Session, scope Re
 		}
 	} else if err := current.membership.Merge(download.entries); err != nil {
 		return LobbyMessage{}, false
+	} else {
+		manager.rotateAtOnceLocked(current)
 	}
 	merged := current.membership.State()
 	changed := state.Revision != merged.Revision

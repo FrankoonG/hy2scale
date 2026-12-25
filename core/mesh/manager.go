@@ -118,6 +118,8 @@ type network struct {
 	lanesInUse                          []string            // public relays this device uses for the network
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
 	helpRetry                           map[memberHelpRoute]helpRetry // member help that failed, by helper and peer (member_help.go)
+	leaveServed                         time.Time                     // this device last offered its leave to a member (leave.go)
+	leaveHeld                           map[DeviceID]time.Time        // members whose offered leave is left to the creator, since when (leave.go)
 	lobbyLive                           map[DeviceID]time.Time        // last request in a session with the member in the current epoch lobby (public_runtime.go)
 	lobbyLiveFrom                       time.Time                     // when this device first looked (public_runtime.go)
 	packetLink                          *PacketLink
