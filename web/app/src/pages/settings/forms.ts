@@ -49,6 +49,8 @@ export interface SystemValues extends Record<NumKey, string> {
   auto_update_enabled: boolean;
   auto_update_time: string;
   auto_update_from_peers: boolean;
+  allow_local_dest: boolean;
+  block_local_ipv6: boolean;
 }
 
 /** Default time of the daily automatic update (node local time). */
