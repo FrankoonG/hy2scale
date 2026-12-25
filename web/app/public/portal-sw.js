@@ -19,6 +19,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin ||
       url.pathname.includes('/api/') || url.pathname.includes('/sub/') ||
+      url.pathname.endsWith('/portal-manifest.json') || url.pathname.endsWith('/portal-brand-icon') ||
       !STATIC_FILE.test(url.pathname)) return;
 
   event.respondWith(caches.open(CACHE_NAME).then(async (cache) => {

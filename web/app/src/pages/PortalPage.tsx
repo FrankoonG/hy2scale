@@ -12,14 +12,21 @@ type PackageDraft = {
   name: string;
   description: string;
   trafficGB: string;
+  trafficUnlimited: boolean;
   durationDays: string;
+  durationUnlimited: boolean;
+  bandwidthMode: 'inherit' | 'unlimited' | 'limited';
+  rateUpMbps: string;
+  rateDownMbps: string;
   price: string;
   currency: string;
   active: boolean;
 };
 
 const emptyDraft: PackageDraft = {
-  name: '', description: '', trafficGB: '100', durationDays: '30', price: '0.00', currency: 'USD', active: true,
+  name: '', description: '', trafficGB: '100', trafficUnlimited: false,
+  durationDays: '30', durationUnlimited: false, bandwidthMode: 'unlimited',
+  rateUpMbps: '', rateDownMbps: '', price: '0.00', currency: 'USD', active: true,
 };
 const guideProtocols: Record<string, string> = {
   hy2: 'Hysteria2', ss: 'Shadowsocks', trojan: 'Trojan', socks5: 'SOCKS5',
@@ -30,8 +37,13 @@ function packagePayload(draft: PackageDraft): Omit<PortalPackage, 'id'> {
   return {
     name: draft.name.trim(),
     description: draft.description.trim(),
-    traffic_bytes: Number(draft.trafficGB) * GiB,
-    duration_days: Number(draft.durationDays),
+    traffic_bytes: draft.trafficUnlimited ? 0 : Number(draft.trafficGB) * GiB,
+    traffic_unlimited: draft.trafficUnlimited,
+    duration_days: draft.durationUnlimited ? 0 : Number(draft.durationDays),
+    duration_unlimited: draft.durationUnlimited,
+    bandwidth_mode: draft.bandwidthMode,
+    rate_up: draft.bandwidthMode === 'limited' ? Math.round(Number(draft.rateUpMbps || 0) * 125_000) : 0,
+    rate_down: draft.bandwidthMode === 'limited' ? Math.round(Number(draft.rateDownMbps || 0) * 125_000) : 0,
     price_minor: Math.round(Number(draft.price) * 100),
     currency: draft.currency.trim().toUpperCase(),
     active: draft.active,
@@ -40,6 +52,11 @@ function packagePayload(draft: PackageDraft): Omit<PortalPackage, 'id'> {
 
 function formatTraffic(bytes: number) {
   return `${(bytes / GiB).toLocaleString(undefined, { maximumFractionDigits: 2 })} GB`;
+}
+
+function formatRate(bytesPerSecond?: number) {
+  if (!bytesPerSecond) return 'Unlimited';
+  return `${(bytesPerSecond / 125_000).toLocaleString(undefined, { maximumFractionDigits: 2 })} Mbps`;
 }
 
 function formatPrice(minor: number, currency: string) {
@@ -69,6 +86,8 @@ export default function PortalPage() {
   const [savingPackage, setSavingPackage] = useState(false);
   const [loginTitle, setLoginTitle] = useState<string | null>(null);
   const [loginMessage, setLoginMessage] = useState<string | null>(null);
+  const [brandTitle, setBrandTitle] = useState<string | null>(null);
+  const [brandLogo, setBrandLogo] = useState<string | null>(null);
   const [telegramChatID, setTelegramChatID] = useState<string | null>(null);
   const [botToken, setBotToken] = useState('');
   const [clearBotToken, setClearBotToken] = useState(false);
@@ -86,7 +105,7 @@ export default function PortalPage() {
     if (!guidesQ.data) return;
     const next: Record<string, PortalGuide> = {};
     for (const [key, title] of Object.entries(guideProtocols)) {
-      next[key] = guidesQ.data[key] || { title, description: '', instructions: '', link_url: '', link_label: '' };
+      next[key] = guidesQ.data[key] || { title, description: '', instructions: '' };
     }
     setGuides(next);
   }, [guidesQ.data]);
@@ -98,6 +117,8 @@ export default function PortalPage() {
   const portalCertId = certId ?? settings?.portal_cert_id ?? '';
   const portalLoginTitle = loginTitle ?? settings?.portal_login_title ?? '';
   const portalLoginMessage = loginMessage ?? settings?.portal_login_message ?? '';
+  const portalBrandTitle = brandTitle ?? settings?.portal_brand_title ?? '';
+  const portalBrandLogo = brandLogo ?? settings?.portal_brand_logo ?? '';
   const portalTelegramChatID = telegramChatID ?? settings?.portal_telegram_chat_id ?? '';
   const queryError = settingsQ.error || certsQ.error || packagesQ.error || ordersQ.error || guidesQ.error || announcementsQ.error;
   const portalURL = useMemo(() => {
@@ -123,15 +144,54 @@ export default function PortalPage() {
         portal_domain: portalDomain.trim(),
         portal_base_path: portalBasePath.trim(),
         portal_cert_id: portalCertId,
+        portal_brand_title: portalBrandTitle.trim(),
+        ...(brandLogo !== null ? { portal_brand_logo: brandLogo } : {}),
         portal_login_title: portalLoginTitle.trim(),
         portal_login_message: portalLoginMessage.trim(),
       });
       await queryClient.invalidateQueries({ queryKey: ['settings'] });
+      setBrandLogo(null);
       toast.success('Portal settings saved.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const uploadBrandLogo = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/') || file.size > 10 * 1024 * 1024) {
+      toast.error('Choose an image no larger than 10 MB.');
+      return;
+    }
+    try {
+      const image = await createImageBitmap(file);
+      let dataURL: string;
+      try {
+        if (image.width < 1 || image.height < 1) throw new Error('The selected image has invalid dimensions.');
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Could not prepare the logo image.');
+        const scale = Math.min(512 / image.width, 512 / image.height);
+        const width = Math.round(image.width * scale);
+        const height = Math.round(image.height * scale);
+        context.clearRect(0, 0, 512, 512);
+        context.drawImage(image, (512 - width) / 2, (512 - height) / 2, width, height);
+        dataURL = canvas.toDataURL('image/png');
+      } finally {
+        image.close();
+      }
+      if (dataURL.length > 1_398_102) {
+        toast.error('The resized PNG is too large. Choose a simpler logo image.');
+        return;
+      }
+      setBrandLogo(dataURL);
+      toast.success('Logo prepared at 512 × 512 pixels. Save portal settings to publish it.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -218,11 +278,14 @@ export default function PortalPage() {
   const savePackage = async (event: FormEvent) => {
     event.preventDefault();
     const payload = packagePayload(draft);
-    if (!payload.name || !Number.isInteger(payload.traffic_bytes) || payload.traffic_bytes <= 0 ||
-      !Number.isInteger(payload.duration_days) || payload.duration_days <= 0 ||
+    if (!payload.name ||
+      (!payload.traffic_unlimited && (!Number.isInteger(payload.traffic_bytes) || payload.traffic_bytes <= 0)) ||
+      (!payload.duration_unlimited && (!Number.isInteger(payload.duration_days) || payload.duration_days <= 0)) ||
       !Number.isFinite(payload.price_minor) || payload.price_minor < 0 ||
+      (payload.bandwidth_mode === 'limited' && payload.rate_up === 0 && payload.rate_down === 0) ||
+      (payload.bandwidth_mode === 'limited' && (!Number.isFinite(payload.rate_up) || !Number.isFinite(payload.rate_down))) ||
       !/^[A-Z]{3}$/.test(payload.currency)) {
-      toast.error('Enter a package name, valid traffic, duration, price, and 3-letter currency code.');
+      toast.error('Enter a package name, valid limits, price, currency, and at least one speed limit for capped bandwidth.');
       return;
     }
     setSavingPackage(true);
@@ -246,7 +309,12 @@ export default function PortalPage() {
       name: pkg.name,
       description: pkg.description || '',
       trafficGB: String(pkg.traffic_bytes / GiB),
+      trafficUnlimited: !!pkg.traffic_unlimited,
       durationDays: String(pkg.duration_days),
+      durationUnlimited: !!pkg.duration_unlimited,
+      bandwidthMode: pkg.bandwidth_mode || 'inherit',
+      rateUpMbps: pkg.rate_up ? String(+(pkg.rate_up / 125_000).toFixed(3)) : '',
+      rateDownMbps: pkg.rate_down ? String(+(pkg.rate_down / 125_000).toFixed(3)) : '',
       price: (pkg.price_minor / 100).toFixed(2),
       currency: pkg.currency,
       active: pkg.active,
@@ -276,7 +344,7 @@ export default function PortalPage() {
   const reviewOrder = async (order: PortalOrder, status: 'approved' | 'rejected') => {
     const approve = status === 'approved';
     const message = approve
-      ? `Approve ${order.package_name} for ${order.username}? This increases the data allowance for limited accounts and extends the user's expiry date. Confirm payment before approving.`
+      ? `Approve ${order.package_name} for ${order.username}? This applies the package's data, validity, and bandwidth policy. Confirm payment before approving.`
       : `Reject the ${order.package_name} order from ${order.username}?`;
     if (!await confirm({ title: approve ? 'Approve order' : 'Reject order', message, confirmText: approve ? 'Approve and apply' : 'Reject', danger: !approve })) return;
     try {
@@ -291,10 +359,44 @@ export default function PortalPage() {
     }
   };
 
+  const removeOrder = async (order: PortalOrder) => {
+    if (!await confirm({
+      title: 'Delete order history entry',
+      message: `Permanently delete the ${order.package_name} order from ${order.username}? This will not change any package already applied to the user.`,
+      confirmText: 'Delete order',
+      danger: true,
+    })) return;
+    try {
+      await api.deletePortalOrder(order.id);
+      await queryClient.invalidateQueries({ queryKey: ['portalOrders'] });
+      toast.success('Order history entry deleted.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const clearOrderHistory = async () => {
+    const count = ordersQ.data?.length || 0;
+    if (!count || !await confirm({
+      title: 'Clear order history',
+      message: `Permanently delete all ${count} order history entries? Applied user packages will not be changed.`,
+      confirmText: 'Clear history',
+      danger: true,
+    })) return;
+    try {
+      await api.clearPortalOrderHistory();
+      await queryClient.invalidateQueries({ queryKey: ['portalOrders'] });
+      toast.success('Order history cleared.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const packageColumns: Column<PortalPackage>[] = [
     { key: 'name', title: 'Package', render: (pkg) => <><strong>{pkg.name}</strong>{pkg.description && <div className="cell-small text-muted">{pkg.description}</div>}</> },
-    { key: 'traffic', title: 'Traffic', render: (pkg) => formatTraffic(pkg.traffic_bytes) },
-    { key: 'duration', title: 'Duration', render: (pkg) => `${pkg.duration_days} days` },
+    { key: 'traffic', title: 'Traffic', render: (pkg) => pkg.traffic_unlimited ? 'Unlimited' : formatTraffic(pkg.traffic_bytes) },
+    { key: 'duration', title: 'Duration', render: (pkg) => pkg.duration_unlimited ? 'Unlimited' : `${pkg.duration_days} days` },
+    { key: 'bandwidth', title: 'Bandwidth', render: (pkg) => pkg.bandwidth_mode === 'limited' ? `↑ ${formatRate(pkg.rate_up)} / ↓ ${formatRate(pkg.rate_down)}` : pkg.bandwidth_mode === 'unlimited' ? 'Unlimited' : 'Keep account limit' },
     { key: 'price', title: 'Price', render: (pkg) => formatPrice(pkg.price_minor, pkg.currency) },
     { key: 'status', title: 'Status', render: (pkg) => <Badge variant={pkg.active ? 'green' : 'muted'}>{pkg.active ? 'Active' : 'Hidden'}</Badge> },
     { key: 'actions', title: 'Actions', render: (pkg) => <><Button size="sm" onClick={() => editPackage(pkg)}>Edit</Button>{' '}<Button size="sm" variant="danger" onClick={() => removePackage(pkg)}>Delete</Button></> },
@@ -303,10 +405,10 @@ export default function PortalPage() {
   const orderColumns: Column<PortalOrder>[] = [
     { key: 'username', title: 'User', render: (order) => order.username },
     { key: 'package', title: 'Package', render: (order) => order.package_name },
-    { key: 'details', title: 'Package details', render: (order) => `${formatTraffic(order.traffic_bytes)} · ${order.duration_days} days · ${formatPrice(order.price_minor, order.currency)}` },
+    { key: 'details', title: 'Package details', render: (order) => `${order.traffic_unlimited ? 'Unlimited data' : formatTraffic(order.traffic_bytes)} · ${order.duration_unlimited ? 'Unlimited validity' : `${order.duration_days} days`} · ${order.bandwidth_mode === 'limited' ? `↑ ${formatRate(order.rate_up)} / ↓ ${formatRate(order.rate_down)}` : order.bandwidth_mode === 'unlimited' ? 'Unlimited bandwidth' : 'Keep account speed'} · ${formatPrice(order.price_minor, order.currency)}` },
     { key: 'created', title: 'Requested', render: (order) => new Date(order.created_at).toLocaleString() },
     { key: 'status', title: 'Status', render: (order) => <Badge variant={order.status === 'approved' ? 'green' : order.status === 'rejected' ? 'red' : 'orange'}>{order.status}</Badge> },
-    { key: 'actions', title: 'Actions', render: (order) => order.status === 'pending' ? <><Button size="sm" variant="success" onClick={() => reviewOrder(order, 'approved')}>Approve</Button>{' '}<Button size="sm" variant="danger" onClick={() => reviewOrder(order, 'rejected')}>Reject</Button></> : '—' },
+    { key: 'actions', title: 'Actions', render: (order) => <>{order.status === 'pending' && <><Button size="sm" variant="success" onClick={() => reviewOrder(order, 'approved')}>Approve</Button>{' '}<Button size="sm" variant="danger" onClick={() => reviewOrder(order, 'rejected')}>Reject</Button>{' '}</>}<Button size="sm" variant="danger" onClick={() => removeOrder(order)}>Delete</Button></> },
   ];
 
   return (
@@ -345,14 +447,28 @@ export default function PortalPage() {
 
       <Card title="Customer login page">
         <FormStack maxWidth={760}>
-          <p className="text-muted">Customize the title and message shown before customers sign in. Leave either field blank to use the default text.</p>
+          <p className="text-muted">Customize the portal brand, PWA name, copyright name, browser title, and customer login page.</p>
+          <FormGroup label="Brand title" hint="Used in the portal browser title, PWA name, and login-page footer.">
+            <Input maxLength={80} value={portalBrandTitle} onChange={(event) => setBrandTitle(event.target.value)} placeholder="Customer Portal" />
+          </FormGroup>
+          <FormGroup label="Portal logo" hint="Upload an image; it will be centered on a transparent 512 × 512 PNG icon for the portal and PWA.">
+            <div className="portal-brand-editor">
+              {portalBrandLogo ? <img src={portalBrandLogo} alt="Portal brand preview" width={96} height={96} /> : <span className="text-muted">No logo uploaded</span>}
+              <Input type="file" accept="image/*" onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (file) void uploadBrandLogo(file);
+                event.currentTarget.value = '';
+              }} />
+              {portalBrandLogo && <Button type="button" variant="danger" onClick={() => setBrandLogo('')}>Remove logo</Button>}
+            </div>
+          </FormGroup>
           <FormGroup label="Login title">
             <Input maxLength={100} value={portalLoginTitle} onChange={(event) => setLoginTitle(event.target.value)} placeholder="Customer Portal" />
           </FormGroup>
           <FormGroup label="Login message">
             <Textarea rows={3} maxLength={1000} value={portalLoginMessage} onChange={(event) => setLoginMessage(event.target.value)} placeholder="Sign in with the username and password provided for your service account." />
           </FormGroup>
-          <Button variant="primary" onClick={saveSettings} loading={savingSettings}>Save login page</Button>
+          <Button variant="primary" onClick={saveSettings} loading={savingSettings}>Save branding and login page</Button>
         </FormStack>
       </Card>
 
@@ -390,7 +506,7 @@ export default function PortalPage() {
         <FormStack maxWidth={900}>
           <p className="text-muted">Guides appear only when the matching service is enabled and allowed for that customer.</p>
           {Object.entries(guideProtocols).map(([key, protocol]) => {
-            const guide = guides[key] || { title: protocol, description: '', instructions: '', link_url: '', link_label: '' };
+            const guide = guides[key] || { title: protocol, description: '', instructions: '' };
             return (
               <section className="portal-admin-guide" key={key}>
                 <h3>{protocol}</h3>
@@ -400,12 +516,6 @@ export default function PortalPage() {
                   </FormGroup>
                   <FormGroup label="Description">
                     <Input value={guide.description || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, description: event.target.value } })} />
-                  </FormGroup>
-                  <FormGroup label="Connection link URL">
-                    <Input value={guide.link_url || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, link_url: event.target.value } })} placeholder="https://" />
-                  </FormGroup>
-                  <FormGroup label="Connection link label">
-                    <Input value={guide.link_label || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, link_label: event.target.value } })} placeholder="Download configuration" />
                   </FormGroup>
                 </FormGrid>
                 <FormGroup label="Setup instructions">
@@ -464,12 +574,24 @@ export default function PortalPage() {
               </FormGroup>
             </FormGrid>
             <FormGrid>
-              <FormGroup label="Traffic allowance (GB)" required>
-                <Input type="number" min="1" max="10000" step="1" required value={draft.trafficGB} onChange={(event) => setDraft({ ...draft, trafficGB: event.target.value })} />
+              <FormGroup label="Unlimited traffic">
+                <Toggle checked={draft.trafficUnlimited} onChange={(event) => setDraft({ ...draft, trafficUnlimited: event.target.checked })} />
               </FormGroup>
-              <FormGroup label="Validity (days)" required>
-                <Input type="number" min="1" max="3650" step="1" required value={draft.durationDays} onChange={(event) => setDraft({ ...draft, durationDays: event.target.value })} />
+              {!draft.trafficUnlimited && (
+                <FormGroup label="Traffic allowance (GB)" required>
+                  <Input type="number" min="1" max="10000" step="1" required value={draft.trafficGB} onChange={(event) => setDraft({ ...draft, trafficGB: event.target.value })} />
+                </FormGroup>
+              )}
+              <FormGroup label="Unlimited validity">
+                <Toggle checked={draft.durationUnlimited} onChange={(event) => setDraft({ ...draft, durationUnlimited: event.target.checked })} />
               </FormGroup>
+              {!draft.durationUnlimited && (
+                <FormGroup label="Validity (days)" required>
+                  <Input type="number" min="1" max="3650" step="1" required value={draft.durationDays} onChange={(event) => setDraft({ ...draft, durationDays: event.target.value })} />
+                </FormGroup>
+              )}
+            </FormGrid>
+            <FormGrid>
               <FormGroup label="Price" required hint="Enter a decimal amount; stored to two decimal places.">
                 <Input type="number" min="0" step="0.01" required value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} />
               </FormGroup>
@@ -477,6 +599,27 @@ export default function PortalPage() {
                 <Input required minLength={3} maxLength={3} value={draft.currency} onChange={(event) => setDraft({ ...draft, currency: event.target.value.toUpperCase() })} />
               </FormGroup>
             </FormGrid>
+            <FormGroup label="Bandwidth policy" hint="Unlimited removes per-user speed caps; Keep account limit preserves the current limits.">
+              <Select
+                value={draft.bandwidthMode}
+                onChange={(event) => setDraft({ ...draft, bandwidthMode: event.target.value as PackageDraft['bandwidthMode'] })}
+                options={[
+                  { value: 'unlimited', label: 'Unlimited bandwidth' },
+                  { value: 'limited', label: 'Set upload/download limits' },
+                  { value: 'inherit', label: 'Keep account limit' },
+                ]}
+              />
+            </FormGroup>
+            {draft.bandwidthMode === 'limited' && (
+              <FormGrid>
+                <FormGroup label="Upload limit (Mbps)" hint="Enter 0 for unlimited upload.">
+                  <Input type="number" min="0" step="0.1" value={draft.rateUpMbps} onChange={(event) => setDraft({ ...draft, rateUpMbps: event.target.value })} />
+                </FormGroup>
+                <FormGroup label="Download limit (Mbps)" hint="Enter 0 for unlimited download.">
+                  <Input type="number" min="0" step="0.1" value={draft.rateDownMbps} onChange={(event) => setDraft({ ...draft, rateDownMbps: event.target.value })} />
+                </FormGroup>
+              </FormGrid>
+            )}
             <FormGroup label="Visible in customer portal">
               <Toggle checked={draft.active} onChange={(event) => setDraft({ ...draft, active: event.target.checked })} />
             </FormGroup>
@@ -489,6 +632,9 @@ export default function PortalPage() {
       </Card>
 
       <Card title="Customer orders" count={ordersQ.data?.length || 0} noPadding>
+        <div className="portal-order-tools">
+          <Button variant="danger" onClick={clearOrderHistory} disabled={!ordersQ.data?.length}>Clear order history</Button>
+        </div>
         <Table id="portal-orders" columns={orderColumns} data={ordersQ.data || []} rowKey={(order) => order.id} emptyText="No customer orders yet." />
       </Card>
     </div>

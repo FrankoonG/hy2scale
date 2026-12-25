@@ -287,6 +287,11 @@ func (s *Server) getIKEv2Config(w http.ResponseWriter, r *http.Request) {
 		result["mtu"] = cfg.IKEv2.MTU
 		result["disable_ipv6"] = cfg.IKEv2.DisableIPv6
 		result["compat_preset"] = orDefault(cfg.IKEv2.CompatPreset, "all")
+		devices := cfg.IKEv2.CompatDevices
+		if devices == nil {
+			devices = defaultIKEv2CompatDevices(cfg.IKEv2.CompatPreset)
+		}
+		result["compat_devices"] = devices
 		result["ike_enc"] = cfg.IKEv2.IKEEnc
 		result["ike_integ"] = cfg.IKEv2.IKEInteg
 		result["ike_prf"] = cfg.IKEv2.IKEPRF
@@ -317,6 +322,7 @@ func (s *Server) getIKEv2Config(w http.ResponseWriter, r *http.Request) {
 		result["mtu"] = 1400
 		result["disable_ipv6"] = false
 		result["compat_preset"] = "all"
+		result["compat_devices"] = []string{"android", "windows", "ios"}
 		result["ike_enc"] = []string{}
 		result["ike_integ"] = []string{}
 		result["ike_prf"] = []string{}
@@ -335,6 +341,19 @@ func (s *Server) getIKEv2Config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, result)
 }
 
+func defaultIKEv2CompatDevices(preset string) []string {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "windows":
+		return []string{"windows"}
+	case "apple":
+		return []string{"ios"}
+	case "custom":
+		return []string{}
+	default:
+		return []string{"android", "windows", "ios"}
+	}
+}
+
 func (s *Server) updateIKEv2Config(w http.ResponseWriter, r *http.Request) {
 	var ikev2 app.IKEv2Config
 	if err := json.NewDecoder(r.Body).Decode(&ikev2); err != nil {
@@ -344,6 +363,27 @@ func (s *Server) updateIKEv2Config(w http.ResponseWriter, r *http.Request) {
 	if ikev2.Mode != "mschapv2" && ikev2.Mode != "psk" {
 		http.Error(w, "mode must be 'mschapv2' or 'psk'", 400)
 		return
+	}
+	if ikev2.CompatDevices != nil {
+		allowed := map[string]bool{"android": true, "windows": true, "ios": true}
+		selected := make([]string, 0, len(ikev2.CompatDevices))
+		seen := make(map[string]bool, len(ikev2.CompatDevices))
+		for _, device := range ikev2.CompatDevices {
+			device = strings.ToLower(strings.TrimSpace(device))
+			if !allowed[device] {
+				http.Error(w, "compat_devices may contain only android, windows, and ios", 400)
+				return
+			}
+			if !seen[device] {
+				seen[device] = true
+				selected = append(selected, device)
+			}
+		}
+		if len(selected) == 0 && strings.ToLower(strings.TrimSpace(ikev2.CompatPreset)) != "custom" {
+			http.Error(w, "select at least one IKEv2 compatibility device", 400)
+			return
+		}
+		ikev2.CompatDevices = selected
 	}
 	if !exitIface(w, ikev2.DefaultExit, ikev2.DefaultExitPaths, ikev2.DefaultExitIface) {
 		return

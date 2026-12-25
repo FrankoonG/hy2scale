@@ -93,7 +93,7 @@ export default function IKEv2Tab() {
   const [mtu, setMtu] = useState('1400');
   const [exitPath, setExitPath] = useState<ExitPathValue>({ paths: [''], mode: '' });
   const [exitPolicy, setExitPolicy] = useState('');
-  const [compatPreset, setCompatPreset] = useState<'all' | 'modern' | 'windows' | 'apple' | 'custom'>('all');
+  const [compatDevices, setCompatDevices] = useState<('android' | 'windows' | 'ios')[]>(['android', 'windows', 'ios']);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [ikeEnc, setIkeEnc] = useState<string[]>([]);
   const [ikePrf, setIkePrf] = useState<string[]>([]);
@@ -127,7 +127,8 @@ export default function IKEv2Tab() {
       setMtu(String(ikev2.mtu || 1400));
       setExitPath(apiToExitPath(ikev2.default_exit, ikev2.default_exit_paths, ikev2.default_exit_mode, ikev2.default_exit_quality, ikev2.default_exit_iface, ikev2.default_exit_expand));
       setExitPolicy(ikev2.default_exit_policy || '');
-      setCompatPreset((ikev2.compat_preset as any) || 'all');
+      setCompatDevices((ikev2.compat_devices || ['android', 'windows', 'ios'])
+        .filter((device): device is 'android' | 'windows' | 'ios' => ['android', 'windows', 'ios'].includes(device)));
       setIkeEnc(ikev2.ike_enc || []);
       setIkePrf(ikev2.ike_prf || []);
       setIkeInteg(ikev2.ike_integ || []);
@@ -145,8 +146,17 @@ export default function IKEv2Tab() {
   });
 
   const toggleItem = (list: string[], setter: (v: string[]) => void, id: string) => {
-    setCompatPreset('custom');
     setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  };
+
+  const toggleCompatDevice = (device: 'android' | 'windows' | 'ios') => {
+    if (compatDevices.includes(device) && compatDevices.length === 1) {
+      toast.error('Select at least one compatibility profile.');
+      return;
+    }
+    setCompatDevices(compatDevices.includes(device)
+      ? compatDevices.filter((item) => item !== device)
+      : [...compatDevices, device]);
   };
 
   const handleSave = async () => {
@@ -161,13 +171,14 @@ export default function IKEv2Tab() {
         enabled, mode, pool, pool6: pool6.trim(), disable_ipv6: disableIPv6,
         cert_id: certId, psk, local_id: localId, remote_id: remoteId.trim(), psk_user_mode: pskUserMode,
         mtu: parseInt(mtu) || 1400,
-        compat_preset: compatPreset,
-        ike_enc: compatPreset === 'custom' ? ikeEnc : [],
-        ike_prf: compatPreset === 'custom' ? ikePrf : [],
-        ike_integ: compatPreset === 'custom' ? ikeInteg : [],
-        ike_dh: compatPreset === 'custom' ? ikeDh : [],
-        esp_enc: compatPreset === 'custom' ? espEnc : [],
-        esp_integ: compatPreset === 'custom' ? espInteg : [],
+        compat_preset: compatDevices.length ? 'all' : 'custom',
+        compat_devices: compatDevices,
+        ike_enc: ikeEnc,
+        ike_prf: ikePrf,
+        ike_integ: ikeInteg,
+        ike_dh: ikeDh,
+        esp_enc: espEnc,
+        esp_integ: espInteg,
         allow_legacy: allowLegacy,
         esn,
         mobike,
@@ -274,18 +285,15 @@ export default function IKEv2Tab() {
 
         <SectionDivider>Encryption &amp; Device Compatibility</SectionDivider>
         <FormGrid>
-          <FormGroup label="Compatibility Preset" hint="Tunes accepted IKE/ESP suites for Android, iOS, macOS, Windows, and Linux clients">
-            <Select
-              value={compatPreset}
-              onChange={(e) => setCompatPreset(e.target.value as any)}
-              options={[
-                { value: 'all', label: 'All Devices (Max Compatibility)' },
-                { value: 'modern', label: 'Modern AEAD Only (GCM / ChaCha20)' },
-                { value: 'windows', label: 'Windows Optimized' },
-                { value: 'apple', label: 'Apple (iOS / macOS) Optimized' },
-                { value: 'custom', label: 'Custom Algorithms' },
-              ]}
-            />
+          <FormGroup label="Compatibility profiles" hint="The selected device suites are combined. Use Advanced Crypto below to further restrict algorithms.">
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+              {(['android', 'windows', 'ios'] as const).map((device) => (
+                <label key={device} style={{ display: 'inline-flex', alignItems: 'center', gap: 7, textTransform: 'capitalize' }}>
+                  <input type="checkbox" checked={compatDevices.includes(device)} onChange={() => toggleCompatDevice(device)} />
+                  {device === 'ios' ? 'iOS' : device}
+                </label>
+              ))}
+            </div>
           </FormGroup>
           <FormGroup label="Allow Legacy (SHA1 / MODP-1024)" hint="Enable for older Windows/Android clients">
             <Toggle checked={allowLegacy} onChange={(e) => setAllowLegacy(e.target.checked)} />

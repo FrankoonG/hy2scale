@@ -180,6 +180,8 @@ type Config struct {
 	PortalCertID   string `yaml:"portal_cert_id,omitempty" json:"portal_cert_id,omitempty"`
 	PortalPackages []PortalPackage `yaml:"portal_packages,omitempty" json:"portal_packages,omitempty"`
 	PortalOrders   []PortalOrder   `yaml:"portal_orders,omitempty" json:"portal_orders,omitempty"`
+	PortalBrandTitle   string `yaml:"portal_brand_title,omitempty" json:"portal_brand_title,omitempty"`
+	PortalBrandLogo    string `yaml:"portal_brand_logo,omitempty" json:"portal_brand_logo,omitempty"`
 	PortalLoginTitle   string `yaml:"portal_login_title,omitempty" json:"portal_login_title,omitempty"`
 	PortalLoginMessage string `yaml:"portal_login_message,omitempty" json:"portal_login_message,omitempty"`
 	PortalGuides       map[string]PortalServiceGuide `yaml:"portal_guides,omitempty" json:"portal_guides,omitempty"`
@@ -1160,11 +1162,19 @@ func (a *App) ReviewPortalOrder(orderID, status string) error {
 				reviewErr = fmt.Errorf("portal orders cannot be applied to node access users")
 				return
 			}
-			if order.TrafficBytes <= 0 || order.DurationDays <= 0 {
+			if (!order.TrafficUnlimited && order.TrafficBytes <= 0) ||
+				(!order.DurationUnlimited && order.DurationDays <= 0) {
 				reviewErr = fmt.Errorf("portal order has invalid package values")
 				return
 			}
-			if u.TrafficLimit > 0 {
+			if order.BandwidthMode != "" && order.BandwidthMode != "inherit" &&
+				order.BandwidthMode != "unlimited" && order.BandwidthMode != "limited" {
+				reviewErr = fmt.Errorf("portal order has invalid bandwidth policy")
+				return
+			}
+			if order.TrafficUnlimited {
+				u.TrafficLimit = 0
+			} else if u.TrafficLimit > 0 {
 				maxInt64 := int64(^uint64(0) >> 1)
 				if u.TrafficLimit > maxInt64-order.TrafficBytes {
 					reviewErr = fmt.Errorf("traffic limit would overflow")
@@ -1173,18 +1183,34 @@ func (a *App) ReviewPortalOrder(orderID, status string) error {
 				u.TrafficLimit += order.TrafficBytes
 			}
 
-			expiryBase := time.Now()
-			if u.ExpiryDate != "" {
-				expiry, parseErr := time.ParseInLocation("2006-01-02", u.ExpiryDate, time.Local)
-				if parseErr != nil {
-					reviewErr = fmt.Errorf("user has an invalid expiry date")
+			if order.DurationUnlimited {
+				u.ExpiryDate = ""
+			} else {
+				expiryBase := time.Now()
+				if u.ExpiryDate != "" {
+					expiry, parseErr := time.ParseInLocation("2006-01-02", u.ExpiryDate, time.Local)
+					if parseErr != nil {
+						reviewErr = fmt.Errorf("user has an invalid expiry date")
+						return
+					}
+					if expiry.After(expiryBase) {
+						expiryBase = expiry
+					}
+				}
+				u.ExpiryDate = expiryBase.AddDate(0, 0, order.DurationDays).Format("2006-01-02")
+			}
+			switch order.BandwidthMode {
+			case "limited":
+				if order.RateUp < 0 || order.RateDown < 0 || order.RateUp == 0 && order.RateDown == 0 {
+					reviewErr = fmt.Errorf("portal order has invalid bandwidth limits")
 					return
 				}
-				if expiry.After(expiryBase) {
-					expiryBase = expiry
-				}
+				u.RateUp = order.RateUp
+				u.RateDown = order.RateDown
+			case "unlimited":
+				u.RateUp = 0
+				u.RateDown = 0
 			}
-			u.ExpiryDate = expiryBase.AddDate(0, 0, order.DurationDays).Format("2006-01-02")
 			if u.Shared != nil {
 				a.sharedStamp(&c.Users[userIndex], &u, false)
 				sharedGID = u.Shared.GID
@@ -1209,6 +1235,32 @@ func (a *App) ReviewPortalOrder(orderID, status string) error {
 		}
 	}
 	return nil
+}
+
+func (a *App) DeletePortalOrder(orderID string) error {
+	found := false
+	err := a.store.Update(func(c *Config) {
+		for i := range c.PortalOrders {
+			if c.PortalOrders[i].ID == orderID {
+				c.PortalOrders = append(c.PortalOrders[:i], c.PortalOrders[i+1:]...)
+				found = true
+				return
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("portal order not found")
+	}
+	return nil
+}
+
+func (a *App) ClearPortalOrderHistory() error {
+	return a.store.Update(func(c *Config) {
+		c.PortalOrders = nil
+	})
 }
 
 func (a *App) RemoveUser(id string) error {

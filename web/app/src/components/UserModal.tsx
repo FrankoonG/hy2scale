@@ -55,9 +55,11 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   const [password, setPassword] = useState('');
   const [kind, setKind] = useState<UserKind>('group');
   const [rows, setRows] = useState<PasswordRow[]>([]);
-  // proxyDisabled tracked as a Set for O(1) membership tests; the backend
-  // stores it as a string[]. Empty set → user authenticates on every proxy.
-  const [proxyDisabled, setProxyDisabled] = useState<Set<string>>(new Set());
+  // New accounts start with every protocol disabled; administrators opt in
+  // only the services each account should use.
+  const [proxyDisabled, setProxyDisabled] = useState<Set<string>>(
+    () => new Set(PROXY_REGISTRY.map((protocol) => protocol.key)),
+  );
   const [exitPath, setExitPath] = useState<ExitPathValue>({ paths: [''], mode: '' });
   const [trafficLimit, setTrafficLimit] = useState<SizeValue>(sizeToForm(0));
   const [rateUp, setRateUp] = useState<RateValue>(rateToForm(0));
@@ -82,7 +84,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
     setLimitsOpen(false);
     if (!editing) {
       setUsername(''); setPassword(''); setKind('group'); setRows([]);
-      setProxyDisabled(new Set());
+      setProxyDisabled(new Set(PROXY_REGISTRY.map((protocol) => protocol.key)));
       setExitPath({ paths: [''], mode: '' });
       setTrafficLimit(sizeToForm(0)); setExpiryDate('');
       setMaxDevices('0'); setDeviceMode('ip');
@@ -201,9 +203,8 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   const title = editing ? t('users.editPrefix', { name: username }) : t('users.addTitle');
 
   const protocolsOn = PROXY_REGISTRY.filter((p) => !proxyDisabled.has(p.key)).map((p) => p.key);
-  // at least one protocol stays on
   const setProtocols = (on: string[]) => {
-    if (on.length) setProxyDisabled(new Set(PROXY_REGISTRY.map((p) => p.key).filter((k) => !on.includes(k))));
+    setProxyDisabled(new Set(PROXY_REGISTRY.map((p) => p.key).filter((k) => !on.includes(k))));
   };
   // the subscription name preview's sample entry
   const firstPolicy = kind === 'policy' && rows[0]?.policy ? sets.find((x) => x.id === rows[0].policy)?.name ?? rows[0].policy : '';

@@ -269,6 +269,10 @@ export const updatePortalPackage = (id: string, data: Omit<PortalPackage, 'id'>)
 export const deletePortalPackage = (id: string) =>
   api(`/portal/packages/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const getPortalOrders = () => api<PortalOrder[]>('/portal/orders');
+export const deletePortalOrder = (id: string) =>
+  api(`/portal/orders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const clearPortalOrderHistory = () =>
+  api('/portal/orders', { method: 'DELETE' });
 export const reviewPortalOrder = (id: string, status: 'approved' | 'rejected') =>
   api(`/portal/orders/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ status }) });
 export const getPortalGuides = () => api<Record<string, PortalGuide>>('/portal/guides');

@@ -370,6 +370,7 @@ export interface IKEv2Config {
   mtu: number;
   disable_ipv6?: boolean;
   compat_preset?: 'all' | 'modern' | 'windows' | 'apple' | 'custom';
+  compat_devices?: ('android' | 'windows' | 'ios')[];
   ike_enc?: string[];
   ike_integ?: string[];
   ike_prf?: string[];
@@ -501,6 +502,8 @@ export interface UISettings {
   portal_cert_id?: string;
   portal_login_title?: string;
   portal_login_message?: string;
+  portal_brand_title?: string;
+  portal_brand_logo?: string;
   portal_telegram_token?: string;
   portal_telegram_clear_token?: boolean;
   portal_telegram_chat_id?: string;
@@ -551,7 +554,12 @@ export interface PortalPackage {
   name: string;
   description?: string;
   traffic_bytes: number;
+  traffic_unlimited?: boolean;
   duration_days: number;
+  duration_unlimited?: boolean;
+  bandwidth_mode?: 'inherit' | 'unlimited' | 'limited';
+  rate_up?: number;
+  rate_down?: number;
   price_minor: number;
   currency: string;
   active: boolean;
@@ -564,7 +572,12 @@ export interface PortalOrder {
   package_id: string;
   package_name: string;
   traffic_bytes: number;
+  traffic_unlimited?: boolean;
   duration_days: number;
+  duration_unlimited?: boolean;
+  bandwidth_mode?: 'inherit' | 'unlimited' | 'limited';
+  rate_up?: number;
+  rate_down?: number;
   price_minor: number;
   currency: string;
   status: 'pending' | 'approved' | 'rejected';
@@ -576,8 +589,6 @@ export interface PortalGuide {
   title: string;
   description?: string;
   instructions?: string;
-  link_url?: string;
-  link_label?: string;
 }
 
 export interface PortalAnnouncement {

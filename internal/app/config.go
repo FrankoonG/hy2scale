@@ -118,7 +118,12 @@ type PortalPackage struct {
 	Name         string `yaml:"name" json:"name"`
 	Description  string `yaml:"description,omitempty" json:"description,omitempty"`
 	TrafficBytes int64  `yaml:"traffic_bytes" json:"traffic_bytes"`
+	TrafficUnlimited bool `yaml:"traffic_unlimited,omitempty" json:"traffic_unlimited,omitempty"`
 	DurationDays int    `yaml:"duration_days" json:"duration_days"`
+	DurationUnlimited bool `yaml:"duration_unlimited,omitempty" json:"duration_unlimited,omitempty"`
+	BandwidthMode string `yaml:"bandwidth_mode,omitempty" json:"bandwidth_mode,omitempty"`
+	RateUp int64 `yaml:"rate_up,omitempty" json:"rate_up,omitempty"`
+	RateDown int64 `yaml:"rate_down,omitempty" json:"rate_down,omitempty"`
 	PriceMinor   int64  `yaml:"price_minor" json:"price_minor"`
 	Currency     string `yaml:"currency" json:"currency"`
 	Active       bool   `yaml:"active" json:"active"`
@@ -131,7 +136,12 @@ type PortalOrder struct {
 	PackageID    string `yaml:"package_id" json:"package_id"`
 	PackageName  string `yaml:"package_name" json:"package_name"`
 	TrafficBytes int64  `yaml:"traffic_bytes" json:"traffic_bytes"`
+	TrafficUnlimited bool `yaml:"traffic_unlimited,omitempty" json:"traffic_unlimited,omitempty"`
 	DurationDays int    `yaml:"duration_days" json:"duration_days"`
+	DurationUnlimited bool `yaml:"duration_unlimited,omitempty" json:"duration_unlimited,omitempty"`
+	BandwidthMode string `yaml:"bandwidth_mode,omitempty" json:"bandwidth_mode,omitempty"`
+	RateUp int64 `yaml:"rate_up,omitempty" json:"rate_up,omitempty"`
+	RateDown int64 `yaml:"rate_down,omitempty" json:"rate_down,omitempty"`
 	PriceMinor   int64  `yaml:"price_minor" json:"price_minor"`
 	Currency     string `yaml:"currency" json:"currency"`
 	Status       string `yaml:"status" json:"status"`

@@ -17,16 +17,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html"
 	"io/fs"
 	"log"
 	"mime"
 	"net"
 	"net/http"
-	"path"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -48,8 +50,11 @@ const (
 type portalSession struct {
 	userID   string
 	username string
+	credential string
 	expires  time.Time
 }
+
+type portalCredentialContextKey struct{}
 
 type portalLoginBucket struct {
 	count int
@@ -118,7 +123,7 @@ func (pm *portalManager) sessionTTL(cfg app.Config) time.Duration {
 	return time.Duration(h) * time.Hour
 }
 
-func (pm *portalManager) createSession(userID, username string, ttl time.Duration) (string, error) {
+func (pm *portalManager) createSession(userID, username, credential string, ttl time.Duration) (string, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
@@ -138,6 +143,7 @@ func (pm *portalManager) createSession(userID, username string, ttl time.Duratio
 	pm.sessions[tok] = portalSession{
 		userID:   userID,
 		username: username,
+		credential: credential,
 		expires:  now.Add(ttl),
 	}
 	return tok, nil
@@ -319,15 +325,16 @@ func (s *Server) portalRootHandler(basePath string, tlsCfg *webTLS) http.Handler
 	mux.HandleFunc("POST /api/login", s.portalLogin)
 	mux.HandleFunc("POST /api/logout", s.portalLogout)
 	mux.HandleFunc("GET /api/me", s.portalAuth(s.portalMe))
-	mux.HandleFunc("GET /api/links", s.portalAuth(s.portalLinks))
 	mux.HandleFunc("GET /api/devices", s.portalAuth(s.portalDevices))
 	mux.HandleFunc("GET /api/services", s.portalAuth(s.portalUserGuides))
 	mux.HandleFunc("GET /api/announcements", s.portalAuth(s.portalUserAnnouncements))
 	mux.HandleFunc("GET /api/portal-config", s.portalPublicConfig)
+	mux.HandleFunc("GET /api/openvpn-profile", s.portalAuth(s.portalOpenVPNProfile))
+	mux.HandleFunc("GET /portal-manifest.json", s.portalManifest)
+	mux.HandleFunc("GET /portal-brand-icon", s.portalBrandIcon)
 	mux.HandleFunc("GET /api/packages", s.portalPackages)
 	mux.HandleFunc("GET /api/orders", s.portalAuth(s.portalUserOrders))
 	mux.HandleFunc("POST /api/orders", s.portalAuth(s.createPortalOrder))
-	mux.HandleFunc("POST /api/sub/reset", s.portalAuth(s.portalResetSub))
 	mux.HandleFunc("GET /sub/{id}/{token}", s.serveSub)
 
 	staticFS, staticErr := fs.Sub(web.Static, "static")
@@ -344,7 +351,12 @@ func (s *Server) portalRootHandler(basePath string, tlsCfg *webTLS) http.Handler
 	}
 	baseJSON, _ := json.Marshal(basePath)
 	injected := `<script>window.__BASE__=` + string(baseJSON) + `;window.__PORTAL_MODE__=true;</script>`
-	indexBytes := []byte(strings.Replace(string(rawIndex), "<head>", "<head>"+injected, 1))
+	brandTitle := strings.TrimSpace(s.app.Store().Get().PortalBrandTitle)
+	if brandTitle == "" {
+		brandTitle = "Customer Portal"
+	}
+	indexHTML := strings.Replace(string(rawIndex), "<title>HY2 SCALE</title>", "<title>"+html.EscapeString(brandTitle)+"</title>", 1)
+	indexBytes := []byte(strings.Replace(indexHTML, "<head>", "<head>"+injected, 1))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/login" {
@@ -402,6 +414,67 @@ func (s *Server) portalRootHandler(basePath string, tlsCfg *webTLS) http.Handler
 		}
 		redirected.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) portalManifest(w http.ResponseWriter, _ *http.Request) {
+	title := strings.TrimSpace(s.app.Store().Get().PortalBrandTitle)
+	if title == "" {
+		title = "Customer Portal"
+	}
+	shortName := title
+	if runes := []rune(shortName); len(runes) > 12 {
+		shortName = string(runes[:12])
+	}
+	iconType, iconSize := "image/svg+xml", "any"
+	if s.app.Store().Get().PortalBrandLogo != "" {
+		iconType, iconSize = "image/png", "512x512"
+	}
+	w.Header().Set("Content-Type", "application/manifest+json")
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, map[string]any{
+		"name": title, "short_name": shortName,
+		"description": "Manage your service, usage, and orders.",
+		"start_url": "./", "scope": "./", "display": "standalone",
+		"background_color": "#101827", "theme_color": "#101827",
+		"icons": []map[string]string{{
+			"src": "./portal-brand-icon", "sizes": iconSize,
+			"type": iconType, "purpose": "any maskable",
+		}},
+	})
+}
+
+func (s *Server) portalBrandIcon(w http.ResponseWriter, r *http.Request) {
+	logo := s.app.Store().Get().PortalBrandLogo
+	if logo != "" {
+		const prefix = "data:image/png;base64,"
+		encoded := strings.TrimPrefix(logo, prefix)
+		if encoded == logo {
+			http.Error(w, "invalid configured portal logo", http.StatusInternalServerError)
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			http.Error(w, "invalid configured portal logo", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+		return
+	}
+	staticFS, err := fs.Sub(web.Static, "static")
+	if err != nil {
+		http.Error(w, "portal icon is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	data, err := fs.ReadFile(staticFS, "portal-icon.svg")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
 }
 
 func (s *Server) portalSecurityHeaders(next http.Handler) http.Handler {
@@ -482,8 +555,37 @@ func (s *Server) portalAuth(next func(http.ResponseWriter, *http.Request, app.Us
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		ctx := context.WithValue(r.Context(), portalCredentialContextKey{}, sess.credential)
+		r = r.WithContext(ctx)
 		next(w, r, u)
 	}
+}
+
+func portalCredential(r *http.Request) string {
+	credential, _ := r.Context().Value(portalCredentialContextKey{}).(string)
+	return credential
+}
+
+func (s *Server) portalOpenVPNProfile(w http.ResponseWriter, r *http.Request, u app.UserConfig) {
+	cfg := s.app.Store().Get().OpenVPN
+	if !u.Serves("openvpn") || cfg == nil || !cfg.Enabled {
+		http.NotFound(w, r)
+		return
+	}
+	host := s.app.PublicHost()
+	if host == "" {
+		host = splitHostOnly(r.Host)
+	}
+	profile, err := s.app.OpenVPNProfile(host)
+	if err != nil {
+		log.Printf("[portal] could not generate OpenVPN profile: %v", err)
+		http.Error(w, "could not generate OpenVPN profile", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-openvpn-profile")
+	w.Header().Set("Content-Disposition", `attachment; filename="service.ovpn"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(profile))
 }
 
 func portalClientIP(r *http.Request) string {
@@ -517,6 +619,7 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 
 	cfg := s.app.Store().Get()
 	var matched *app.UserConfig
+	matchedCredential := ""
 	pwBytes := []byte(password)
 	for i := range cfg.Users {
 		u := &cfg.Users[i]
@@ -529,6 +632,7 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 		for _, cred := range u.Creds() {
 			if subtle.ConstantTimeCompare([]byte(cred.Password), pwBytes) == 1 {
 				matched = u
+				matchedCredential = cred.Password
 				break
 			}
 		}
@@ -540,7 +644,7 @@ func (s *Server) portalLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.portal.resetLoginLimit(ip)
 	ttl := s.portal.sessionTTL(cfg)
-	tok, err := s.portal.createSession(matched.ID, matched.Username, ttl)
+	tok, err := s.portal.createSession(matched.ID, matched.Username, matchedCredential, ttl)
 	if err != nil {
 		http.Error(w, "could not create session", http.StatusInternalServerError)
 		return
@@ -615,11 +719,11 @@ func portalUserStatus(u *app.UserConfig) string {
 }
 
 type portalDeviceView struct {
-	Key         string   `json:"key"`
-	RemoteIP    string   `json:"remote_ip"`
-	DeviceModel string   `json:"device_model"`
-	Protocols   []string `json:"protocols"`
-	ConnectAt   int64    `json:"connect_at"`
+	Key       string   `json:"key"`
+	SourceIP  string   `json:"source_ip"`
+	TunnelIPs []string `json:"tunnel_ips,omitempty"`
+	Protocols []string `json:"protocols"`
+	ConnectAt int64    `json:"connect_at"`
 }
 
 func portalDeviceModel(userAgent string) string {
@@ -656,24 +760,26 @@ func portalDeviceModel(userAgent string) string {
 	return device
 }
 
-func (s *Server) portalUserDevices(username, browserIP, userAgent string) []portalDeviceView {
+func (s *Server) portalUserDevices(username string) []portalDeviceView {
 	all := s.app.Devices()
 	grouped := make(map[string]*portalDeviceView)
 	for _, d := range all {
 		if d.Username != username {
 			continue
 		}
-		ip := d.RemoteIP
+		sourceIP := d.RemoteIP
+		tunnelIP := ""
 		if d.Peer != "" {
-			ip = splitHostOnly(d.Peer)
+			sourceIP = splitHostOnly(d.Peer)
+			tunnelIP = d.RemoteIP
 		}
-		if ip == "" {
+		if sourceIP == "" {
 			continue
 		}
-		device := grouped[ip]
+		device := grouped[sourceIP]
 		if device == nil {
-			device = &portalDeviceView{Key: ip, RemoteIP: ip, ConnectAt: d.ConnectAt}
-			grouped[ip] = device
+			device = &portalDeviceView{Key: sourceIP, SourceIP: sourceIP, ConnectAt: d.ConnectAt}
+			grouped[sourceIP] = device
 		}
 		if d.ConnectAt > 0 && (device.ConnectAt == 0 || d.ConnectAt < device.ConnectAt) {
 			device.ConnectAt = d.ConnectAt
@@ -681,16 +787,17 @@ func (s *Server) portalUserDevices(username, browserIP, userAgent string) []port
 		if !containsString(device.Protocols, d.Protocol) {
 			device.Protocols = append(device.Protocols, d.Protocol)
 		}
-	}
-	if device := grouped[browserIP]; device != nil && browserIP != "" {
-		device.DeviceModel = portalDeviceModel(userAgent)
+		if tunnelIP != "" && !containsString(device.TunnelIPs, tunnelIP) {
+			device.TunnelIPs = append(device.TunnelIPs, tunnelIP)
+		}
 	}
 	out := make([]portalDeviceView, 0, len(grouped))
 	for _, device := range grouped {
 		sort.Strings(device.Protocols)
+		sort.Strings(device.TunnelIPs)
 		out = append(out, *device)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].RemoteIP < out[j].RemoteIP })
+	sort.Slice(out, func(i, j int) bool { return out[i].SourceIP < out[j].SourceIP })
 	return out
 }
 
@@ -704,14 +811,7 @@ func (s *Server) portalMe(w http.ResponseWriter, r *http.Request, u app.UserConf
 			remaining = 0
 		}
 	}
-	devices := s.portalUserDevices(u.Username, portalClientIP(r), r.UserAgent())
-
-	bp, _ := normalizePortalBasePath(cfg.PortalBasePath)
-	subEnabled := u.Sub != nil && u.Sub.Token != ""
-	subPath := ""
-	if subEnabled {
-		subPath = bp + "/sub/" + s.app.SubID(&u) + "/" + u.Sub.Token
-	}
+	devices := s.portalUserDevices(u.Username)
 
 	vpn := map[string]any{
 		"ikev2": map[string]any{
@@ -776,54 +876,17 @@ func (s *Server) portalMe(w http.ResponseWriter, r *http.Request, u app.UserConf
 		"rate_down":         u.RateDown,
 		"max_devices":       u.MaxDevices,
 		"active_devices":    len(devices),
-		"sub_enabled":       subEnabled,
-		"sub_path":          subPath,
 		"proxy_disabled":    disabled,
 		"host":              splitHostOnly(r.Host),
 		"vpn":               vpn,
 	})
 }
 
-func (s *Server) portalLinks(w http.ResponseWriter, r *http.Request, u app.UserConfig) {
-	fb := splitHostOnly(r.Host)
-	links := s.app.UserLinks(&u, app.LinkOptions{LAN: true, Fallback: fb})
-	if links == nil {
-		links = []app.ProxyLink{}
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{"links": links})
-}
-
 func (s *Server) portalDevices(w http.ResponseWriter, r *http.Request, u app.UserConfig) {
-	devices := s.portalUserDevices(u.Username, portalClientIP(r), r.UserAgent())
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{"devices": devices})
-}
-
-func (s *Server) portalResetSub(w http.ResponseWriter, r *http.Request, u app.UserConfig) {
-	var sub app.UserSub
-	if u.Sub != nil {
-		sub = *u.Sub
-	}
-	sub.Token = app.NewSubToken()
-	u.Sub = &sub
-	if err := s.app.UpdateUser(u.ID, u); err != nil {
-		http.Error(w, "could not reset subscription token", http.StatusInternalServerError)
-		return
-	}
-	nu, ok := s.userByID(u.ID)
-	if !ok {
-		http.Error(w, "user not found", http.StatusNotFound)
-		return
-	}
-	bp, _ := normalizePortalBasePath(s.app.Store().Get().PortalBasePath)
-	subPath := ""
-	if nu.Sub != nil && nu.Sub.Token != "" {
-		subPath = bp + "/sub/" + s.app.SubID(&nu) + "/" + nu.Sub.Token
-	}
+	devices := s.portalUserDevices(u.Username)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{
-		"sub_enabled": subPath != "",
-		"sub_path":    subPath,
+		"devices": devices,
+		"portal_browser": portalDeviceModel(r.UserAgent()),
 	})
 }

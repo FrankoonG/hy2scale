@@ -33,6 +33,28 @@ func TestValidatePortalPackage(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "unlimited data and duration",
+			pkg: app.PortalPackage{
+				Name: "Unlimited", TrafficUnlimited: true, DurationUnlimited: true,
+				BandwidthMode: "unlimited", Currency: "USD",
+			},
+		},
+		{
+			name: "limited bandwidth",
+			pkg: app.PortalPackage{
+				Name: "Capped", TrafficBytes: portalGiB, DurationDays: 30,
+				BandwidthMode: "limited", RateUp: 250_000, Currency: "USD",
+			},
+		},
+		{
+			name: "limited bandwidth cannot have both directions unlimited",
+			pkg: app.PortalPackage{
+				Name: "Invalid cap", TrafficBytes: portalGiB, DurationDays: 30,
+				BandwidthMode: "limited", Currency: "USD",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {

@@ -7,7 +7,11 @@
 package api
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	_ "image/png"
 	"net"
 	"net/http"
 	"strconv"
@@ -55,6 +59,8 @@ func (s *Server) webSettings(cfg app.Config) map[string]any {
 		"portal_cert_id":   cfg.PortalCertID,
 		"portal_login_title":   cfg.PortalLoginTitle,
 		"portal_login_message": cfg.PortalLoginMessage,
+		"portal_brand_title": cfg.PortalBrandTitle,
+		"portal_brand_logo": cfg.PortalBrandLogo,
 		"portal_telegram_chat_id": cfg.PortalTelegramChatID,
 		"portal_telegram_bot_configured": cfg.PortalTelegramToken != "",
 		"portal_telegram_proxy_configured": cfg.PortalTelegramProxy != "",
@@ -199,6 +205,8 @@ type settingsBody struct {
 	PortalDomain              *string             `json:"portal_domain"`
 	PortalBasePath            *string             `json:"portal_base_path"`
 	PortalCertID              *string             `json:"portal_cert_id"`
+	PortalBrandTitle          *string             `json:"portal_brand_title"`
+	PortalBrandLogo           *string             `json:"portal_brand_logo"`
 	PortalLoginTitle          *string             `json:"portal_login_title"`
 	PortalLoginMessage        *string             `json:"portal_login_message"`
 	PortalTelegramToken       *string             `json:"portal_telegram_token"`
@@ -241,6 +249,7 @@ func (s *Server) updatePublicIPSettings(w http.ResponseWriter, r *http.Request) 
 // putSettings applies the fields of the owners in own; others are ignored.
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 	var body settingsBody
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -252,6 +261,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		body.RemoteAccessPorts = nil
 		body.PortalEnabled, body.PortalListen, body.PortalDomain, body.PortalBasePath, body.PortalCertID = nil, nil, nil, nil, nil
 		body.PortalLoginTitle, body.PortalLoginMessage = nil, nil
+		body.PortalBrandTitle, body.PortalBrandLogo = nil, nil
 		body.PortalTelegramToken, body.PortalTelegramChatID, body.PortalTelegramProxy = nil, nil, nil
 		body.PortalTelegramClearToken, body.PortalTelegramClearProxy = false, false
 	}
@@ -341,6 +351,35 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		body.PortalLoginMessage = &message
 	}
+	if body.PortalBrandTitle != nil {
+		title := strings.TrimSpace(*body.PortalBrandTitle)
+		if len(title) > 80 {
+			http.Error(w, "portal_brand_title must be at most 80 characters", 400)
+			return
+		}
+		body.PortalBrandTitle = &title
+	}
+	if body.PortalBrandLogo != nil {
+		logo := strings.TrimSpace(*body.PortalBrandLogo)
+		const prefix = "data:image/png;base64,"
+		if logo != "" {
+			if !strings.HasPrefix(logo, prefix) {
+				http.Error(w, "portal_brand_logo must be a PNG data URL", 400)
+				return
+			}
+			data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(logo, prefix))
+			if err != nil || len(data) > 1<<20 {
+				http.Error(w, "portal logo must be a valid PNG no larger than 1 MB", 400)
+				return
+			}
+			size, _, err := image.DecodeConfig(bytes.NewReader(data))
+			if err != nil || size.Width != 512 || size.Height != 512 {
+				http.Error(w, "portal logo must be exactly 512 by 512 pixels", 400)
+				return
+			}
+		}
+		body.PortalBrandLogo = &logo
+	}
 	if body.PortalTelegramToken != nil {
 		token := strings.TrimSpace(*body.PortalTelegramToken)
 		if len(token) > 256 || strings.ContainsAny(token, " \t\r\n") {
@@ -411,6 +450,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		if body.PortalCertID != nil {
 			c.PortalCertID = strings.TrimSpace(*body.PortalCertID)
+		}
+		if body.PortalBrandTitle != nil {
+			c.PortalBrandTitle = *body.PortalBrandTitle
+		}
+		if body.PortalBrandLogo != nil {
+			c.PortalBrandLogo = *body.PortalBrandLogo
 		}
 		if body.PortalLoginTitle != nil {
 			c.PortalLoginTitle = *body.PortalLoginTitle

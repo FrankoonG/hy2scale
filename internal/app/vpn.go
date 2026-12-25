@@ -60,6 +60,7 @@ type IKEv2Config struct {
 	// IPv6 & device compatibility options
 	DisableIPv6    bool     `yaml:"disable_ipv6,omitempty" json:"disable_ipv6"`
 	CompatPreset   string   `yaml:"compat_preset,omitempty" json:"compat_preset"` // "all" | "modern" | "windows" | "apple" | "custom"
+	CompatDevices []string `yaml:"compat_devices,omitempty" json:"compat_devices,omitempty"`
 	IKEEnc         []string `yaml:"ike_enc,omitempty" json:"ike_enc,omitempty"`
 	IKEInteg       []string `yaml:"ike_integ,omitempty" json:"ike_integ,omitempty"`
 	IKEPRF         []string `yaml:"ike_prf,omitempty" json:"ike_prf,omitempty"`
@@ -78,7 +79,7 @@ type IKEv2Config struct {
 
 func (c *IKEv2Config) cryptoPolicy() ikev2.CryptoPolicy {
 	preset := strings.ToLower(strings.TrimSpace(c.CompatPreset))
-	if preset == "custom" {
+	if preset == "custom" && c.CompatDevices == nil {
 		return ikev2.CryptoPolicy{
 			IKEEnc:      c.IKEEnc,
 			IKEInteg:    c.IKEInteg,
@@ -92,6 +93,9 @@ func (c *IKEv2Config) cryptoPolicy() ikev2.CryptoPolicy {
 		}
 	}
 	pol := ikev2.CryptoPolicyForPreset(preset)
+	if c.CompatDevices != nil {
+		pol = ikev2.CryptoPolicyForDevices(c.CompatDevices)
+	}
 	if len(c.IKEEnc) > 0 {
 		pol.IKEEnc = c.IKEEnc
 	}

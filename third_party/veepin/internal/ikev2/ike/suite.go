@@ -77,6 +77,55 @@ func CryptoPolicyForPreset(preset string) CryptoPolicy {
 	}
 }
 
+// CryptoPolicyForDevices combines the cipher suites required by the selected
+// native client platforms.
+func CryptoPolicyForDevices(devices []string) CryptoPolicy {
+	var policy CryptoPolicy
+	add := func(destination *[]string, values []string) {
+		for _, value := range values {
+			found := false
+			for _, existing := range *destination {
+				if existing == value {
+					found = true
+					break
+				}
+			}
+			if !found {
+				*destination = append(*destination, value)
+			}
+		}
+	}
+	for _, device := range devices {
+		var profile CryptoPolicy
+		switch strings.ToLower(strings.TrimSpace(device)) {
+		case "android":
+			profile = CryptoPolicy{
+				IKEEnc: []string{"aes256gcm", "aes128gcm", "aes256", "aes128"},
+				IKEPRF: []string{"sha256", "sha384"},
+				IKEInteg: []string{"sha256", "sha384"},
+				IKEDH: []string{"ecp256", "modp2048"},
+				ESPEnc: []string{"aes256gcm", "aes128gcm", "aes256", "aes128"},
+				ESPInteg: []string{"sha256", "sha384"},
+			}
+		case "windows":
+			profile = CryptoPolicyForPreset("windows")
+		case "ios", "apple":
+			profile = CryptoPolicyForPreset("apple")
+		default:
+			continue
+		}
+		add(&policy.IKEEnc, profile.IKEEnc)
+		add(&policy.IKEInteg, profile.IKEInteg)
+		add(&policy.IKEPRF, profile.IKEPRF)
+		add(&policy.IKEDH, profile.IKEDH)
+		add(&policy.ESPEnc, profile.ESPEnc)
+		add(&policy.ESPInteg, profile.ESPInteg)
+		add(&policy.ESPDH, profile.ESPDH)
+		policy.AllowLegacy = policy.AllowLegacy || profile.AllowLegacy
+	}
+	return policy
+}
+
 func normAlg(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.ReplaceAll(s, "-", "")

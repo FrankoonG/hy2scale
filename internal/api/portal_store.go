@@ -2,11 +2,13 @@ package api
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -22,6 +24,8 @@ func (s *Server) portalRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/portal/packages/{id}", s.updatePortalPackage)
 	m.HandleFunc("DELETE /api/portal/packages/{id}", s.deletePortalPackage)
 	m.HandleFunc("GET /api/portal/orders", s.getPortalOrders)
+	m.HandleFunc("DELETE /api/portal/orders", s.clearPortalOrderHistory)
+	m.HandleFunc("DELETE /api/portal/orders/{id}", s.deletePortalOrder)
 	m.HandleFunc("PUT /api/portal/orders/{id}", s.reviewPortalOrder)
 	m.HandleFunc("GET /api/portal/guides", s.getPortalGuides)
 	m.HandleFunc("PUT /api/portal/guides", s.updatePortalGuides)
@@ -60,11 +64,28 @@ func validatePortalPackage(p *app.PortalPackage) error {
 	if len(p.Description) > 500 {
 		return fmt.Errorf("package description must be at most 500 characters")
 	}
-	if p.TrafficBytes <= 0 || p.TrafficBytes%portalGiB != 0 || p.TrafficBytes > 10000*portalGiB {
+	if p.TrafficUnlimited {
+		p.TrafficBytes = 0
+	} else if p.TrafficBytes <= 0 || p.TrafficBytes%portalGiB != 0 || p.TrafficBytes > 10000*portalGiB {
 		return fmt.Errorf("package traffic must be a whole number of GB from 1 to 10000")
 	}
-	if p.DurationDays < 1 || p.DurationDays > 3650 {
+	if p.DurationUnlimited {
+		p.DurationDays = 0
+	} else if p.DurationDays < 1 || p.DurationDays > 3650 {
 		return fmt.Errorf("package duration must be from 1 to 3650 days")
+	}
+	if p.BandwidthMode == "" {
+		p.BandwidthMode = "inherit"
+	}
+	if p.BandwidthMode != "inherit" && p.BandwidthMode != "unlimited" && p.BandwidthMode != "limited" {
+		return fmt.Errorf("bandwidth mode must be unlimited, limited, or inherit")
+	}
+	if p.RateUp < 0 || p.RateDown < 0 ||
+		p.BandwidthMode == "limited" && p.RateUp == 0 && p.RateDown == 0 {
+		return fmt.Errorf("limited bandwidth needs at least one positive upload or download limit")
+	}
+	if p.BandwidthMode != "limited" {
+		p.RateUp, p.RateDown = 0, 0
 	}
 	if p.PriceMinor < 0 || p.PriceMinor > int64(^uint64(0)>>1)/2 {
 		return fmt.Errorf("package price is out of range")
@@ -180,6 +201,26 @@ func (s *Server) getPortalOrders(w http.ResponseWriter, _ *http.Request) {
 		orders = []app.PortalOrder{}
 	}
 	writeJSON(w, orders)
+}
+
+func (s *Server) deletePortalOrder(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeletePortalOrder(r.PathValue("id")); err != nil {
+		if err.Error() == "portal order not found" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "could not delete portal order", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) clearPortalOrderHistory(w http.ResponseWriter, _ *http.Request) {
+	if err := s.app.ClearPortalOrderHistory(); err != nil {
+		http.Error(w, "could not clear portal order history", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) getPortalGuides(w http.ResponseWriter, _ *http.Request) {
@@ -355,7 +396,12 @@ type portalUserOrder struct {
 	ID          string `json:"id"`
 	PackageName string `json:"package_name"`
 	TrafficBytes int64 `json:"traffic_bytes"`
+	TrafficUnlimited bool `json:"traffic_unlimited,omitempty"`
 	DurationDays int   `json:"duration_days"`
+	DurationUnlimited bool `json:"duration_unlimited,omitempty"`
+	BandwidthMode string `json:"bandwidth_mode,omitempty"`
+	RateUp int64 `json:"rate_up,omitempty"`
+	RateDown int64 `json:"rate_down,omitempty"`
 	PriceMinor  int64  `json:"price_minor"`
 	Currency    string `json:"currency"`
 	Status      string `json:"status"`
@@ -376,28 +422,84 @@ func (s *Server) portalPackages(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) portalPublicConfig(w http.ResponseWriter, _ *http.Request) {
 	cfg := s.app.Store().Get()
-	title := strings.TrimSpace(cfg.PortalLoginTitle)
-	if title == "" {
-		title = "Customer Portal"
+	brandTitle := strings.TrimSpace(cfg.PortalBrandTitle)
+	if brandTitle == "" {
+		brandTitle = "Customer Portal"
+	}
+	loginTitle := strings.TrimSpace(cfg.PortalLoginTitle)
+	if loginTitle == "" {
+		loginTitle = brandTitle
 	}
 	message := strings.TrimSpace(cfg.PortalLoginMessage)
 	if message == "" {
 		message = "Sign in with the username and password provided for your service account."
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]string{"title": title, "message": message})
+	writeJSON(w, map[string]string{
+		"brand_title": brandTitle, "login_title": loginTitle,
+		"message": message, "logo_url": "/portal-brand-icon",
+	})
 }
 
 type portalGuideView struct {
-	Protocol    string `json:"protocol"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
+	Protocol     string                  `json:"protocol"`
+	Title        string                  `json:"title"`
+	Description  string                  `json:"description,omitempty"`
 	Instructions string `json:"instructions,omitempty"`
-	LinkURL     string `json:"link_url,omitempty"`
-	LinkLabel   string `json:"link_label,omitempty"`
+	Connections []portalConnectionView `json:"connections,omitempty"`
 }
 
-func (s *Server) portalUserGuides(w http.ResponseWriter, _ *http.Request, u app.UserConfig) {
+type portalConnectionView struct {
+	Label       string `json:"label,omitempty"`
+	Server      string `json:"server,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	PortRange   string `json:"port_range,omitempty"`
+	Transport   string `json:"transport,omitempty"`
+	Method      string `json:"method,omitempty"`
+	TLS         bool   `json:"tls,omitempty"`
+	SNI         string `json:"sni,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	AuthMode    string `json:"auth_mode,omitempty"`
+	ServerID    string `json:"server_id,omitempty"`
+	RemoteID    string `json:"remote_id,omitempty"`
+	PSK         string `json:"psk,omitempty"`
+	ProfilePath string `json:"profile_path,omitempty"`
+}
+
+func portalProxyConnection(link app.ProxyLink) (portalConnectionView, bool) {
+	parsed, err := url.Parse(link.URL)
+	if err != nil {
+		return portalConnectionView{}, false
+	}
+	connection := portalConnectionView{
+		Label: link.Label, Server: link.Host, Transport: strings.ToUpper(parsed.Scheme),
+		TLS: parsed.Scheme == "https" || parsed.Scheme == "trojan" || parsed.Scheme == "hysteria2",
+		SNI: parsed.Query().Get("sni"),
+	}
+	connection.Port, _ = strconv.Atoi(parsed.Port())
+	if parsed.User != nil {
+		connection.Username = parsed.User.Username()
+		connection.Password, _ = parsed.User.Password()
+	}
+	if link.Proto == "ss" && connection.Username != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(connection.Username)
+		if err != nil {
+			return portalConnectionView{}, false
+		}
+		parts := strings.SplitN(string(decoded), ":", 2)
+		if len(parts) != 2 {
+			return portalConnectionView{}, false
+		}
+		connection.Method = parts[0]
+		connection.Password = parts[1]
+		connection.Username = ""
+	}
+	connection.PortRange = parsed.Query().Get("mport")
+	return connection, true
+}
+
+func (s *Server) portalUserGuides(w http.ResponseWriter, r *http.Request, u app.UserConfig) {
 	cfg := s.app.Store().Get()
 	active := make(map[string]bool)
 	allProtocols := u
@@ -415,6 +517,23 @@ func (s *Server) portalUserGuides(w http.ResponseWriter, _ *http.Request, u app.
 		active["openvpn"] = true
 	}
 
+	connectionUser := u
+	connectionUser.ExitKind = app.KindGroup
+	connectionUser.Rows = nil
+	connectionUser.RowPolicy = nil
+	connectionUser.ProxyPasswords = nil
+	connectionUser.Password = portalCredential(r)
+	proxyConnections := make(map[string][]portalConnectionView)
+	for _, link := range s.app.UserLinks(&connectionUser, app.LinkOptions{Fallback: splitHostOnly(r.Host)}) {
+		if connection, ok := portalProxyConnection(link); ok {
+			proxyConnections[link.Proto] = append(proxyConnections[link.Proto], connection)
+		}
+	}
+	serverHost := s.app.PublicHost()
+	if serverHost == "" {
+		serverHost = splitHostOnly(r.Host)
+	}
+
 	guides := make([]portalGuideView, 0, len(portalGuideProtocols))
 	for _, key := range []string{"hy2", "ss", "trojan", "socks5", "http", "ikev2", "l2tp", "openvpn"} {
 		if !u.Serves(key) || !active[key] {
@@ -425,9 +544,46 @@ func (s *Server) portalUserGuides(w http.ResponseWriter, _ *http.Request, u app.
 		if title == "" {
 			title = portalGuideProtocols[key]
 		}
+		connections := proxyConnections[key]
+		switch key {
+		case "ikev2":
+			ike := cfg.IKEv2
+			connection := portalConnectionView{
+				Server: serverHost, PortRange: "500/UDP, 4500/UDP", Transport: "UDP",
+				AuthMode: ike.Mode, ServerID: ike.LocalID, RemoteID: ike.RemoteID,
+			}
+			if connection.ServerID == "" {
+				connection.ServerID = cfg.NodeID
+			}
+			if ike.Mode == "psk" {
+				connection.PSK = ike.PSK
+				if ike.PSKUserMode {
+					connection.Username = u.Username
+				}
+			} else {
+				connection.Username = u.Username
+				connection.Password = portalCredential(r)
+			}
+			connections = append(connections, connection)
+		case "l2tp":
+			l2tp := cfg.L2TP
+			connections = append(connections, portalConnectionView{
+				Server: serverHost, PortRange: "500/UDP, 4500/UDP, 1701/UDP", Transport: "L2TP/IPsec",
+				AuthMode: "Username and password", Username: u.Username,
+				Password: portalCredential(r), PSK: l2tp.PSK,
+			})
+		case "openvpn":
+			openvpn := cfg.OpenVPN
+			connections = append(connections, portalConnectionView{
+				Server: serverHost, Port: openvpn.Port, Transport: openvpn.Proto,
+				AuthMode: "Username and password", Username: u.Username,
+				Password: portalCredential(r), ProfilePath: "/api/openvpn-profile",
+			})
+		}
 		guides = append(guides, portalGuideView{
 			Protocol: key, Title: title, Description: guide.Description,
-			Instructions: guide.Instructions, LinkURL: guide.LinkURL, LinkLabel: guide.LinkLabel,
+			Instructions: guide.Instructions,
+			Connections: connections,
 		})
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -453,7 +609,10 @@ func (s *Server) portalUserOrders(w http.ResponseWriter, _ *http.Request, u app.
 		if order.UserID == u.ID {
 			orders = append(orders, portalUserOrder{
 				ID: order.ID, PackageName: order.PackageName, TrafficBytes: order.TrafficBytes,
-				DurationDays: order.DurationDays, PriceMinor: order.PriceMinor,
+				TrafficUnlimited: order.TrafficUnlimited,
+				DurationDays: order.DurationDays, DurationUnlimited: order.DurationUnlimited,
+				BandwidthMode: order.BandwidthMode, RateUp: order.RateUp, RateDown: order.RateDown,
+				PriceMinor: order.PriceMinor,
 				Currency: order.Currency, Status: order.Status, CreatedAt: order.CreatedAt,
 			})
 		}
@@ -508,7 +667,10 @@ func (s *Server) createPortalOrder(w http.ResponseWriter, r *http.Request, u app
 		order = app.PortalOrder{
 			ID: id, UserID: u.ID, Username: u.Username, PackageID: selected.ID,
 			PackageName: selected.Name, TrafficBytes: selected.TrafficBytes,
-			DurationDays: selected.DurationDays, PriceMinor: selected.PriceMinor,
+			TrafficUnlimited: selected.TrafficUnlimited,
+			DurationDays: selected.DurationDays, DurationUnlimited: selected.DurationUnlimited,
+			BandwidthMode: selected.BandwidthMode, RateUp: selected.RateUp, RateDown: selected.RateDown,
+			PriceMinor: selected.PriceMinor,
 			Currency: selected.Currency, Status: "pending", CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		}
 		c.PortalOrders = append(c.PortalOrders, order)
