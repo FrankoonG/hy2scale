@@ -70,6 +70,10 @@ type LobbyMessage struct {
 	Denied    bool                    `json:"denied,omitempty"`
 	Entries   []json.RawMessage       `json:"entries,omitempty"`
 	Removal   *MembershipEntry        `json:"removal,omitempty"`
+	// Shown names the session (admissionSessionName) whose code (Session.SAS)
+	// the sender displays for an admission that waits for approval; the devices
+	// meet in several sessions, and both must display the same one
+	Shown string `json:"shown,omitempty"`
 
 	// unsaved (never sent): the request is not answered yet, this device's
 	// own membership is still being written; the lobby asks again

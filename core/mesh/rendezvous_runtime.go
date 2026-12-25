@@ -2,6 +2,9 @@ package mesh
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -87,7 +90,10 @@ func (current *network) admissionRecoveryLocked(scope RendezvousScope) bool {
 	return scope.Epoch == candidate.Number && scope.Room == EpochRendezvous(state.NetworkID, candidate.Number, candidate.Key).Room
 }
 
-// PendingAdmission is the local view of a live approval-bound session.
+// PendingAdmission is the local view of a device waiting for approval: one per
+// device and invite, however many sessions the two devices have. ID is the same
+// on both devices and does not change; SAS is the code of one of the sessions,
+// the same one on both.
 type PendingAdmission struct {
 	ID     string   `json:"id"`
 	Device DeviceID `json:"device"`
@@ -96,10 +102,75 @@ type PendingAdmission struct {
 
 type liveAdmission struct {
 	PendingAdmission
-	invite   MembershipHash
-	seen     time.Time
-	decision int
+	seen     time.Time // last request
+	decision int       // 0: none yet, 1: approved, -1: denied; for every session
 	incoming bool
+	shown    string // the session SAS is of
+	sessions []admissionSession
+}
+
+type admissionSession struct{ name, sas string }
+
+// admissionSessionName: the first 8 bytes of the session's id, in hex. It only
+// tells apart the sessions of one device.
+func admissionSessionName(session *Session) string {
+	id := session.ID()
+	return hex.EncodeToString(id[:8])
+}
+
+const (
+	admissionLimit    = 64
+	admissionSessions = 16
+	// admissionDecisionKeep: a decision outlives the device's last request by
+	// this long, so neither a new session nor a short absence asks again
+	admissionDecisionKeep = 10 * time.Minute
+)
+
+// admissionID names the admission of newcomer by invite, on both devices.
+func admissionID(newcomer DeviceID, invite MembershipHash) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "hy2scale admission\x00%s\x00%x", newcomer, invite))
+	return hex.EncodeToString(sum[:])
+}
+
+func (item *liveAdmission) expired(now time.Time) bool {
+	keep := lobbyTransferIdle
+	if item.decision != 0 {
+		keep = admissionDecisionKeep
+	}
+	return now.Sub(item.seen) > keep
+}
+
+// show displays the code of the session so named, if it is one of this
+// admission's.
+func (item *liveAdmission) show(name string) bool {
+	for _, session := range item.sessions {
+		if session.name == name {
+			item.shown, item.SAS = name, session.sas
+			return true
+		}
+	}
+	return false
+}
+
+// observe records a session the admission is asked in; the first one is shown.
+func (item *liveAdmission) observe(session *Session) {
+	name := admissionSessionName(session)
+	for _, known := range item.sessions {
+		if known.name == name {
+			return
+		}
+	}
+	if len(item.sessions) >= admissionSessions {
+		oldest := 0
+		if item.sessions[0].name == item.shown {
+			oldest = 1
+		}
+		item.sessions = slices.Delete(item.sessions, oldest, oldest+1)
+	}
+	item.sessions = append(item.sessions, admissionSession{name: name, sas: session.SAS()})
+	if len(item.sessions) == 1 {
+		item.show(name)
+	}
 }
 
 func (manager *Manager) PendingAdmissions(id string) ([]PendingAdmission, error) {
@@ -112,7 +183,10 @@ func (manager *Manager) PendingAdmissions(id string) ([]PendingAdmission, error)
 	result := make([]PendingAdmission, 0)
 	now := time.Now()
 	for _, item := range current.lobby.approvals {
-		if item.decision == 0 && now.Sub(item.seen) <= lobbyTransferIdle {
+		if !item.incoming && current.membershipState.PendingJoin == nil {
+			continue // joined or left
+		}
+		if item.decision == 0 && !item.expired(now) {
 			result = append(result, item.PendingAdmission)
 		}
 	}
@@ -136,7 +210,7 @@ func (manager *Manager) ResolveAdmission(id, admissionID string, approve bool) e
 	current.mu.Lock()
 	defer current.mu.Unlock()
 	item := current.lobby.approvals[admissionID]
-	if item == nil || !item.incoming || item.decision != 0 || time.Since(item.seen) > lobbyTransferIdle {
+	if item == nil || !item.incoming || item.decision != 0 || item.expired(time.Now()) {
 		return ErrMembershipNotFound
 	}
 	if !LobbyCanAdmit(current.membership.State(), current.device) || current.membershipState.Left {

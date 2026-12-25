@@ -3,7 +3,6 @@ package mesh
 import (
 	"crypto/hmac"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -70,8 +69,12 @@ func (current *network) lobbyRequestLocked(peer DeviceID, session *Session, scop
 			if current.lobby.stagedSession == session.ID() && current.membershipRevision == current.membershipSaved {
 				message.Ack, base = current.lobby.ack, current.lobby.staged
 			}
-			if pending.Invite.RequiresApproval && !current.observeAdmissionLocked(session, scope.Invite, false, time.Now()) {
-				return LobbyMessage{}, false
+			if pending.Invite.RequiresApproval {
+				item := current.observeAdmissionLocked(session, scope.Invite, false, time.Now())
+				if item == nil {
+					return LobbyMessage{}, false
+				}
+				message.Shown = item.shown
 			}
 		}
 	} else if scope.Invite != (MembershipHash{}) {
@@ -130,31 +133,36 @@ func (manager *Manager) expireLobby(current *network, now time.Time) {
 		logLobbyAdmissionFailure(current, errors.New("no progress delivering history or waiting for epoch key acknowledgement"))
 	}
 	for id, item := range current.lobby.approvals {
-		if now.Sub(item.seen) > lobbyTransferIdle {
+		if item.expired(now) {
 			delete(current.lobby.approvals, id)
 		}
 	}
 }
 
-func (current *network) observeAdmissionLocked(session *Session, invite MembershipHash, incoming bool, now time.Time) bool {
-	id := session.ID()
-	text := hex.EncodeToString(id[:])
-	if current.lobby.approvals == nil {
-		current.lobby.approvals = make(map[string]*liveAdmission)
+// observeAdmissionLocked takes in a request, over session, of the peer
+// (incoming) or of this device for admission by invite; nil: too many wait. An
+// admission is the device's, not the session's: the peer proved its identity
+// in each session, so a code compared in one of them is good for all.
+func (current *network) observeAdmissionLocked(session *Session, invite MembershipHash, incoming bool, now time.Time) *liveAdmission {
+	newcomer := current.device
+	if incoming {
+		newcomer = session.Peer()
 	}
-	item := current.lobby.approvals[text]
-	if item == nil {
-		if len(current.lobby.approvals) >= 64 {
-			return false
+	id := admissionID(newcomer, invite)
+	item := current.lobby.approvals[id]
+	if item == nil || item.expired(now) {
+		if current.lobby.approvals == nil {
+			current.lobby.approvals = make(map[string]*liveAdmission)
 		}
-		item = &liveAdmission{PendingAdmission: PendingAdmission{ID: text, Device: session.Peer(), SAS: session.SAS()}, invite: invite, incoming: incoming}
-		current.lobby.approvals[text] = item
+		if item == nil && len(current.lobby.approvals) >= admissionLimit {
+			return nil
+		}
+		item = &liveAdmission{PendingAdmission: PendingAdmission{ID: id, Device: session.Peer()}, incoming: incoming}
+		current.lobby.approvals[id] = item
 	}
-	if item.invite != invite || item.incoming != incoming {
-		return false
-	}
+	item.observe(session)
 	item.seen = now
-	return !incoming || item.decision == 1
+	return item
 }
 
 func (manager *Manager) serveLobby(current *network, session *Session, scope RendezvousScope, message LobbyMessage, now time.Time) (LobbyMessage, bool) {
@@ -196,12 +204,23 @@ func (manager *Manager) serveLobby(current *network, session *Session, scope Ren
 		if message.Join == nil || !LobbyCanAdmit(state, current.device) || !message.Join.Invite.ValidAt(now.UnixMilli()) || ledger.InviteSpent(message.Join.Invite) || message.Join.Verify() != nil {
 			return LobbyMessage{}, false
 		}
-		if message.Join.Invite.RequiresApproval && !current.observeAdmissionLocked(session, scope.Invite, true, now) {
-			id := session.ID()
-			if item := current.lobby.approvals[hex.EncodeToString(id[:])]; item != nil && item.decision < 0 {
+		if message.Join.Invite.RequiresApproval {
+			item := current.observeAdmissionLocked(session, scope.Invite, true, now)
+			if item == nil {
+				return LobbyMessage{}, false
+			}
+			if item.decision < 0 {
 				return LobbyMessage{Failure: true, Denied: true}, true
 			}
-			return LobbyMessage{}, false
+			if item.decision == 0 {
+				// the newcomer's choice of the session to show is taken; one
+				// this device never had (its request was lost, or this device
+				// was restarted) is answered with this device's own
+				if message.Shown != "" && !item.show(message.Shown) {
+					return LobbyMessage{Shown: item.shown}, true
+				}
+				return LobbyMessage{}, false
+			}
 		}
 		proposal = current.lobby.proposal
 		if proposal != nil && current.lobby.proposalSession != session.ID() && proposal.Base == state.Revision {
@@ -236,6 +255,8 @@ func (manager *Manager) serveLobby(current *network, session *Session, scope Ren
 				return LobbyMessage{Failure: true}, true
 			}
 			current.lobby.proposal = nil
+			// used up: the device, removed later, is asked about again
+			delete(current.lobby.approvals, admissionID(peer, scope.Invite))
 			current.setPairLocked(peer, proposal.Offer.AdmissionPair)
 			manager.refreshMembershipLocked(current)
 			return LobbyMessage{}, false
@@ -340,8 +361,15 @@ func (manager *Manager) handleLobby(current *network, session *Session, scope Re
 		current.lobby.failure = "join_delivery_failed"
 		if message.Denied {
 			current.lobby.failure = "join_denied"
-			id := session.ID()
-			delete(current.lobby.approvals, hex.EncodeToString(id[:]))
+			delete(current.lobby.approvals, admissionID(current.device, pending.Invite.ID()))
+		}
+		return LobbyMessage{}, false
+	}
+	if message.Shown != "" {
+		if pending != nil && admitter == peer && scope.Invite == pending.Invite.ID() {
+			if item := current.lobby.approvals[admissionID(current.device, scope.Invite)]; item != nil {
+				item.show(message.Shown)
+			}
 		}
 		return LobbyMessage{}, false
 	}
