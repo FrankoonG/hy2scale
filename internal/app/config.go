@@ -113,6 +113,32 @@ type UserConfig struct {
 	RemoteUsed int64 `yaml:"-" json:"-"`
 }
 
+type PortalPackage struct {
+	ID           string `yaml:"id" json:"id"`
+	Name         string `yaml:"name" json:"name"`
+	Description  string `yaml:"description,omitempty" json:"description,omitempty"`
+	TrafficBytes int64  `yaml:"traffic_bytes" json:"traffic_bytes"`
+	DurationDays int    `yaml:"duration_days" json:"duration_days"`
+	PriceMinor   int64  `yaml:"price_minor" json:"price_minor"`
+	Currency     string `yaml:"currency" json:"currency"`
+	Active       bool   `yaml:"active" json:"active"`
+}
+
+type PortalOrder struct {
+	ID           string `yaml:"id" json:"id"`
+	UserID       string `yaml:"user_id" json:"user_id"`
+	Username     string `yaml:"username" json:"username"`
+	PackageID    string `yaml:"package_id" json:"package_id"`
+	PackageName  string `yaml:"package_name" json:"package_name"`
+	TrafficBytes int64  `yaml:"traffic_bytes" json:"traffic_bytes"`
+	DurationDays int    `yaml:"duration_days" json:"duration_days"`
+	PriceMinor   int64  `yaml:"price_minor" json:"price_minor"`
+	Currency     string `yaml:"currency" json:"currency"`
+	Status       string `yaml:"status" json:"status"`
+	CreatedAt    string `yaml:"created_at" json:"created_at"`
+	ReviewedAt   string `yaml:"reviewed_at,omitempty" json:"reviewed_at,omitempty"`
+}
+
 // OverLimit: the user has used up its traffic limit (live counters).
 func (u *UserConfig) OverLimit() bool {
 	return u.TrafficLimit > 0 && atomic.LoadInt64(&u.TrafficUsed)+atomic.LoadInt64(&u.RemoteUsed) >= u.TrafficLimit

@@ -223,12 +223,6 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
   const [subHTTP, setSubHTTP] = useState(false);
   // ports remote access opens here ("" = any free port)
   const [raPorts, setRaPorts] = useState('');
-  // user self-service portal
-  const [portalEnabled, setPortalEnabled] = useState(false);
-  const [portalListen, setPortalListen] = useState('0.0.0.0:8443');
-  const [portalDomain, setPortalDomain] = useState('');
-  const [portalBasePath, setPortalBasePath] = useState('');
-  const [portalCertId, setPortalCertId] = useState('');
   const [saving, setSaving] = useState(false);
 
   const resync = useServerFormInit(settingsQ, (s) => {
@@ -239,11 +233,6 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
     setSubViaNodes(!s.sub_no_relay);
     setSubHTTP(!!s.sub_http);
     setRaPorts(s.remote_access_ports || '');
-    setPortalEnabled(!!s.portal_enabled);
-    setPortalListen(s.portal_listen || '0.0.0.0:8443');
-    setPortalDomain(s.portal_domain || '');
-    setPortalBasePath(s.portal_base_path || '');
-    setPortalCertId(s.portal_cert_id || '');
   });
 
   const save = async () => {
@@ -254,11 +243,6 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
         https_cert_id: httpsCertId, session_timeout_h: parseInt(sessionTimeout) || 12,
         sub_no_relay: !subViaNodes, sub_http: subHTTP,
         remote_access_ports: raPorts.trim(),
-        portal_enabled: portalEnabled,
-        portal_listen: portalListen.trim(),
-        portal_domain: portalDomain.trim(),
-        portal_base_path: portalBasePath.trim(),
-        portal_cert_id: portalCertId.trim(),
       });
       toast.success(t('settings.saved'));
       resync();
@@ -270,10 +254,7 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
   return {
     listen, setListen, basePath, setBasePath,
     httpsCertId, setHttpsCertId, sessionTimeout, setSessionTimeout,
-    subViaNodes, setSubViaNodes, subHTTP, setSubHTTP, raPorts, setRaPorts,
-    portalEnabled, setPortalEnabled, portalListen, setPortalListen,
-    portalDomain, setPortalDomain, portalBasePath, setPortalBasePath,
-    portalCertId, setPortalCertId, save, saving,
+    subViaNodes, setSubViaNodes, subHTTP, setSubHTTP, raPorts, setRaPorts, save, saving,
   };
 }
 export type WebForm = ReturnType<typeof useWebForm>;

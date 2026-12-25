@@ -16,6 +16,7 @@ import ProxiesPage from '@/pages/ProxiesPage';
 import EndpointsPage from '@/pages/EndpointsPage';
 import RulesPage from '@/pages/RulesPage';
 import TLSPage from '@/pages/TLSPage';
+import PortalPage from '@/pages/PortalPage';
 import SettingsPage from '@/pages/SettingsPage';
 import LogsPage from '@/pages/LogsPage';
 import ToolsPage from '@/pages/ToolsPage';
@@ -94,6 +95,7 @@ function AuthenticatedRoutes() {
           <Route path="/endpoints" element={<EndpointsPage />} />
           <Route path="/rules" element={<RulesPage />} />
           <Route path="/tls" element={<TLSPage />} />
+          <Route path="/portal" element={<PortalPage />} />
           <Route path="/tools" element={<ToolsPage />} />
           <Route path="/audit" element={<FeatureGate feature="audit"><AuditPage /></FeatureGate>} />
           <Route path="/logs" element={<FeatureGate feature="logs"><LogsPage /></FeatureGate>} />

@@ -80,6 +80,7 @@ For iKuai v4, download the `.ipkg` from [Releases](https://github.com/FrankoonG/
 - Per-user exits (single path, quality failover or aggregation, or a policy set), traffic limits with periodic reset, upload / download rate limits, expiry.
 - Multi-address peers, hole punching between nodes behind NAT, and per-address outgoing interface or source address; sub-interfaces and per-interface public IP on the Interfaces page.
 - TLS certificate management with a built-in certificate authority.
+- A separate customer portal for service usage, connection links, devices, and manually reviewed package orders.
 - Audit log of every connection, system logs, and network tools (ping, traceroute, throughput, terminal).
 - Backup / restore, signed in-app upgrade, UI in EN / 中文 / 한국어.
 

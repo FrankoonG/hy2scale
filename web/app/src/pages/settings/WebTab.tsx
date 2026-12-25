@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Card, Button, Input, Toggle, Select, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
+import { Card, Button, Input, Toggle, Select, FormGroup, FormStack } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { WebForm } from './forms';
 
@@ -40,27 +40,6 @@ export default function WebTab({ web }: { web: WebForm }) {
         <FormGroup label={t('settings.remoteAccessPorts')}>
           <Input className="mono" value={web.raPorts} onChange={(e) => web.setRaPorts(e.target.value)} placeholder={t('settings.remoteAccessPortsAny')} data-testid="web-ra-ports" />
         </FormGroup>
-
-        <SectionDivider>User Self-Service Portal</SectionDivider>
-        <FormGroup label="Enable User Portal" hint="Separate listener where VPN/proxy users log in with their own credentials to view quota, expiry, devices, and links">
-          <Toggle checked={web.portalEnabled} onChange={(e) => web.setPortalEnabled(e.target.checked)} data-testid="web-portal-enabled" />
-        </FormGroup>
-        {web.portalEnabled && (
-          <>
-            <FormGroup label="Portal Listen Address" hint="Separate port from the admin panel (e.g. 0.0.0.0:8443)">
-              <Input className="mono" value={web.portalListen} onChange={(e) => web.setPortalListen(e.target.value)} placeholder="0.0.0.0:8443" data-testid="web-portal-listen" />
-            </FormGroup>
-            <FormGroup label="Portal Domain (optional)" hint="If set, requests must match this Host header (e.g. user.example.com)">
-              <Input value={web.portalDomain} onChange={(e) => web.setPortalDomain(e.target.value)} placeholder="user.example.com" data-testid="web-portal-domain" />
-            </FormGroup>
-            <FormGroup label="Portal Base Path (optional)" hint="e.g. / or /portal">
-              <Input value={web.portalBasePath} onChange={(e) => web.setPortalBasePath(e.target.value)} placeholder="/" data-testid="web-portal-base-path" />
-            </FormGroup>
-            <FormGroup label="Portal TLS Certificate">
-              <Select value={web.portalCertId} onChange={(e) => web.setPortalCertId(e.target.value)} options={certOptions} />
-            </FormGroup>
-          </>
-        )}
 
         <Button variant="primary" className="align-start" onClick={web.save} loading={web.saving}>{t('app.save')}</Button>
       </FormStack>

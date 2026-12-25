@@ -178,6 +178,8 @@ type Config struct {
 	PortalDomain   string `yaml:"portal_domain,omitempty" json:"portal_domain,omitempty"`
 	PortalBasePath string `yaml:"portal_base_path,omitempty" json:"portal_base_path,omitempty"`
 	PortalCertID   string `yaml:"portal_cert_id,omitempty" json:"portal_cert_id,omitempty"`
+	PortalPackages []PortalPackage `yaml:"portal_packages,omitempty" json:"portal_packages,omitempty"`
+	PortalOrders   []PortalOrder   `yaml:"portal_orders,omitempty" json:"portal_orders,omitempty"`
 	// WrittenBy: the version that last saved this file (an older version
 	// rewriting it drops the field).
 	WrittenBy string `yaml:"written_by,omitempty" json:"-"`
@@ -1106,6 +1108,100 @@ func (a *App) UpdateUser(id string, u UserConfig) error {
 		}
 	}
 	return err
+}
+
+// ReviewPortalOrder settles a pending portal order and applies its package
+// to the matching user when approved.
+func (a *App) ReviewPortalOrder(orderID, status string) error {
+	if status != "approved" && status != "rejected" {
+		return fmt.Errorf("invalid portal order status")
+	}
+	var reviewErr error
+	var sharedGID string
+	err := a.store.Update(func(c *Config) {
+		orderIndex := -1
+		for i := range c.PortalOrders {
+			if c.PortalOrders[i].ID == orderID {
+				orderIndex = i
+				break
+			}
+		}
+		if orderIndex < 0 {
+			reviewErr = fmt.Errorf("portal order not found")
+			return
+		}
+		order := c.PortalOrders[orderIndex]
+		if order.Status != "pending" {
+			reviewErr = fmt.Errorf("portal order is already reviewed")
+			return
+		}
+
+		if status == "approved" {
+			userIndex := -1
+			for i := range c.Users {
+				if c.Users[i].ID == order.UserID {
+					userIndex = i
+					break
+				}
+			}
+			if userIndex < 0 {
+				reviewErr = fmt.Errorf("portal order user no longer exists")
+				return
+			}
+			u := c.Users[userIndex]
+			if u.Kind() == KindAccess {
+				reviewErr = fmt.Errorf("portal orders cannot be applied to node access users")
+				return
+			}
+			if order.TrafficBytes <= 0 || order.DurationDays <= 0 {
+				reviewErr = fmt.Errorf("portal order has invalid package values")
+				return
+			}
+			if u.TrafficLimit > 0 {
+				maxInt64 := int64(^uint64(0) >> 1)
+				if u.TrafficLimit > maxInt64-order.TrafficBytes {
+					reviewErr = fmt.Errorf("traffic limit would overflow")
+					return
+				}
+				u.TrafficLimit += order.TrafficBytes
+			}
+
+			expiryBase := time.Now()
+			if u.ExpiryDate != "" {
+				expiry, parseErr := time.ParseInLocation("2006-01-02", u.ExpiryDate, time.Local)
+				if parseErr != nil {
+					reviewErr = fmt.Errorf("user has an invalid expiry date")
+					return
+				}
+				if expiry.After(expiryBase) {
+					expiryBase = expiry
+				}
+			}
+			u.ExpiryDate = expiryBase.AddDate(0, 0, order.DurationDays).Format("2006-01-02")
+			if u.Shared != nil {
+				a.sharedStamp(&c.Users[userIndex], &u, false)
+				sharedGID = u.Shared.GID
+			}
+			c.Users[userIndex] = u
+		}
+
+		c.PortalOrders[orderIndex].Status = status
+		c.PortalOrders[orderIndex].ReviewedAt = time.Now().UTC().Format(time.RFC3339)
+	})
+	if err != nil {
+		return err
+	}
+	if reviewErr != nil {
+		return reviewErr
+	}
+	if status == "approved" {
+		a.rebuildUserIndex()
+		if sharedGID != "" {
+			a.applySharedEpochs()
+			a.sharedChanged(sharedGID)
+		}
+	}
+	return nil
 }
 
 func (a *App) RemoveUser(id string) error {

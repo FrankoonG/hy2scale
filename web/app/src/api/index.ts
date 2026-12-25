@@ -5,10 +5,10 @@ import type {
   IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer,
   CertInfo, UISettings, PortConflict, PasswordConflicts,
   UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily,
-  PublicIPSettings, LiveGroup,
+  PublicIPSettings, LiveGroup, PortalPackage, PortalOrder,
 } from './types';
 
-export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily };
+export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily, PortalPackage, PortalOrder };
 
 // Auth
 export const login = (username: string, password: string) =>
@@ -261,6 +261,16 @@ export const updateNodeSettings = (data: Partial<UISettings>) =>
   api('/settings/node', { method: 'PUT', body: JSON.stringify(data) });
 export const updateWebSettings = (data: Partial<UISettings>) =>
   api('/settings/web', { method: 'PUT', body: JSON.stringify(data) });
+export const getPortalPackages = () => api<PortalPackage[]>('/portal/packages');
+export const createPortalPackage = (data: Omit<PortalPackage, 'id'>) =>
+  api<PortalPackage>('/portal/packages', { method: 'POST', body: JSON.stringify(data) });
+export const updatePortalPackage = (id: string, data: Omit<PortalPackage, 'id'>) =>
+  api<PortalPackage>(`/portal/packages/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) });
+export const deletePortalPackage = (id: string) =>
+  api(`/portal/packages/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const getPortalOrders = () => api<PortalOrder[]>('/portal/orders');
+export const reviewPortalOrder = (id: string, status: 'approved' | 'rejected') =>
+  api(`/portal/orders/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ status }) });
 export const updatePublicIPSettings = (data: PublicIPSettings) =>
   api('/settings/public-ip', { method: 'PUT', body: JSON.stringify(data) });
 export const changePassword = (data: { current_password: string; new_username?: string; new_password?: string }) =>

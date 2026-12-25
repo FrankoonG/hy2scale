@@ -14,10 +14,12 @@ import { ToastProvider, ConfirmProvider, setImperativeToast, useToast, UiLabelsP
 import { useTranslation } from 'react-i18next';
 import '@hy2scale/ui/css';
 import '@/styles/index.css';
+import '@/styles/portal.css';
 import { setTokenGetter } from '@/api/client';
 import { getToken } from '@/hooks/useAuth';
 import '@/i18n';
 import App from './App';
+import CustomerPortal from '@/pages/CustomerPortal';
 
 // Wire up token getter for API client
 setTokenGetter(getToken);
@@ -95,7 +97,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <ConfirmProvider>
             <ToastBridge />
             <UiLabels>
-              <App />
+              {(window as any).__PORTAL_MODE__ ? <CustomerPortal /> : <App />}
             </UiLabels>
           </ConfirmProvider>
         </ToastProvider>

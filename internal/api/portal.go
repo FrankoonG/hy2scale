@@ -20,9 +20,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
+	"path"
 	"net/url"
 	"strings"
 	"sync"
@@ -317,26 +320,58 @@ func (s *Server) portalRootHandler(basePath string, tlsCfg *webTLS) http.Handler
 	mux.HandleFunc("GET /api/me", s.portalAuth(s.portalMe))
 	mux.HandleFunc("GET /api/links", s.portalAuth(s.portalLinks))
 	mux.HandleFunc("GET /api/devices", s.portalAuth(s.portalDevices))
+	mux.HandleFunc("GET /api/packages", s.portalPackages)
+	mux.HandleFunc("GET /api/orders", s.portalAuth(s.portalUserOrders))
+	mux.HandleFunc("POST /api/orders", s.portalAuth(s.createPortalOrder))
 	mux.HandleFunc("POST /api/sub/reset", s.portalAuth(s.portalResetSub))
 	mux.HandleFunc("GET /sub/{id}/{token}", s.serveSub)
 
-	rawIndex := web.PortalHTML
-	if len(rawIndex) == 0 {
-		log.Printf("[portal] embedded portal index.html missing")
-		rawIndex = []byte("<!doctype html><html><body>Portal asset missing</body></html>")
+	staticFS, staticErr := fs.Sub(web.Static, "static")
+	var rawIndex []byte
+	var indexErr error
+	if staticErr != nil {
+		log.Printf("[portal] embedded static assets unavailable: %v", staticErr)
+		indexErr = staticErr
+	} else {
+		rawIndex, indexErr = fs.ReadFile(staticFS, "index.html")
+	}
+	if indexErr != nil {
+		log.Printf("[portal] embedded app index missing: %v", indexErr)
 	}
 	baseJSON, _ := json.Marshal(basePath)
-	injected := `<script>window.__PORTAL_BASE__=` + string(baseJSON) + `;</script>`
+	injected := `<script>window.__BASE__=` + string(baseJSON) + `;window.__PORTAL_MODE__=true;</script>`
 	indexBytes := []byte(strings.Replace(string(rawIndex), "<head>", "<head>"+injected, 1))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && r.URL.Path != "/index.html" && r.URL.Path != "/login" {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" || r.URL.Path == "/login" {
+			if indexErr != nil {
+				http.Error(w, "portal application is unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write(indexBytes)
+			return
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if !fs.ValidPath(name) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(indexBytes)
+		if staticErr != nil {
+			http.Error(w, "portal application is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		data, err := fs.ReadFile(staticFS, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if contentType := mime.TypeByExtension(path.Ext(name)); contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		_, _ = w.Write(data)
 	})
 
 	root := http.NewServeMux()

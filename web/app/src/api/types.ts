@@ -537,6 +537,32 @@ export interface UISettings {
   sub_http?: boolean;
 }
 
+export interface PortalPackage {
+  id: string;
+  name: string;
+  description?: string;
+  traffic_bytes: number;
+  duration_days: number;
+  price_minor: number;
+  currency: string;
+  active: boolean;
+}
+
+export interface PortalOrder {
+  id: string;
+  user_id: string;
+  username: string;
+  package_id: string;
+  package_name: string;
+  traffic_bytes: number;
+  duration_days: number;
+  price_minor: number;
+  currency: string;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+  reviewed_at?: string;
+}
+
 /** The last automatic-update run. */
 export interface AutoUpdateLast {
   at: string; // RFC3339

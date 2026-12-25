@@ -1,0 +1,336 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Button, Input } from '@hy2scale/ui';
+import { getBasePath } from '@/api/client';
+
+type PortalMe = {
+  username: string;
+  enabled: boolean;
+  status: string;
+  expiry_date: string;
+  traffic_used: number;
+  traffic_limit: number;
+  traffic_remaining: number;
+  traffic_reset: string;
+  next_reset: string;
+  rate_up: number;
+  rate_down: number;
+  max_devices: number;
+  active_devices: number;
+  sub_enabled: boolean;
+  sub_path: string;
+};
+type PortalPackage = {
+  id: string;
+  name: string;
+  description?: string;
+  traffic_bytes: number;
+  duration_days: number;
+  price_minor: number;
+  currency: string;
+};
+type PortalOrder = {
+  id: string;
+  package_name: string;
+  traffic_bytes: number;
+  duration_days: number;
+  price_minor: number;
+  currency: string;
+  status: string;
+  created_at: string;
+};
+type PortalLink = { proto: string; name: string; url: string; label?: string };
+type PortalDevice = {
+  key: string;
+  remote_ip: string;
+  protocol: string;
+  connect_at: number;
+  duration: number;
+  conn_count: number;
+};
+type Dashboard = {
+  me: PortalMe;
+  links: PortalLink[];
+  devices: PortalDevice[];
+  packages: PortalPackage[];
+  orders: PortalOrder[];
+};
+
+const GiB = 1024 ** 3;
+const basePath = getBasePath();
+
+async function portalRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set('Content-Type', 'application/json');
+  if (init.method && init.method !== 'GET') headers.set('X-Requested-With', 'hy2scale-portal');
+  const response = await fetch(`${basePath}${path}`, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const message = (await response.text()).trim();
+    throw new Error(message || `Request failed (${response.status})`);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json() as Promise<T>;
+}
+
+function formatBytes(bytes: number) {
+  return `${(bytes / GiB).toLocaleString(undefined, { maximumFractionDigits: 2 })} GB`;
+}
+
+function formatPrice(minor: number, currency: string) {
+  return `${currency} ${(minor / 100).toFixed(2)}`;
+}
+
+function formatDate(value: string) {
+  if (!value) return 'No expiry date';
+  const date = new Date(`${value}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
+}
+
+async function fetchDashboard(): Promise<Dashboard> {
+  const [me, linksResult, devicesResult, packages, ordersResult] = await Promise.all([
+    portalRequest<PortalMe>('/api/me'),
+    portalRequest<{ links: PortalLink[] }>('/api/links'),
+    portalRequest<{ devices: PortalDevice[] }>('/api/devices'),
+    portalRequest<PortalPackage[]>('/api/packages'),
+    portalRequest<{ orders: PortalOrder[] }>('/api/orders'),
+  ]);
+  return { me, links: linksResult.links, devices: devicesResult.devices, packages, orders: ordersResult.orders };
+}
+
+export default function CustomerPortal() {
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [selectedPackage, setSelectedPackage] = useState('');
+
+  const loadDashboard = useCallback(async () => {
+    setError('');
+    try {
+      setDashboard(await fetchDashboard());
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+      throw requestError;
+    }
+  }, []);
+
+  const retrySession = async () => {
+    setCheckingSession(true);
+    setError('');
+    try {
+      setDashboard(await fetchDashboard());
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    } finally {
+      setCheckingSession(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    fetchDashboard().then((data) => {
+      if (active) setDashboard(data);
+    }).catch((requestError: unknown) => {
+      if (active && requestError instanceof Error && !requestError.message.includes('unauthorized')) {
+        setError(requestError.message);
+      }
+    }).finally(() => {
+      if (active) setCheckingSession(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!dashboard) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      fetchDashboard().then((data) => {
+        if (active) {
+          setDashboard(data);
+          setError('');
+        }
+      }).catch((requestError: unknown) => {
+        if (!active) return;
+        const message = requestError instanceof Error ? requestError.message : String(requestError);
+        if (message.includes('unauthorized')) setDashboard(null);
+        else setError(message);
+      });
+    }, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [dashboard?.me.username]);
+
+  const signIn = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await portalRequest('/api/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      setPassword('');
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    setBusy(true);
+    try {
+      await portalRequest('/api/logout', { method: 'POST' });
+      setDashboard(null);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const orderPackage = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedPackage) return;
+    setBusy(true);
+    setError('');
+    try {
+      await portalRequest('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({ package_id: selectedPackage }),
+      });
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetSubscription = async () => {
+    if (!window.confirm('Reset your subscription link? Your existing link will stop working.')) return;
+    setBusy(true);
+    try {
+      await portalRequest('/api/sub/reset', { method: 'POST' });
+      await loadDashboard();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : String(requestError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const usagePercent = useMemo(() => {
+    if (!dashboard?.me.traffic_limit) return 0;
+    return Math.min(100, Math.max(0, dashboard.me.traffic_used / dashboard.me.traffic_limit * 100));
+  }, [dashboard?.me.traffic_limit, dashboard?.me.traffic_used]);
+
+  if (checkingSession) return <main className="portal-shell"><section className="portal-card">Loading your account…</section></main>;
+  if (!dashboard) {
+    return (
+      <main className="portal-shell">
+        <form className="portal-card portal-login" onSubmit={signIn}>
+          <div className="portal-brand">HY2 SCALE</div>
+          <h1>Customer Portal</h1>
+          <p>Sign in with the username and password provided for your service account.</p>
+          {error && <div className="portal-error" role="alert">{error}</div>}
+          <label htmlFor="portal-username">Username</label>
+          <Input id="portal-username" autoComplete="username" required value={username} onChange={(event) => setUsername(event.target.value)} />
+          <label htmlFor="portal-password">Password</label>
+          <Input id="portal-password" type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+          <Button type="submit" variant="primary" fullWidth loading={busy}>Sign in</Button>
+          {error && <Button type="button" className="portal-retry" onClick={retrySession}>Retry connection</Button>}
+        </form>
+      </main>
+    );
+  }
+
+  const me = dashboard.me;
+  return (
+    <main className="portal-shell">
+      <header className="portal-topbar">
+        <div><div className="portal-brand">HY2 SCALE</div><h1>Customer Portal</h1></div>
+        <div className="portal-account"><span>{me.username}</span><Button onClick={signOut} disabled={busy}>Sign out</Button></div>
+      </header>
+      {error && <div className="portal-error" role="alert">{error}</div>}
+      <section className="portal-grid">
+        <article className="portal-card">
+          <h2>Service status</h2>
+          <p className={`portal-status ${me.status}`}>{me.status.replace('_', ' ')}</p>
+          <dl><dt>Expires</dt><dd>{formatDate(me.expiry_date)}</dd><dt>Active devices</dt><dd>{me.active_devices}{me.max_devices ? ` / ${me.max_devices}` : ''}</dd></dl>
+        </article>
+        <article className="portal-card">
+          <h2>Data usage</h2>
+          <div className="portal-usage">{formatBytes(me.traffic_used)} used</div>
+          <div className="portal-progress"><span style={{ width: `${usagePercent}%` }} /></div>
+          <p>{me.traffic_limit > 0 ? `${formatBytes(me.traffic_remaining)} remaining of ${formatBytes(me.traffic_limit)}` : 'Unlimited data'}</p>
+          {me.next_reset && <p className="portal-muted">Resets {new Date(me.next_reset).toLocaleString()}</p>}
+        </article>
+      </section>
+
+      <section className="portal-card">
+        <div className="portal-section-heading"><h2>Subscription link</h2>{me.sub_enabled && <Button onClick={resetSubscription} disabled={busy}>Reset link</Button>}</div>
+        {me.sub_enabled ? <a className="portal-url" href={me.sub_path}>{`${window.location.origin}${me.sub_path}`}</a> : <p className="portal-muted">No subscription link is configured for this account.</p>}
+      </section>
+
+      <section className="portal-card">
+        <h2>Connection links</h2>
+        {dashboard.links.length ? <div className="portal-list">{dashboard.links.map((link, index) => (
+          <div className="portal-list-row" key={`${link.proto}-${link.url}-${index}`}>
+            <div><strong>{link.name || link.proto}</strong><span className="portal-muted">{link.label || link.proto}</span></div>
+            <a href={link.url} className="portal-url">{link.url}</a>
+          </div>
+        ))}</div> : <p className="portal-muted">No connection links are available.</p>}
+      </section>
+
+      <section className="portal-card">
+        <h2>Active devices</h2>
+        {dashboard.devices.length ? <div className="portal-list">{dashboard.devices.map((device) => (
+          <div className="portal-list-row" key={device.key}>
+            <div><strong>{device.protocol}</strong><span className="portal-muted">{device.remote_ip}</span></div>
+            <span>{device.conn_count} connection{device.conn_count === 1 ? '' : 's'}</span>
+          </div>
+        ))}</div> : <p className="portal-muted">No active devices.</p>}
+      </section>
+
+      <section className="portal-card">
+        <h2>Available packages</h2>
+        {dashboard.packages.length ? (
+          <form onSubmit={orderPackage}>
+            <div className="portal-package-grid">{dashboard.packages.map((pkg) => (
+              <label className={`portal-package ${selectedPackage === pkg.id ? 'selected' : ''}`} key={pkg.id}>
+                <input type="radio" name="package" value={pkg.id} checked={selectedPackage === pkg.id} onChange={() => setSelectedPackage(pkg.id)} />
+                <strong>{pkg.name}</strong>
+                <span>{formatBytes(pkg.traffic_bytes)} · {pkg.duration_days} days</span>
+                <b>{formatPrice(pkg.price_minor, pkg.currency)}</b>
+                {pkg.description && <small>{pkg.description}</small>}
+              </label>
+            ))}</div>
+            <p className="portal-muted">Orders are requests. The administrator will verify payment and approve your package.</p>
+            <Button type="submit" variant="primary" disabled={!selectedPackage || busy} loading={busy}>Request package</Button>
+          </form>
+        ) : <p className="portal-muted">There are no packages available right now.</p>}
+      </section>
+
+      <section className="portal-card">
+        <h2>My orders</h2>
+        {dashboard.orders.length ? <div className="portal-list">{dashboard.orders.map((order) => (
+          <div className="portal-list-row" key={order.id}>
+            <div><strong>{order.package_name}</strong><span className="portal-muted">{new Date(order.created_at).toLocaleString()}</span></div>
+            <span>{formatBytes(order.traffic_bytes)} · {order.duration_days} days · {formatPrice(order.price_minor, order.currency)}</span>
+            <b className={`portal-order-status ${order.status}`}>{order.status}</b>
+          </div>
+        ))}</div> : <p className="portal-muted">You have not placed any orders.</p>}
+      </section>
+      <footer className="portal-footer">HY2 SCALE · Customer self-service</footer>
+    </main>
+  );
+}

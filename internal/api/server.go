@@ -132,6 +132,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.proxyRoutes(authed)
 	s.endpointRoutes(authed)
 	s.webRoutes(authed)
+	s.portalRoutes(authed)
 	s.publicIPRoutes(authed)
 	s.geoipRoutes(authed)
 	s.policySystemRoutes(authed)
@@ -176,6 +177,7 @@ func (s *Server) Start(ctx context.Context) error {
 		"proxies":    true,
 		"users":      true,
 		"tls":        true,
+		"portal":     true,
 		"rules":      true,
 		"interfaces": true,
 		"endpoints":  true,

@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   AppLayout, Sidebar, Topbar, useMediaQuery, useStoredState, boolCodec, type IconComponent,
   IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconServer, IconPlug,
-  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconList, IconNetwork, IconWrench, IconClipboardList, useConfirm,
+  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconList, IconNetwork, IconWrench, IconClipboardList, IconPackage, useConfirm,
 } from '@hy2scale/ui';
 import { useAuthStore } from '@/store/auth';
 import { useNodeStore } from '@/store/node';
@@ -27,6 +27,7 @@ const icons: Record<string, IconComponent> = {
   proxies: IconServer,             // inbound proxy / VPN services
   endpoints: IconPlug,             // WireGuard endpoints
   tls: IconShieldCheck,            // certificates
+  portal: IconPackage,
   tools: IconWrench,               // network tests and a terminal
   audit: IconClipboardList,        // flow records
   logs: IconScrollText,
@@ -37,12 +38,12 @@ const icons: Record<string, IconComponent> = {
 const navGroups: { key: string; label?: string; items: string[] }[] = [
   { key: 'main', items: ['overview'] },
   { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'members', 'interfaces', 'rules'] },
-  { key: 'access', label: 'nav.groupAccess', items: ['users', 'proxies', 'endpoints', 'tls'] },
+  { key: 'access', label: 'nav.groupAccess', items: ['users', 'proxies', 'endpoints', 'tls', 'portal'] },
 ];
 const bottomNav = ['tools', 'audit', 'logs', 'settings'];
 const navPaths: Record<string, string> = {
   overview: '/overview', nodes: '/nodes', members: '/members', interfaces: '/interfaces', rules: '/rules',
-  users: '/users', proxies: '/proxies', endpoints: '/endpoints', tls: '/tls', tools: '/tools', audit: '/audit', logs: '/logs', settings: '/settings',
+  users: '/users', proxies: '/proxies', endpoints: '/endpoints', tls: '/tls', portal: '/portal', tools: '/tools', audit: '/audit', logs: '/logs', settings: '/settings',
 };
 const navKeys = Object.keys(navPaths);
 
@@ -87,13 +88,13 @@ export default function MainLayout({ children }: { children: ReactNode }) {
       {t(`nav.${activePage}` as any)}
       {view === 'topo' ? <IconList /> : <IconNetwork />}
     </button>
-  ) : t(`nav.${activePage}` as any);
+  ) : activePage === 'portal' ? 'Portal' : t(`nav.${activePage}` as any);
 
   const navItem = (key: string) => {
     const Icon = icons[key];
     return {
       key,
-      label: t(`nav.${key}` as any),
+      label: key === 'portal' ? 'Portal' : t(`nav.${key}` as any),
       icon: <Icon />,
       disabled: (forcePasswordChange && key !== 'settings') || ((key === 'logs' || key === 'audit') && stored.loaded && !stored[key]),
     };
