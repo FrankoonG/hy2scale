@@ -180,6 +180,13 @@ type Config struct {
 	PortalCertID   string `yaml:"portal_cert_id,omitempty" json:"portal_cert_id,omitempty"`
 	PortalPackages []PortalPackage `yaml:"portal_packages,omitempty" json:"portal_packages,omitempty"`
 	PortalOrders   []PortalOrder   `yaml:"portal_orders,omitempty" json:"portal_orders,omitempty"`
+	PortalLoginTitle   string `yaml:"portal_login_title,omitempty" json:"portal_login_title,omitempty"`
+	PortalLoginMessage string `yaml:"portal_login_message,omitempty" json:"portal_login_message,omitempty"`
+	PortalGuides       map[string]PortalServiceGuide `yaml:"portal_guides,omitempty" json:"portal_guides,omitempty"`
+	PortalAnnouncements []PortalAnnouncement `yaml:"portal_announcements,omitempty" json:"portal_announcements,omitempty"`
+	PortalTelegramToken string `yaml:"portal_telegram_token,omitempty" json:"portal_telegram_token,omitempty"`
+	PortalTelegramChatID string `yaml:"portal_telegram_chat_id,omitempty" json:"portal_telegram_chat_id,omitempty"`
+	PortalTelegramProxy string `yaml:"portal_telegram_proxy,omitempty" json:"portal_telegram_proxy,omitempty"`
 	// WrittenBy: the version that last saved this file (an older version
 	// rewriting it drops the field).
 	WrittenBy string `yaml:"written_by,omitempty" json:"-"`

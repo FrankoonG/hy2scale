@@ -42,15 +42,34 @@ type PortalLink = { proto: string; name: string; url: string; label?: string };
 type PortalDevice = {
   key: string;
   remote_ip: string;
-  protocol: string;
+  device_model: string;
+  protocols: string[];
   connect_at: number;
-  duration: number;
-  conn_count: number;
+};
+type PortalGuide = {
+  protocol: string;
+  title: string;
+  description?: string;
+  instructions?: string;
+  link_url?: string;
+  link_label?: string;
+};
+type PortalAnnouncement = {
+  id: string;
+  title: string;
+  message: string;
+  created_at: string;
+};
+type PortalPublicConfig = {
+  title: string;
+  message: string;
 };
 type Dashboard = {
   me: PortalMe;
   links: PortalLink[];
   devices: PortalDevice[];
+  guides: PortalGuide[];
+  announcements: PortalAnnouncement[];
   packages: PortalPackage[];
   orders: PortalOrder[];
 };
@@ -90,18 +109,32 @@ function formatDate(value: string) {
 }
 
 async function fetchDashboard(): Promise<Dashboard> {
-  const [me, linksResult, devicesResult, packages, ordersResult] = await Promise.all([
+  const [me, linksResult, devicesResult, servicesResult, announcementsResult, packages, ordersResult] = await Promise.all([
     portalRequest<PortalMe>('/api/me'),
     portalRequest<{ links: PortalLink[] }>('/api/links'),
     portalRequest<{ devices: PortalDevice[] }>('/api/devices'),
+    portalRequest<{ guides: PortalGuide[] }>('/api/services'),
+    portalRequest<{ announcements: PortalAnnouncement[] }>('/api/announcements'),
     portalRequest<PortalPackage[]>('/api/packages'),
     portalRequest<{ orders: PortalOrder[] }>('/api/orders'),
   ]);
-  return { me, links: linksResult.links, devices: devicesResult.devices, packages, orders: ordersResult.orders };
+  return {
+    me,
+    links: linksResult.links,
+    devices: devicesResult.devices,
+    guides: servicesResult.guides,
+    announcements: announcementsResult.announcements,
+    packages,
+    orders: ordersResult.orders,
+  };
 }
 
 export default function CustomerPortal() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [publicConfig, setPublicConfig] = useState<PortalPublicConfig>({
+    title: 'Customer Portal',
+    message: 'Sign in with the username and password provided for your service account.',
+  });
   const [checkingSession, setCheckingSession] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -133,6 +166,11 @@ export default function CustomerPortal() {
 
   useEffect(() => {
     let active = true;
+    portalRequest<PortalPublicConfig>('/api/portal-config').then((config) => {
+      if (active) setPublicConfig(config);
+    }).catch((requestError: unknown) => {
+      if (active) setError(requestError instanceof Error ? requestError.message : String(requestError));
+    });
     fetchDashboard().then((data) => {
       if (active) setDashboard(data);
     }).catch((requestError: unknown) => {
@@ -239,8 +277,8 @@ export default function CustomerPortal() {
       <main className="portal-shell">
         <form className="portal-card portal-login" onSubmit={signIn}>
           <div className="portal-brand">HY2 SCALE</div>
-          <h1>Customer Portal</h1>
-          <p>Sign in with the username and password provided for your service account.</p>
+          <h1>{publicConfig.title}</h1>
+          <p>{publicConfig.message}</p>
           {error && <div className="portal-error" role="alert">{error}</div>}
           <label htmlFor="portal-username">Username</label>
           <Input id="portal-username" autoComplete="username" required value={username} onChange={(event) => setUsername(event.target.value)} />
@@ -257,10 +295,21 @@ export default function CustomerPortal() {
   return (
     <main className="portal-shell">
       <header className="portal-topbar">
-        <div><div className="portal-brand">HY2 SCALE</div><h1>Customer Portal</h1></div>
-        <div className="portal-account"><span>{me.username}</span><Button onClick={signOut} disabled={busy}>Sign out</Button></div>
+        <div><div className="portal-brand">HY2 SCALE</div><h1>{publicConfig.title}</h1></div>
+        <div className="portal-account"><span>{me.username}</span><Button variant="danger" onClick={signOut} disabled={busy}>Sign out</Button></div>
       </header>
       {error && <div className="portal-error" role="alert">{error}</div>}
+      {!!dashboard.announcements.length && (
+        <section className="portal-card portal-announcements" aria-label="Announcements">
+          <h2>Announcements</h2>
+          {dashboard.announcements.map((announcement) => (
+            <article className="portal-announcement" key={announcement.id}>
+              <strong>{announcement.title}</strong><p>{announcement.message}</p>
+              <time>{new Date(announcement.created_at).toLocaleDateString()}</time>
+            </article>
+          ))}
+        </section>
+      )}
       <section className="portal-grid">
         <article className="portal-card">
           <h2>Service status</h2>
@@ -282,21 +331,32 @@ export default function CustomerPortal() {
       </section>
 
       <section className="portal-card">
-        <h2>Connection links</h2>
-        {dashboard.links.length ? <div className="portal-list">{dashboard.links.map((link, index) => (
-          <div className="portal-list-row" key={`${link.proto}-${link.url}-${index}`}>
-            <div><strong>{link.name || link.proto}</strong><span className="portal-muted">{link.label || link.proto}</span></div>
-            <a href={link.url} className="portal-url">{link.url}</a>
-          </div>
-        ))}</div> : <p className="portal-muted">No connection links are available.</p>}
+        <h2>Enabled services</h2>
+        {dashboard.guides.length ? <div className="portal-list">{dashboard.guides.map((guide) => {
+          const links = dashboard.links.filter((link) => link.proto === guide.protocol);
+          return (
+            <article className="portal-service-guide" key={guide.protocol}>
+              <h3>{guide.title}</h3>
+              {guide.description && <p>{guide.description}</p>}
+              {guide.instructions && <p className="portal-guide-instructions">{guide.instructions}</p>}
+              {guide.link_url && <a className="portal-url" href={guide.link_url} target="_blank" rel="noreferrer">{guide.link_label || 'Open service link'}</a>}
+              {links.map((link, index) => (
+                <div className="portal-guide-link" key={`${link.url}-${index}`}>
+                  <strong>{link.name || link.proto}</strong>{link.label && <span className="portal-muted">{link.label}</span>}
+                  <a href={link.url} className="portal-url">{link.url}</a>
+                </div>
+              ))}
+            </article>
+          );
+        })}</div> : <p className="portal-muted">No enabled services are available for your account.</p>}
       </section>
 
       <section className="portal-card">
         <h2>Active devices</h2>
         {dashboard.devices.length ? <div className="portal-list">{dashboard.devices.map((device) => (
           <div className="portal-list-row" key={device.key}>
-            <div><strong>{device.protocol}</strong><span className="portal-muted">{device.remote_ip}</span></div>
-            <span>{device.conn_count} connection{device.conn_count === 1 ? '' : 's'}</span>
+            <div><strong>{device.device_model || 'Device'}</strong><span className="portal-muted">{device.remote_ip}</span></div>
+            <span>{device.protocols.join(', ') || 'Active service'}</span>
           </div>
         ))}</div> : <p className="portal-muted">No active devices.</p>}
       </section>

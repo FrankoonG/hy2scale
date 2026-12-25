@@ -499,6 +499,15 @@ export interface UISettings {
   portal_domain?: string;
   portal_base_path?: string;
   portal_cert_id?: string;
+  portal_login_title?: string;
+  portal_login_message?: string;
+  portal_telegram_token?: string;
+  portal_telegram_clear_token?: boolean;
+  portal_telegram_chat_id?: string;
+  portal_telegram_proxy?: string;
+  portal_telegram_clear_proxy?: boolean;
+  portal_telegram_bot_configured?: boolean;
+  portal_telegram_proxy_configured?: boolean;
   // DNS resolver (relay-routed) — reroutes hy2scale's own internal name
   // lookups (rules-engine domain rules etc.) through a clean upstream
   // DNS reachable via the rule's own exit, so a polluted local
@@ -561,6 +570,22 @@ export interface PortalOrder {
   status: 'pending' | 'approved' | 'rejected';
   created_at: string;
   reviewed_at?: string;
+}
+
+export interface PortalGuide {
+  title: string;
+  description?: string;
+  instructions?: string;
+  link_url?: string;
+  link_label?: string;
+}
+
+export interface PortalAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  active: boolean;
+  created_at: string;
 }
 
 /** The last automatic-update run. */

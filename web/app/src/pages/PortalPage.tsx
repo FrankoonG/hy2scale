@@ -1,11 +1,11 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Badge, Button, Card, FormGrid, FormGroup, FormStack, Input, Select, Table, Textarea, Toggle,
   useConfirm, useToast, type Column,
 } from '@hy2scale/ui';
 import * as api from '@/api';
-import type { PortalOrder, PortalPackage } from '@/api';
+import type { PortalAnnouncement, PortalGuide, PortalOrder, PortalPackage } from '@/api';
 
 const GiB = 1024 ** 3;
 type PackageDraft = {
@@ -20,6 +20,10 @@ type PackageDraft = {
 
 const emptyDraft: PackageDraft = {
   name: '', description: '', trafficGB: '100', durationDays: '30', price: '0.00', currency: 'USD', active: true,
+};
+const guideProtocols: Record<string, string> = {
+  hy2: 'Hysteria2', ss: 'Shadowsocks', trojan: 'Trojan', socks5: 'SOCKS5',
+  http: 'HTTP Proxy', ikev2: 'IKEv2', l2tp: 'L2TP/IPsec', openvpn: 'OpenVPN',
 };
 
 function packagePayload(draft: PackageDraft): Omit<PortalPackage, 'id'> {
@@ -50,6 +54,8 @@ export default function PortalPage() {
   const certsQ = useQuery({ queryKey: ['certs'], queryFn: api.getCerts });
   const packagesQ = useQuery({ queryKey: ['portalPackages'], queryFn: api.getPortalPackages });
   const ordersQ = useQuery({ queryKey: ['portalOrders'], queryFn: api.getPortalOrders, refetchInterval: 10000 });
+  const guidesQ = useQuery({ queryKey: ['portalGuides'], queryFn: api.getPortalGuides });
+  const announcementsQ = useQuery({ queryKey: ['portalAnnouncements'], queryFn: api.getPortalAnnouncements });
 
   const settings = settingsQ.data;
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -61,13 +67,39 @@ export default function PortalPage() {
   const [draft, setDraft] = useState<PackageDraft>(emptyDraft);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [savingPackage, setSavingPackage] = useState(false);
+  const [loginTitle, setLoginTitle] = useState<string | null>(null);
+  const [loginMessage, setLoginMessage] = useState<string | null>(null);
+  const [telegramChatID, setTelegramChatID] = useState<string | null>(null);
+  const [botToken, setBotToken] = useState('');
+  const [clearBotToken, setClearBotToken] = useState(false);
+  const [telegramProxy, setTelegramProxy] = useState('');
+  const [clearTelegramProxy, setClearTelegramProxy] = useState(false);
+  const [guides, setGuides] = useState<Record<string, PortalGuide>>({});
+  const [savingGuides, setSavingGuides] = useState(false);
+  const [announcementTitle, setAnnouncementTitle] = useState('');
+  const [announcementMessage, setAnnouncementMessage] = useState('');
+  const [announcementActive, setAnnouncementActive] = useState(true);
+  const [editingAnnouncement, setEditingAnnouncement] = useState<PortalAnnouncement | null>(null);
+  const [savingAnnouncement, setSavingAnnouncement] = useState(false);
+
+  useEffect(() => {
+    if (!guidesQ.data) return;
+    const next: Record<string, PortalGuide> = {};
+    for (const [key, title] of Object.entries(guideProtocols)) {
+      next[key] = guidesQ.data[key] || { title, description: '', instructions: '', link_url: '', link_label: '' };
+    }
+    setGuides(next);
+  }, [guidesQ.data]);
 
   const portalEnabled = enabled ?? !!settings?.portal_enabled;
   const portalListen = listen ?? settings?.portal_listen ?? '0.0.0.0:8443';
   const portalDomain = domain ?? settings?.portal_domain ?? '';
   const portalBasePath = basePath ?? settings?.portal_base_path ?? '';
   const portalCertId = certId ?? settings?.portal_cert_id ?? '';
-  const queryError = settingsQ.error || certsQ.error || packagesQ.error || ordersQ.error;
+  const portalLoginTitle = loginTitle ?? settings?.portal_login_title ?? '';
+  const portalLoginMessage = loginMessage ?? settings?.portal_login_message ?? '';
+  const portalTelegramChatID = telegramChatID ?? settings?.portal_telegram_chat_id ?? '';
+  const queryError = settingsQ.error || certsQ.error || packagesQ.error || ordersQ.error || guidesQ.error || announcementsQ.error;
   const portalURL = useMemo(() => {
     const url = new URL(window.location.origin);
     const port = portalListen.match(/:(\d+)$/)?.[1];
@@ -91,6 +123,8 @@ export default function PortalPage() {
         portal_domain: portalDomain.trim(),
         portal_base_path: portalBasePath.trim(),
         portal_cert_id: portalCertId,
+        portal_login_title: portalLoginTitle.trim(),
+        portal_login_message: portalLoginMessage.trim(),
       });
       await queryClient.invalidateQueries({ queryKey: ['settings'] });
       toast.success('Portal settings saved.');
@@ -98,6 +132,86 @@ export default function PortalPage() {
       toast.error(error instanceof Error ? error.message : String(error));
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const saveTelegram = async (event: FormEvent) => {
+    event.preventDefault();
+    setSavingSettings(true);
+    try {
+      await api.updateWebSettings({
+        portal_telegram_chat_id: portalTelegramChatID.trim(),
+        ...(botToken.trim() ? { portal_telegram_token: botToken.trim() } : {}),
+        ...(clearBotToken ? { portal_telegram_clear_token: true } : {}),
+        ...(telegramProxy.trim() ? { portal_telegram_proxy: telegramProxy.trim() } : {}),
+        ...(clearTelegramProxy ? { portal_telegram_clear_proxy: true } : {}),
+      });
+      setBotToken('');
+      setTelegramProxy('');
+      setClearBotToken(false);
+      setClearTelegramProxy(false);
+      await queryClient.invalidateQueries({ queryKey: ['settings'] });
+      toast.success('Telegram settings saved.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const saveGuides = async () => {
+    setSavingGuides(true);
+    try {
+      await api.updatePortalGuides(guides);
+      await queryClient.invalidateQueries({ queryKey: ['portalGuides'] });
+      toast.success('Service guides saved.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingGuides(false);
+    }
+  };
+
+  const saveAnnouncement = async (event: FormEvent) => {
+    event.preventDefault();
+    setSavingAnnouncement(true);
+    try {
+      const payload = { title: announcementTitle, message: announcementMessage, active: announcementActive };
+      if (editingAnnouncement) await api.updatePortalAnnouncement(editingAnnouncement.id, payload);
+      else await api.createPortalAnnouncement(payload);
+      await queryClient.invalidateQueries({ queryKey: ['portalAnnouncements'] });
+      setEditingAnnouncement(null);
+      setAnnouncementTitle('');
+      setAnnouncementMessage('');
+      setAnnouncementActive(true);
+      toast.success(editingAnnouncement ? 'Announcement updated.' : 'Announcement published.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingAnnouncement(false);
+    }
+  };
+
+  const editAnnouncement = (item: PortalAnnouncement) => {
+    setEditingAnnouncement(item);
+    setAnnouncementTitle(item.title);
+    setAnnouncementMessage(item.message);
+    setAnnouncementActive(item.active);
+  };
+
+  const removeAnnouncement = async (item: PortalAnnouncement) => {
+    if (!await confirm({
+      title: 'Delete announcement',
+      message: `Delete "${item.title}"? It will be removed from customer portals.`,
+      confirmText: 'Delete',
+      danger: true,
+    })) return;
+    try {
+      await api.deletePortalAnnouncement(item.id);
+      await queryClient.invalidateQueries({ queryKey: ['portalAnnouncements'] });
+      toast.success('Announcement deleted.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -227,6 +341,111 @@ export default function PortalPage() {
           <p className="text-muted">Portal URL: <a href={portalURL} target="_blank" rel="noreferrer">{portalURL}</a></p>
           <Button variant="primary" onClick={saveSettings} loading={savingSettings}>Save portal settings</Button>
         </FormStack>
+      </Card>
+
+      <Card title="Customer login page">
+        <FormStack maxWidth={760}>
+          <p className="text-muted">Customize the title and message shown before customers sign in. Leave either field blank to use the default text.</p>
+          <FormGroup label="Login title">
+            <Input maxLength={100} value={portalLoginTitle} onChange={(event) => setLoginTitle(event.target.value)} placeholder="Customer Portal" />
+          </FormGroup>
+          <FormGroup label="Login message">
+            <Textarea rows={3} maxLength={1000} value={portalLoginMessage} onChange={(event) => setLoginMessage(event.target.value)} placeholder="Sign in with the username and password provided for your service account." />
+          </FormGroup>
+          <Button variant="primary" onClick={saveSettings} loading={savingSettings}>Save login page</Button>
+        </FormStack>
+      </Card>
+
+      <Card title="Telegram order notifications">
+        <form onSubmit={saveTelegram}>
+          <FormStack maxWidth={760}>
+            <p className="text-muted">Create a Telegram bot with BotFather and add it to your review chat. Only the configured chat ID can use the order-review buttons.</p>
+            <FormGroup label="Bot token" hint={settings?.portal_telegram_bot_configured ? 'A bot token is already saved. Leave blank to keep it unchanged.' : 'Create a bot with @BotFather and paste its token here.'}>
+              <Input type="password" autoComplete="new-password" value={botToken} onChange={(event) => { setBotToken(event.target.value); setClearBotToken(false); }} placeholder={settings?.portal_telegram_bot_configured ? 'Token saved' : '123456:ABC...'} />
+            </FormGroup>
+            {settings?.portal_telegram_bot_configured && (
+              <FormGroup label="Remove saved bot token">
+                <Toggle checked={clearBotToken} onChange={(event) => { setClearBotToken(event.target.checked); setBotToken(''); }} />
+              </FormGroup>
+            )}
+            <FormGrid>
+              <FormGroup label="Allowed Telegram chat ID" hint="Use a private chat ID or a group ID such as -1001234567890.">
+                <Input value={portalTelegramChatID} onChange={(event) => setTelegramChatID(event.target.value)} placeholder="123456789" />
+              </FormGroup>
+              <FormGroup label="Telegram proxy (optional)" hint="HTTP(S) or SOCKS5 proxy URL. Leave blank to keep the saved proxy.">
+                <Input type="password" autoComplete="new-password" value={telegramProxy} onChange={(event) => { setTelegramProxy(event.target.value); setClearTelegramProxy(false); }} placeholder={settings?.portal_telegram_proxy_configured ? 'Proxy saved' : 'socks5://user:pass@host:port'} />
+              </FormGroup>
+            </FormGrid>
+            {settings?.portal_telegram_proxy_configured && (
+              <FormGroup label="Remove saved Telegram proxy">
+                <Toggle checked={clearTelegramProxy} onChange={(event) => { setClearTelegramProxy(event.target.checked); setTelegramProxy(''); }} />
+              </FormGroup>
+            )}
+            <Button type="submit" variant="primary" loading={savingSettings}>Save Telegram settings</Button>
+          </FormStack>
+        </form>
+      </Card>
+
+      <Card title="Customer service guides">
+        <FormStack maxWidth={900}>
+          <p className="text-muted">Guides appear only when the matching service is enabled and allowed for that customer.</p>
+          {Object.entries(guideProtocols).map(([key, protocol]) => {
+            const guide = guides[key] || { title: protocol, description: '', instructions: '', link_url: '', link_label: '' };
+            return (
+              <section className="portal-admin-guide" key={key}>
+                <h3>{protocol}</h3>
+                <FormGrid>
+                  <FormGroup label="Title">
+                    <Input value={guide.title} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, title: event.target.value } })} />
+                  </FormGroup>
+                  <FormGroup label="Description">
+                    <Input value={guide.description || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, description: event.target.value } })} />
+                  </FormGroup>
+                  <FormGroup label="Connection link URL">
+                    <Input value={guide.link_url || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, link_url: event.target.value } })} placeholder="https://" />
+                  </FormGroup>
+                  <FormGroup label="Connection link label">
+                    <Input value={guide.link_label || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, link_label: event.target.value } })} placeholder="Download configuration" />
+                  </FormGroup>
+                </FormGrid>
+                <FormGroup label="Setup instructions">
+                  <Textarea rows={3} value={guide.instructions || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, instructions: event.target.value } })} />
+                </FormGroup>
+              </section>
+            );
+          })}
+          <Button variant="primary" onClick={saveGuides} loading={savingGuides} disabled={guidesQ.isLoading}>Save service guides</Button>
+        </FormStack>
+      </Card>
+
+      <Card title={editingAnnouncement ? 'Edit announcement' : 'Customer announcements'}>
+        <form onSubmit={saveAnnouncement}>
+          <FormStack maxWidth={900}>
+            <FormGrid>
+              <FormGroup label="Title" required>
+                <Input required maxLength={120} value={announcementTitle} onChange={(event) => setAnnouncementTitle(event.target.value)} />
+              </FormGroup>
+              <FormGroup label="Visible to customers">
+                <Toggle checked={announcementActive} onChange={(event) => setAnnouncementActive(event.target.checked)} />
+              </FormGroup>
+            </FormGrid>
+            <FormGroup label="Message" required>
+              <Textarea required rows={4} maxLength={2000} value={announcementMessage} onChange={(event) => setAnnouncementMessage(event.target.value)} />
+            </FormGroup>
+            <div>
+              <Button type="submit" variant="primary" loading={savingAnnouncement}>{editingAnnouncement ? 'Save announcement' : 'Publish announcement'}</Button>{' '}
+              {editingAnnouncement && <Button type="button" onClick={() => { setEditingAnnouncement(null); setAnnouncementTitle(''); setAnnouncementMessage(''); setAnnouncementActive(true); }}>Cancel</Button>}
+            </div>
+          </FormStack>
+        </form>
+        <div className="portal-admin-announcements">
+          {(announcementsQ.data || []).map((item) => (
+            <div className="portal-admin-announcement" key={item.id}>
+              <div><strong>{item.title}</strong> <Badge variant={item.active ? 'green' : 'muted'}>{item.active ? 'Published' : 'Hidden'}</Badge><p>{item.message}</p></div>
+              <div><Button size="sm" onClick={() => editAnnouncement(item)}>Edit</Button>{' '}<Button size="sm" variant="danger" onClick={() => removeAnnouncement(item)}>Delete</Button></div>
+            </div>
+          ))}
+        </div>
       </Card>
 
       <Card title="Orderable packages" count={packagesQ.data?.length || 0} noPadding>

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -22,6 +23,23 @@ func (s *Server) portalRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/portal/packages/{id}", s.deletePortalPackage)
 	m.HandleFunc("GET /api/portal/orders", s.getPortalOrders)
 	m.HandleFunc("PUT /api/portal/orders/{id}", s.reviewPortalOrder)
+	m.HandleFunc("GET /api/portal/guides", s.getPortalGuides)
+	m.HandleFunc("PUT /api/portal/guides", s.updatePortalGuides)
+	m.HandleFunc("GET /api/portal/announcements", s.getPortalAnnouncements)
+	m.HandleFunc("POST /api/portal/announcements", s.createPortalAnnouncement)
+	m.HandleFunc("PUT /api/portal/announcements/{id}", s.updatePortalAnnouncement)
+	m.HandleFunc("DELETE /api/portal/announcements/{id}", s.deletePortalAnnouncement)
+}
+
+var portalGuideProtocols = map[string]string{
+	"hy2": "Hysteria2",
+	"ss": "Shadowsocks",
+	"trojan": "Trojan",
+	"socks5": "SOCKS5",
+	"http": "HTTP Proxy",
+	"ikev2": "IKEv2",
+	"l2tp": "L2TP/IPsec",
+	"openvpn": "OpenVPN",
 }
 
 func newPortalID() (string, error) {
@@ -164,6 +182,156 @@ func (s *Server) getPortalOrders(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, orders)
 }
 
+func (s *Server) getPortalGuides(w http.ResponseWriter, _ *http.Request) {
+	guides := s.app.Store().Get().PortalGuides
+	if guides == nil {
+		guides = map[string]app.PortalServiceGuide{}
+	}
+	writeJSON(w, guides)
+}
+
+func (s *Server) updatePortalGuides(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 48<<10)
+	var guides map[string]app.PortalServiceGuide
+	if err := json.NewDecoder(r.Body).Decode(&guides); err != nil || guides == nil {
+		http.Error(w, "invalid service guides", http.StatusBadRequest)
+		return
+	}
+	for key, guide := range guides {
+		if _, ok := portalGuideProtocols[key]; !ok {
+			http.Error(w, "unsupported protocol: "+key, http.StatusBadRequest)
+			return
+		}
+		guide.Title = strings.TrimSpace(guide.Title)
+		guide.Description = strings.TrimSpace(guide.Description)
+		guide.Instructions = strings.TrimSpace(guide.Instructions)
+		guide.LinkURL = strings.TrimSpace(guide.LinkURL)
+		guide.LinkLabel = strings.TrimSpace(guide.LinkLabel)
+		if len(guide.Title) > 100 || len(guide.Description) > 500 || len(guide.Instructions) > 8000 ||
+			len(guide.LinkURL) > 2048 || len(guide.LinkLabel) > 100 {
+			http.Error(w, "service guide field is too long", http.StatusBadRequest)
+			return
+		}
+		if guide.LinkURL != "" {
+			u, err := url.ParseRequestURI(guide.LinkURL)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				http.Error(w, "guide link must be an http or https URL", http.StatusBadRequest)
+				return
+			}
+		}
+		guides[key] = guide
+	}
+	if err := s.app.Store().Update(func(c *app.Config) { c.PortalGuides = guides }); err != nil {
+		http.Error(w, "could not save service guides", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, guides)
+}
+
+func (s *Server) getPortalAnnouncements(w http.ResponseWriter, _ *http.Request) {
+	announcements := s.app.Store().Get().PortalAnnouncements
+	if announcements == nil {
+		announcements = []app.PortalAnnouncement{}
+	}
+	writeJSON(w, announcements)
+}
+
+func (s *Server) createPortalAnnouncement(w http.ResponseWriter, r *http.Request) {
+	var item app.PortalAnnouncement
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&item); err != nil {
+		http.Error(w, "invalid announcement", http.StatusBadRequest)
+		return
+	}
+	if err := validatePortalAnnouncement(&item); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id, err := newPortalID()
+	if err != nil {
+		http.Error(w, "could not create announcement ID", http.StatusInternalServerError)
+		return
+	}
+	item.ID = id
+	item.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	err = s.app.Store().Update(func(c *app.Config) {
+		c.PortalAnnouncements = append(c.PortalAnnouncements, item)
+	})
+	if err != nil {
+		http.Error(w, "could not save announcement", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, item)
+}
+
+func (s *Server) updatePortalAnnouncement(w http.ResponseWriter, r *http.Request) {
+	var item app.PortalAnnouncement
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&item); err != nil {
+		http.Error(w, "invalid announcement", http.StatusBadRequest)
+		return
+	}
+	if err := validatePortalAnnouncement(&item); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := r.PathValue("id")
+	found := false
+	err := s.app.Store().Update(func(c *app.Config) {
+		for i := range c.PortalAnnouncements {
+			if c.PortalAnnouncements[i].ID == id {
+				item.ID = id
+				item.CreatedAt = c.PortalAnnouncements[i].CreatedAt
+				c.PortalAnnouncements[i] = item
+				found = true
+				return
+			}
+		}
+	})
+	if err != nil {
+		http.Error(w, "could not save announcement", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, item)
+}
+
+func (s *Server) deletePortalAnnouncement(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	found := false
+	err := s.app.Store().Update(func(c *app.Config) {
+		for i := range c.PortalAnnouncements {
+			if c.PortalAnnouncements[i].ID == id {
+				c.PortalAnnouncements = append(c.PortalAnnouncements[:i], c.PortalAnnouncements[i+1:]...)
+				found = true
+				return
+			}
+		}
+	})
+	if err != nil {
+		http.Error(w, "could not delete announcement", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func validatePortalAnnouncement(item *app.PortalAnnouncement) error {
+	item.Title = strings.TrimSpace(item.Title)
+	item.Message = strings.TrimSpace(item.Message)
+	if item.Title == "" || len(item.Title) > 120 {
+		return fmt.Errorf("announcement title must be 1 to 120 characters")
+	}
+	if item.Message == "" || len(item.Message) > 4000 {
+		return fmt.Errorf("announcement message must be 1 to 4000 characters")
+	}
+	return nil
+}
+
 func (s *Server) reviewPortalOrder(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Status string `json:"status"`
@@ -204,6 +372,78 @@ func (s *Server) portalPackages(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, active)
+}
+
+func (s *Server) portalPublicConfig(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.app.Store().Get()
+	title := strings.TrimSpace(cfg.PortalLoginTitle)
+	if title == "" {
+		title = "Customer Portal"
+	}
+	message := strings.TrimSpace(cfg.PortalLoginMessage)
+	if message == "" {
+		message = "Sign in with the username and password provided for your service account."
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, map[string]string{"title": title, "message": message})
+}
+
+type portalGuideView struct {
+	Protocol    string `json:"protocol"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	LinkURL     string `json:"link_url,omitempty"`
+	LinkLabel   string `json:"link_label,omitempty"`
+}
+
+func (s *Server) portalUserGuides(w http.ResponseWriter, _ *http.Request, u app.UserConfig) {
+	cfg := s.app.Store().Get()
+	active := make(map[string]bool)
+	allProtocols := u
+	allProtocols.ProxyDisabled = nil
+	for _, link := range s.app.UserLinks(&allProtocols, app.LinkOptions{LAN: true}) {
+		active[link.Proto] = true
+	}
+	if cfg.IKEv2 != nil && cfg.IKEv2.Enabled {
+		active["ikev2"] = true
+	}
+	if cfg.L2TP != nil && cfg.L2TP.Enabled {
+		active["l2tp"] = true
+	}
+	if cfg.OpenVPN != nil && cfg.OpenVPN.Enabled {
+		active["openvpn"] = true
+	}
+
+	guides := make([]portalGuideView, 0, len(portalGuideProtocols))
+	for _, key := range []string{"hy2", "ss", "trojan", "socks5", "http", "ikev2", "l2tp", "openvpn"} {
+		if !u.Serves(key) || !active[key] {
+			continue
+		}
+		guide := cfg.PortalGuides[key]
+		title := guide.Title
+		if title == "" {
+			title = portalGuideProtocols[key]
+		}
+		guides = append(guides, portalGuideView{
+			Protocol: key, Title: title, Description: guide.Description,
+			Instructions: guide.Instructions, LinkURL: guide.LinkURL, LinkLabel: guide.LinkLabel,
+		})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, map[string]any{"guides": guides})
+}
+
+func (s *Server) portalUserAnnouncements(w http.ResponseWriter, _ *http.Request, _ app.UserConfig) {
+	all := s.app.Store().Get().PortalAnnouncements
+	active := make([]app.PortalAnnouncement, 0)
+	for _, item := range all {
+		if item.Active {
+			active = append(active, item)
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, map[string]any{"announcements": active})
 }
 
 func (s *Server) portalUserOrders(w http.ResponseWriter, _ *http.Request, u app.UserConfig) {
@@ -285,6 +525,7 @@ func (s *Server) createPortalOrder(w http.ResponseWriter, r *http.Request, u app
 		http.Error(w, orderErr.Error(), status)
 		return
 	}
+	go s.notifyPortalOrder(order)
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, order)
 }

@@ -40,4 +40,19 @@
 .portal-package span,.portal-package small{color:var(--text-secondary);font-size:13px}
 .portal-package b{font-size:16px}
 .portal-footer{text-align:center;color:var(--text-muted);font-size:12px;padding:10px}
+.portal-admin-guide{border-top:1px solid var(--border);padding:16px 0}
+.portal-admin-guide h3,.portal-service-guide h3{font-size:15px;margin:0 0 12px}
+.portal-admin-announcements{margin-top:20px}
+.portal-admin-announcement,.portal-announcement{border-top:1px solid var(--border);padding:14px 0}
+.portal-admin-announcement{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.portal-admin-announcement p,.portal-announcement p{white-space:pre-wrap;overflow-wrap:anywhere}
+.portal-announcement time{font-size:12px;color:var(--text-muted)}
+.portal-announcements{border-color:var(--primary);border-left:4px solid var(--primary)}
+.portal-service-guide{padding:14px 0;border-top:1px solid var(--border)}
+.portal-guide-instructions{white-space:pre-wrap;overflow-wrap:anywhere}
+.portal-guide-link{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;padding:8px 0}
+.portal-guide-link .portal-url{grid-column:1/-1}
+.portal-shell .portal-account .hy-btn.danger{background:var(--red);border-color:var(--red);color:#fff;padding:8px 14px}
+.portal-shell .portal-account .hy-btn.danger:hover{filter:brightness(.92);background:var(--red);color:#fff}
 @media(max-width:680px){.portal-shell{padding:18px 12px 32px}.portal-grid{grid-template-columns:1fr}.portal-topbar,.portal-account{align-items:flex-start}.portal-topbar{flex-direction:column}.portal-list-row{align-items:flex-start;flex-direction:column;gap:7px}.portal-list-row .portal-url{max-width:100%;text-align:left}.portal-section-heading{align-items:flex-start}}
+@media(max-width:680px){.portal-shell{padding-bottom:calc(32px + env(safe-area-inset-bottom))}.portal-card{padding:16px;border-radius:14px}.portal-topbar{gap:12px}.portal-account{width:100%;align-items:center}.portal-admin-announcement{flex-direction:column}.portal-guide-link{grid-template-columns:1fr}}

@@ -24,6 +24,23 @@ import CustomerPortal from '@/pages/CustomerPortal';
 // Wire up token getter for API client
 setTokenGetter(getToken);
 
+if ((window as any).__PORTAL_MODE__) {
+  const base = ((window as any).__BASE__ || '').replace(/\/+$/, '');
+  const manifest = document.createElement('link');
+  manifest.rel = 'manifest';
+  manifest.href = `${base}/portal-manifest.json`;
+  document.head.appendChild(manifest);
+  const themeColor = document.createElement('meta');
+  themeColor.name = 'theme-color';
+  themeColor.content = '#101827';
+  document.head.appendChild(themeColor);
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register(`${base}/portal-sw.js`, { scope: `${base}/` })
+      .catch((error: unknown) => console.error('Could not register the customer portal service worker:', error));
+  }
+}
+
 // Long-lived tabs: poll /api/build-id and reload if the server has been
 // rebuilt/redeployed since the bundle currently running was served. The
 // loaded build-id is injected into index.html by the server as

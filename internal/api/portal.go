@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"path"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -320,6 +321,9 @@ func (s *Server) portalRootHandler(basePath string, tlsCfg *webTLS) http.Handler
 	mux.HandleFunc("GET /api/me", s.portalAuth(s.portalMe))
 	mux.HandleFunc("GET /api/links", s.portalAuth(s.portalLinks))
 	mux.HandleFunc("GET /api/devices", s.portalAuth(s.portalDevices))
+	mux.HandleFunc("GET /api/services", s.portalAuth(s.portalUserGuides))
+	mux.HandleFunc("GET /api/announcements", s.portalAuth(s.portalUserAnnouncements))
+	mux.HandleFunc("GET /api/portal-config", s.portalPublicConfig)
 	mux.HandleFunc("GET /api/packages", s.portalPackages)
 	mux.HandleFunc("GET /api/orders", s.portalAuth(s.portalUserOrders))
 	mux.HandleFunc("POST /api/orders", s.portalAuth(s.createPortalOrder))
@@ -610,14 +614,83 @@ func portalUserStatus(u *app.UserConfig) string {
 	}
 }
 
-func (s *Server) portalUserDevices(username string) []app.DeviceJSON {
+type portalDeviceView struct {
+	Key         string   `json:"key"`
+	RemoteIP    string   `json:"remote_ip"`
+	DeviceModel string   `json:"device_model"`
+	Protocols   []string `json:"protocols"`
+	ConnectAt   int64    `json:"connect_at"`
+}
+
+func portalDeviceModel(userAgent string) string {
+	ua := strings.ToLower(userAgent)
+	device := "Unknown device"
+	switch {
+	case strings.Contains(ua, "iphone"):
+		device = "iPhone"
+	case strings.Contains(ua, "ipad"):
+		device = "iPad"
+	case strings.Contains(ua, "android"):
+		device = "Android device"
+	case strings.Contains(ua, "windows"):
+		device = "Windows device"
+	case strings.Contains(ua, "macintosh") || strings.Contains(ua, "mac os"):
+		device = "Mac"
+	case strings.Contains(ua, "linux"):
+		device = "Linux device"
+	}
+	browser := ""
+	switch {
+	case strings.Contains(ua, "edg/"):
+		browser = "Edge"
+	case strings.Contains(ua, "firefox/"):
+		browser = "Firefox"
+	case strings.Contains(ua, "chrome/") && !strings.Contains(ua, "edg/"):
+		browser = "Chrome"
+	case strings.Contains(ua, "safari/") && !strings.Contains(ua, "chrome/"):
+		browser = "Safari"
+	}
+	if browser != "" {
+		return device + " · " + browser
+	}
+	return device
+}
+
+func (s *Server) portalUserDevices(username, browserIP, userAgent string) []portalDeviceView {
 	all := s.app.Devices()
-	out := make([]app.DeviceJSON, 0)
+	grouped := make(map[string]*portalDeviceView)
 	for _, d := range all {
-		if d.Username == username {
-			out = append(out, d)
+		if d.Username != username {
+			continue
+		}
+		ip := d.RemoteIP
+		if d.Peer != "" {
+			ip = splitHostOnly(d.Peer)
+		}
+		if ip == "" {
+			continue
+		}
+		device := grouped[ip]
+		if device == nil {
+			device = &portalDeviceView{Key: ip, RemoteIP: ip, ConnectAt: d.ConnectAt}
+			grouped[ip] = device
+		}
+		if d.ConnectAt > 0 && (device.ConnectAt == 0 || d.ConnectAt < device.ConnectAt) {
+			device.ConnectAt = d.ConnectAt
+		}
+		if !containsString(device.Protocols, d.Protocol) {
+			device.Protocols = append(device.Protocols, d.Protocol)
 		}
 	}
+	if device := grouped[browserIP]; device != nil && browserIP != "" {
+		device.DeviceModel = portalDeviceModel(userAgent)
+	}
+	out := make([]portalDeviceView, 0, len(grouped))
+	for _, device := range grouped {
+		sort.Strings(device.Protocols)
+		out = append(out, *device)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RemoteIP < out[j].RemoteIP })
 	return out
 }
 
@@ -631,7 +704,7 @@ func (s *Server) portalMe(w http.ResponseWriter, r *http.Request, u app.UserConf
 			remaining = 0
 		}
 	}
-	devices := s.portalUserDevices(u.Username)
+	devices := s.portalUserDevices(u.Username, portalClientIP(r), r.UserAgent())
 
 	bp, _ := normalizePortalBasePath(cfg.PortalBasePath)
 	subEnabled := u.Sub != nil && u.Sub.Token != ""
@@ -642,27 +715,27 @@ func (s *Server) portalMe(w http.ResponseWriter, r *http.Request, u app.UserConf
 
 	vpn := map[string]any{
 		"ikev2": map[string]any{
-			"enabled":      cfg.IKEv2 != nil && cfg.IKEv2.Enabled,
+			"enabled":      u.Serves("ikev2") && cfg.IKEv2 != nil && cfg.IKEv2.Enabled,
 			"mode":         "",
 			"local_id":     "",
 			"disable_ipv6": false,
 		},
 		"openvpn": map[string]any{
-			"enabled": cfg.OpenVPN != nil && cfg.OpenVPN.Enabled,
+			"enabled": u.Serves("openvpn") && cfg.OpenVPN != nil && cfg.OpenVPN.Enabled,
 			"port":    0,
 			"proto":   "",
 		},
 		"wireguard": map[string]any{
-			"enabled": cfg.WireGuard != nil && cfg.WireGuard.Enabled,
+			"enabled": u.Serves("wireguard") && cfg.WireGuard != nil && cfg.WireGuard.Enabled,
 			"port":    0,
 		},
 		"l2tp": map[string]any{
-			"enabled": cfg.L2TP != nil && cfg.L2TP.Enabled,
+			"enabled": u.Serves("l2tp") && cfg.L2TP != nil && cfg.L2TP.Enabled,
 		},
 	}
 	if cfg.IKEv2 != nil {
 		vpn["ikev2"] = map[string]any{
-			"enabled":      cfg.IKEv2.Enabled,
+			"enabled":      u.Serves("ikev2") && cfg.IKEv2.Enabled,
 			"mode":         cfg.IKEv2.Mode,
 			"local_id":     cfg.IKEv2.LocalID,
 			"disable_ipv6": cfg.IKEv2.DisableIPv6,
@@ -670,14 +743,14 @@ func (s *Server) portalMe(w http.ResponseWriter, r *http.Request, u app.UserConf
 	}
 	if cfg.OpenVPN != nil {
 		vpn["openvpn"] = map[string]any{
-			"enabled": cfg.OpenVPN.Enabled,
+			"enabled": u.Serves("openvpn") && cfg.OpenVPN.Enabled,
 			"port":    cfg.OpenVPN.Port,
 			"proto":   cfg.OpenVPN.Proto,
 		}
 	}
 	if cfg.WireGuard != nil {
 		vpn["wireguard"] = map[string]any{
-			"enabled": cfg.WireGuard.Enabled,
+			"enabled": u.Serves("wireguard") && cfg.WireGuard.Enabled,
 			"port":    cfg.WireGuard.ListenPort,
 		}
 	}
@@ -722,7 +795,7 @@ func (s *Server) portalLinks(w http.ResponseWriter, r *http.Request, u app.UserC
 }
 
 func (s *Server) portalDevices(w http.ResponseWriter, r *http.Request, u app.UserConfig) {
-	devices := s.portalUserDevices(u.Username)
+	devices := s.portalUserDevices(u.Username, portalClientIP(r), r.UserAgent())
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{"devices": devices})
 }

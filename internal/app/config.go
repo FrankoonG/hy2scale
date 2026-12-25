@@ -139,6 +139,22 @@ type PortalOrder struct {
 	ReviewedAt   string `yaml:"reviewed_at,omitempty" json:"reviewed_at,omitempty"`
 }
 
+type PortalServiceGuide struct {
+	Title       string `yaml:"title" json:"title"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+	Instructions string `yaml:"instructions,omitempty" json:"instructions,omitempty"`
+	LinkURL     string `yaml:"link_url,omitempty" json:"link_url,omitempty"`
+	LinkLabel   string `yaml:"link_label,omitempty" json:"link_label,omitempty"`
+}
+
+type PortalAnnouncement struct {
+	ID        string `yaml:"id" json:"id"`
+	Title     string `yaml:"title" json:"title"`
+	Message   string `yaml:"message" json:"message"`
+	Active    bool   `yaml:"active" json:"active"`
+	CreatedAt string `yaml:"created_at" json:"created_at"`
+}
+
 // OverLimit: the user has used up its traffic limit (live counters).
 func (u *UserConfig) OverLimit() bool {
 	return u.TrafficLimit > 0 && atomic.LoadInt64(&u.TrafficUsed)+atomic.LoadInt64(&u.RemoteUsed) >= u.TrafficLimit

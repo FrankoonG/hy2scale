@@ -5,10 +5,10 @@ import type {
   IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer,
   CertInfo, UISettings, PortConflict, PasswordConflicts,
   UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily,
-  PublicIPSettings, LiveGroup, PortalPackage, PortalOrder,
+  PublicIPSettings, LiveGroup, PortalPackage, PortalOrder, PortalGuide, PortalAnnouncement,
 } from './types';
 
-export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily, PortalPackage, PortalOrder };
+export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily, PortalPackage, PortalOrder, PortalGuide, PortalAnnouncement };
 
 // Auth
 export const login = (username: string, password: string) =>
@@ -271,6 +271,16 @@ export const deletePortalPackage = (id: string) =>
 export const getPortalOrders = () => api<PortalOrder[]>('/portal/orders');
 export const reviewPortalOrder = (id: string, status: 'approved' | 'rejected') =>
   api(`/portal/orders/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ status }) });
+export const getPortalGuides = () => api<Record<string, PortalGuide>>('/portal/guides');
+export const updatePortalGuides = (guides: Record<string, PortalGuide>) =>
+  api('/portal/guides', { method: 'PUT', body: JSON.stringify(guides) });
+export const getPortalAnnouncements = () => api<PortalAnnouncement[]>('/portal/announcements');
+export const createPortalAnnouncement = (data: Omit<PortalAnnouncement, 'id' | 'created_at'>) =>
+  api<PortalAnnouncement>('/portal/announcements', { method: 'POST', body: JSON.stringify(data) });
+export const updatePortalAnnouncement = (id: string, data: Omit<PortalAnnouncement, 'id' | 'created_at'>) =>
+  api<PortalAnnouncement>(`/portal/announcements/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(data) });
+export const deletePortalAnnouncement = (id: string) =>
+  api(`/portal/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const updatePublicIPSettings = (data: PublicIPSettings) =>
   api('/settings/public-ip', { method: 'PUT', body: JSON.stringify(data) });
 export const changePassword = (data: { current_password: string; new_username?: string; new_password?: string }) =>

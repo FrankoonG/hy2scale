@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,6 +53,11 @@ func (s *Server) webSettings(cfg app.Config) map[string]any {
 		"portal_domain":    cfg.PortalDomain,
 		"portal_base_path": cfg.PortalBasePath,
 		"portal_cert_id":   cfg.PortalCertID,
+		"portal_login_title":   cfg.PortalLoginTitle,
+		"portal_login_message": cfg.PortalLoginMessage,
+		"portal_telegram_chat_id": cfg.PortalTelegramChatID,
+		"portal_telegram_bot_configured": cfg.PortalTelegramToken != "",
+		"portal_telegram_proxy_configured": cfg.PortalTelegramProxy != "",
 	}
 }
 
@@ -193,6 +199,13 @@ type settingsBody struct {
 	PortalDomain              *string             `json:"portal_domain"`
 	PortalBasePath            *string             `json:"portal_base_path"`
 	PortalCertID              *string             `json:"portal_cert_id"`
+	PortalLoginTitle          *string             `json:"portal_login_title"`
+	PortalLoginMessage        *string             `json:"portal_login_message"`
+	PortalTelegramToken       *string             `json:"portal_telegram_token"`
+	PortalTelegramClearToken  bool                `json:"portal_telegram_clear_token"`
+	PortalTelegramChatID      *string             `json:"portal_telegram_chat_id"`
+	PortalTelegramProxy       *string             `json:"portal_telegram_proxy"`
+	PortalTelegramClearProxy  bool                `json:"portal_telegram_clear_proxy"`
 }
 
 // The owner of a settings write.
@@ -238,6 +251,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		body.SubNoRelay, body.SubHTTP = nil, nil
 		body.RemoteAccessPorts = nil
 		body.PortalEnabled, body.PortalListen, body.PortalDomain, body.PortalBasePath, body.PortalCertID = nil, nil, nil, nil, nil
+		body.PortalLoginTitle, body.PortalLoginMessage = nil, nil
+		body.PortalTelegramToken, body.PortalTelegramChatID, body.PortalTelegramProxy = nil, nil, nil
+		body.PortalTelegramClearToken, body.PortalTelegramClearProxy = false, false
 	}
 	if own&ownPublicIP == 0 {
 		body.PublicIP = nil
@@ -309,6 +325,48 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		body.PortalBasePath = &pb
 	}
+	if body.PortalLoginTitle != nil {
+		title := strings.TrimSpace(*body.PortalLoginTitle)
+		if len(title) > 100 {
+			http.Error(w, "portal_login_title must be at most 100 characters", 400)
+			return
+		}
+		body.PortalLoginTitle = &title
+	}
+	if body.PortalLoginMessage != nil {
+		message := strings.TrimSpace(*body.PortalLoginMessage)
+		if len(message) > 1000 {
+			http.Error(w, "portal_login_message must be at most 1000 characters", 400)
+			return
+		}
+		body.PortalLoginMessage = &message
+	}
+	if body.PortalTelegramToken != nil {
+		token := strings.TrimSpace(*body.PortalTelegramToken)
+		if len(token) > 256 || strings.ContainsAny(token, " \t\r\n") {
+			http.Error(w, "invalid Telegram bot token", 400)
+			return
+		}
+		body.PortalTelegramToken = &token
+	}
+	if body.PortalTelegramChatID != nil {
+		chatID := strings.TrimSpace(*body.PortalTelegramChatID)
+		if chatID != "" {
+			if _, err := strconv.ParseInt(chatID, 10, 64); err != nil {
+				http.Error(w, "Telegram chat ID must be an integer", 400)
+				return
+			}
+		}
+		body.PortalTelegramChatID = &chatID
+	}
+	if body.PortalTelegramProxy != nil {
+		proxyURL := strings.TrimSpace(*body.PortalTelegramProxy)
+		if err := validateTelegramProxy(proxyURL); err != nil {
+			http.Error(w, "Telegram proxy: "+err.Error(), 400)
+			return
+		}
+		body.PortalTelegramProxy = &proxyURL
+	}
 	nestedTouched := body.MaxNestedDepth != nil || body.MaxResponseNodes != nil ||
 		body.MaxCacheEntries != nil || body.MaxResponseBytes != nil || body.MaxFetchFanOut != nil
 	s.app.Store().Update(func(c *app.Config) {
@@ -353,6 +411,29 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		}
 		if body.PortalCertID != nil {
 			c.PortalCertID = strings.TrimSpace(*body.PortalCertID)
+		}
+		if body.PortalLoginTitle != nil {
+			c.PortalLoginTitle = *body.PortalLoginTitle
+		}
+		if body.PortalLoginMessage != nil {
+			c.PortalLoginMessage = *body.PortalLoginMessage
+		}
+		if body.PortalTelegramToken != nil {
+			if *body.PortalTelegramToken != "" {
+				c.PortalTelegramToken = *body.PortalTelegramToken
+			}
+		}
+		if body.PortalTelegramClearToken {
+			c.PortalTelegramToken = ""
+		}
+		if body.PortalTelegramChatID != nil {
+			c.PortalTelegramChatID = *body.PortalTelegramChatID
+		}
+		if body.PortalTelegramProxy != nil && *body.PortalTelegramProxy != "" {
+			c.PortalTelegramProxy = *body.PortalTelegramProxy
+		}
+		if body.PortalTelegramClearProxy {
+			c.PortalTelegramProxy = ""
 		}
 		if body.PathLossGraceS != nil {
 			// read per new session: effective immediately, no restart
@@ -483,6 +564,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request, own int) {
 		body.PortalDomain != nil || body.PortalBasePath != nil || body.PortalCertID != nil
 	if portalTouched {
 		s.reloadPortal()
+	}
+	telegramTouched := body.PortalTelegramToken != nil || body.PortalTelegramClearToken ||
+		body.PortalTelegramChatID != nil || body.PortalTelegramProxy != nil || body.PortalTelegramClearProxy
+	if telegramTouched {
+		s.reloadTelegramBot()
 	}
 	// Only listen/base_path actually need a restart — they're consumed at
 	// http.ListenAndServe binding time. DNS is read on every ikev2/l2tp

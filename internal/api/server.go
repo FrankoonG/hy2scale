@@ -65,6 +65,7 @@ type Server struct {
 
 	// user self-service portal on its own domain & port (portal.go)
 	portal *portalManager
+	telegram *telegramManager
 }
 
 func NewServer(a *app.App, addr, basePath string) *Server {
@@ -308,6 +309,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Dedicated user self-service portal (portal.go).
 	s.startPortalManager(ctx)
+	s.startTelegramBot(ctx)
 
 	return srv.Serve(newSniffListener(ln, s.web))
 }
