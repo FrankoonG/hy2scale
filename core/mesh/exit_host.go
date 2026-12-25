@@ -98,6 +98,7 @@ var systemExitHost struct {
 	sync.Mutex
 	at      time.Time // host read
 	checked time.Time // own compared with the interfaces
+	moved   time.Time // own last changed
 	own     []netip.Prefix
 	host    ExitHost
 }
@@ -107,7 +108,9 @@ const (
 	exitHostTTL = 10 * time.Second
 	// exitHostCheck: ...and at once when the interfaces' addresses, looked at
 	// this often, are others: on a network the host just came to, the devices
-	// beside it are refused from then on.
+	// beside it are refused from then on. For exitHostTTL after such a change
+	// the routes are read every exitHostCheck too: one of the new network may
+	// come after the address (IPv6: a DHCPv6 /128, then the router's prefix).
 	exitHostCheck = time.Second
 )
 
@@ -120,7 +123,10 @@ func currentExitHost() ExitHost {
 		return cache.host
 	}
 	own := hostPrefixes()
-	if cache.at.IsZero() || time.Since(cache.at) > exitHostTTL || !slices.Equal(own, cache.own) {
+	if !slices.Equal(own, cache.own) {
+		cache.moved = time.Now()
+	}
+	if cache.at.IsZero() || time.Since(cache.at) > exitHostTTL || time.Since(cache.moved) < exitHostTTL {
 		cache.own, cache.host, cache.at = own, readExitHost(own), time.Now()
 	}
 	cache.checked = time.Now()
