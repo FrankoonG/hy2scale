@@ -29,6 +29,11 @@ func CryptoPolicyForPreset(preset string) CryptoPolicy {
 	return ike.CryptoPolicyForPreset(preset)
 }
 
+// CryptoPolicyForDevices combines compatibility suites for selected platforms.
+func CryptoPolicyForDevices(devices []string) CryptoPolicy {
+	return ike.CryptoPolicyForDevices(devices)
+}
+
 // ServerConfig configures an IKEv2 responder and its userspace data path.
 type ServerConfig struct {
 	// ListenIP is the local IP to bind the IKE sockets on (default 0.0.0.0).
