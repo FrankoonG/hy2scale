@@ -22,6 +22,7 @@ const icons: Record<string, IconComponent> = {
   nodes: IconWaypoints,            // mesh peers
   members: IconShare2,         // member networks
   interfaces: IconEthernetPort,    // network interfaces
+  outbounds: IconNetwork,
   rules: IconSplit,                // traffic split by IP / domain
   users: IconUsers,
   proxies: IconServer,             // inbound proxy / VPN services
@@ -37,12 +38,12 @@ const icons: Record<string, IconComponent> = {
 // Sidebar groups. Tools, Audit, Logs and Settings are pinned to the bottom, above the collapse toggle.
 const navGroups: { key: string; label?: string; items: string[] }[] = [
   { key: 'main', items: ['overview'] },
-  { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'members', 'interfaces', 'rules'] },
+  { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'members', 'interfaces', 'outbounds', 'rules'] },
   { key: 'access', label: 'nav.groupAccess', items: ['users', 'proxies', 'endpoints', 'tls', 'portal'] },
 ];
 const bottomNav = ['tools', 'audit', 'logs', 'settings'];
 const navPaths: Record<string, string> = {
-  overview: '/overview', nodes: '/nodes', members: '/members', interfaces: '/interfaces', rules: '/rules',
+  overview: '/overview', nodes: '/nodes', members: '/members', interfaces: '/interfaces', outbounds: '/outbounds', rules: '/rules',
   users: '/users', proxies: '/proxies', endpoints: '/endpoints', tls: '/tls', portal: '/portal', tools: '/tools', audit: '/audit', logs: '/logs', settings: '/settings',
 };
 const navKeys = Object.keys(navPaths);

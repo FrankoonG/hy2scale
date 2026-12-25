@@ -1,0 +1,63 @@
+.outbounds-page {
+  display: grid;
+  gap: 1rem;
+}
+
+.outbounds-help,
+.outbounds-warning {
+  color: var(--hy-text-muted, #777);
+  margin: 0 0 1rem;
+}
+
+.outbounds-error {
+  color: var(--hy-danger, #c0392b);
+  margin: 0.5rem 0;
+}
+
+.outbounds-warning {
+  margin: 1rem 0 0;
+}
+
+.outbounds-egress-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+}
+
+.outbounds-field {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.outbounds-rule-list {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.outbounds-rule {
+  display: grid;
+  grid-template-columns: minmax(140px, 0.7fr) minmax(240px, 1.3fr);
+  align-items: start;
+  gap: 0.8rem;
+  padding: 0.75rem;
+  border: 1px solid var(--hy-border, #ddd);
+  border-radius: 0.6rem;
+}
+
+.outbounds-rule-action {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.outbounds-save {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 1rem;
+}
+
+@media (max-width: 640px) {
+  .outbounds-rule {
+    grid-template-columns: 1fr;
+  }
+}

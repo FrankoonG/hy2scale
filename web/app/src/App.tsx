@@ -11,6 +11,7 @@ import OverviewPage from '@/pages/OverviewPage';
 import MembersPage from '@/pages/MembersPage';
 import NodesPage from '@/pages/NodesPage';
 import InterfacesPage from '@/pages/InterfacesPage';
+import OutboundsPage from '@/pages/OutboundsPage';
 import UsersPage from '@/pages/UsersPage';
 import ProxiesPage from '@/pages/ProxiesPage';
 import EndpointsPage from '@/pages/EndpointsPage';
@@ -90,6 +91,7 @@ function AuthenticatedRoutes() {
           <Route path="/nodes" element={<NodesPage />} />
           <Route path="/members" element={<MembersPage />} />
           <Route path="/interfaces" element={<InterfacesPage />} />
+          <Route path="/outbounds" element={<OutboundsPage />} />
           <Route path="/users" element={<UsersPage />} />
           <Route path="/proxies" element={<ProxiesPage />} />
           <Route path="/endpoints" element={<EndpointsPage />} />

@@ -28,6 +28,7 @@
   "nav.nodes": "노드",
   "nav.users": "사용자",
   "nav.proxies": "프록시",
+  "nav.outbounds": "아웃바운드",
   "nav.rules": "규칙",
   "policy.policies": "정책 세트",
   "policy.conditions": "조건 세트",

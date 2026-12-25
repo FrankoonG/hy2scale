@@ -28,6 +28,7 @@
   "nav.nodes": "节点",
   "nav.users": "用户",
   "nav.proxies": "代理",
+  "nav.outbounds": "出站",
   "nav.rules": "规则",
   "policy.policies": "策略集",
   "policy.conditions": "条件集",
