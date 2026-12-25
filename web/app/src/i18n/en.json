@@ -1005,6 +1005,8 @@
   "iface.modeSystem": "System",
   "iface.vlanTag": "VLAN {{id}}",
   "iface.disabledTag": "Disabled",
+  "iface.type.tap": "TAP",
+  "iface.type.tun": "TUN",
   "iface.down": "Down",
   "iface.wireless": "Wireless",
   "iface.role.wan": "WAN",
