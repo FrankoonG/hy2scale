@@ -302,7 +302,7 @@ export default function IKEv2Tab() {
         </FormGrid>
 
         <div>
-          <Button variant="secondary" onClick={() => setShowAdvanced((s) => !s)}>
+          <Button variant="default" onClick={() => setShowAdvanced((s) => !s)}>
             {showAdvanced ? 'Hide Advanced Crypto & Lifetimes' : 'Show Advanced Crypto & Lifetimes'}
           </Button>
         </div>
