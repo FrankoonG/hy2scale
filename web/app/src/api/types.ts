@@ -476,6 +476,8 @@ export interface UISettings {
   punch_portmap?: boolean;
   punch_birthday?: boolean;
   accept_shared_users?: boolean;
+  allow_local_dest?: boolean;
+  block_local_ipv6?: boolean;
   // DNS resolver (relay-routed) — reroutes hy2scale's own internal name
   // lookups (rules-engine domain rules etc.) through a clean upstream
   // DNS reachable via the rule's own exit, so a polluted local
