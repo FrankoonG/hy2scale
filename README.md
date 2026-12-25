@@ -25,7 +25,7 @@ See the **[Wiki](https://github.com/FrankoonG/hy2scale/wiki)** for full installa
 ### One-liner (native binary, systemd)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ldwnil/hy2scale/refs/heads/main/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/FrankoonG/hy2scale/main/install.sh | sudo sh
 ```
 
 Auto-detects the CPU architecture (`amd64`, `386`, `arm64`, `armv7`, `armv6`, `armv5`,
