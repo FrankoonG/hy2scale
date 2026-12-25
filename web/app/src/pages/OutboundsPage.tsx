@@ -11,7 +11,7 @@ import type { IfaceEntry, IfaceFamilyKey } from '@/api/types';
 import type { IfaceInfo } from '@/api';
 import { ExitPathList } from '@/components/ExitPathList';
 import { SOURCE_KINDS } from '@/components/policy/shared';
-import './outbounds.css';
+import '@/styles/outbounds.css';
 import { useTranslation } from 'react-i18next';
 
 const QUICK_RULE_PREFIX = 'quick_outbound_';
