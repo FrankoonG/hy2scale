@@ -102,10 +102,13 @@ type PendingAdmission struct {
 
 type liveAdmission struct {
 	PendingAdmission
+	invite   Invite
 	seen     time.Time // last request
 	decision int       // 0: none yet, 1: approved, -1: denied; for every session
+	decided  time.Time
 	incoming bool
 	shown    string // the session SAS is of
+	shownAt  time.Time
 	sessions []admissionSession
 }
 
@@ -121,9 +124,17 @@ func admissionSessionName(session *Session) string {
 const (
 	admissionLimit    = 64
 	admissionSessions = 16
-	// admissionDecisionKeep: a decision outlives the device's last request by
-	// this long, so neither a new session nor a short absence asks again
+	// admissionForget: a device that stopped asking is no longer listed after
+	// lobbyTransferIdle, but back within this long it has the same code
+	admissionForget = 5 * time.Minute
+	// admissionDecisionKeep: an approval outlives the device's last request by
+	// this long, a denial the moment it was made: neither a new session nor a
+	// short absence asks again, and a device denied by mistake can ask later
 	admissionDecisionKeep = 10 * time.Minute
+	// admissionCodeLife: the newcomer then shows a newer session's code (the
+	// other side follows), so one that leaked is not good for as long as a
+	// device waits
+	admissionCodeLife = 15 * time.Minute
 )
 
 // admissionID names the admission of newcomer by invite, on both devices.
@@ -133,28 +144,77 @@ func admissionID(newcomer DeviceID, invite MembershipHash) string {
 }
 
 func (item *liveAdmission) expired(now time.Time) bool {
-	keep := lobbyTransferIdle
-	if item.decision != 0 {
-		keep = admissionDecisionKeep
+	switch {
+	case item.decision > 0:
+		return now.Sub(item.seen) > admissionDecisionKeep
+	case item.decision < 0:
+		return now.Sub(item.decided) > admissionDecisionKeep
 	}
-	return now.Sub(item.seen) > keep
+	return now.Sub(item.seen) > admissionForget
+}
+
+// waits: the device asks now and nothing is decided.
+func (item *liveAdmission) waits(now time.Time) bool {
+	return item.decision == 0 && now.Sub(item.seen) <= lobbyTransferIdle
+}
+
+// makeAdmissionRoomLocked makes room for another admission when admissionLimit
+// are held, in the place of the longest denied one or, with none, of the one
+// longest without a request; false: every one waits or is approved.
+func (current *network) makeAdmissionRoomLocked(now time.Time) bool {
+	if len(current.lobby.approvals) < admissionLimit {
+		return true
+	}
+	var last *liveAdmission
+	for _, item := range current.lobby.approvals {
+		if item.decision > 0 || item.waits(now) {
+			continue
+		}
+		if last == nil || item.decision < last.decision ||
+			item.decision == last.decision && (item.decision < 0 && item.decided.Before(last.decided) || item.decision == 0 && item.seen.Before(last.seen)) {
+			last = item
+		}
+	}
+	if last == nil {
+		return false
+	}
+	delete(current.lobby.approvals, last.ID)
+	return true
+}
+
+// expireAdmissionsLocked forgets those past their time and those of an invite
+// that lets nobody in any more (used, revoked or over).
+func (current *network) expireAdmissionsLocked(now time.Time) {
+	for id, item := range current.lobby.approvals {
+		if item.expired(now) || item.incoming && (!item.invite.ValidAt(now.UnixMilli()) || current.membership.InviteSpent(item.invite)) {
+			delete(current.lobby.approvals, id)
+		}
+	}
 }
 
 // show displays the code of the session so named, if it is one of this
 // admission's.
-func (item *liveAdmission) show(name string) bool {
+func (item *liveAdmission) show(name string, now time.Time) bool {
 	for _, session := range item.sessions {
 		if session.name == name {
-			item.shown, item.SAS = name, session.sas
+			if item.shown != name {
+				item.shown, item.SAS, item.shownAt = name, session.sas, now
+			}
 			return true
 		}
 	}
 	return false
 }
 
-// observe records a session the admission is asked in; the first one is shown.
-func (item *liveAdmission) observe(session *Session) {
+// observe records a session the admission is asked in. The first one is shown,
+// by the newcomer for admissionCodeLife, then a later one.
+func (item *liveAdmission) observe(session *Session, now time.Time) {
 	name := admissionSessionName(session)
+	defer func() {
+		if item.shown == "" || !item.incoming && now.Sub(item.shownAt) > admissionCodeLife {
+			item.show(name, now)
+		}
+	}()
 	for _, known := range item.sessions {
 		if known.name == name {
 			return
@@ -168,9 +228,6 @@ func (item *liveAdmission) observe(session *Session) {
 		item.sessions = slices.Delete(item.sessions, oldest, oldest+1)
 	}
 	item.sessions = append(item.sessions, admissionSession{name: name, sas: session.SAS()})
-	if len(item.sessions) == 1 {
-		item.show(name)
-	}
 }
 
 func (manager *Manager) PendingAdmissions(id string) ([]PendingAdmission, error) {
@@ -186,7 +243,7 @@ func (manager *Manager) PendingAdmissions(id string) ([]PendingAdmission, error)
 		if !item.incoming && current.membershipState.PendingJoin == nil {
 			continue // joined or left
 		}
-		if item.decision == 0 && !item.expired(now) {
+		if item.waits(now) {
 			result = append(result, item.PendingAdmission)
 		}
 	}
@@ -209,14 +266,14 @@ func (manager *Manager) ResolveAdmission(id, admissionID string, approve bool) e
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	item := current.lobby.approvals[admissionID]
-	if item == nil || !item.incoming || item.decision != 0 || item.expired(time.Now()) {
+	item, now := current.lobby.approvals[admissionID], time.Now()
+	if item == nil || !item.incoming || !item.waits(now) {
 		return ErrMembershipNotFound
 	}
 	if !LobbyCanAdmit(current.membership.State(), current.device) || current.membershipState.Left {
 		return ErrMembershipForbidden
 	}
-	item.decision = -1
+	item.decision, item.decided = -1, now
 	if approve {
 		item.decision = 1
 	}

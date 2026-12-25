@@ -70,7 +70,7 @@ func (current *network) lobbyRequestLocked(peer DeviceID, session *Session, scop
 				message.Ack, base = current.lobby.ack, current.lobby.staged
 			}
 			if pending.Invite.RequiresApproval {
-				item := current.observeAdmissionLocked(session, scope.Invite, false, time.Now())
+				item := current.observeAdmissionLocked(session, pending.Invite, false, time.Now())
 				if item == nil {
 					return LobbyMessage{}, false
 				}
@@ -132,35 +132,31 @@ func (manager *Manager) expireLobby(current *network, now time.Time) {
 		current.lobby.proposal = nil
 		logLobbyAdmissionFailure(current, errors.New("no progress delivering history or waiting for epoch key acknowledgement"))
 	}
-	for id, item := range current.lobby.approvals {
-		if item.expired(now) {
-			delete(current.lobby.approvals, id)
-		}
-	}
+	current.expireAdmissionsLocked(now)
 }
 
 // observeAdmissionLocked takes in a request, over session, of the peer
 // (incoming) or of this device for admission by invite; nil: too many wait. An
 // admission is the device's, not the session's: the peer proved its identity
 // in each session, so a code compared in one of them is good for all.
-func (current *network) observeAdmissionLocked(session *Session, invite MembershipHash, incoming bool, now time.Time) *liveAdmission {
+func (current *network) observeAdmissionLocked(session *Session, invite Invite, incoming bool, now time.Time) *liveAdmission {
 	newcomer := current.device
 	if incoming {
 		newcomer = session.Peer()
 	}
-	id := admissionID(newcomer, invite)
+	id := admissionID(newcomer, invite.ID())
 	item := current.lobby.approvals[id]
 	if item == nil || item.expired(now) {
 		if current.lobby.approvals == nil {
 			current.lobby.approvals = make(map[string]*liveAdmission)
 		}
-		if item == nil && len(current.lobby.approvals) >= admissionLimit {
+		if item == nil && !current.makeAdmissionRoomLocked(now) {
 			return nil
 		}
-		item = &liveAdmission{PendingAdmission: PendingAdmission{ID: id, Device: session.Peer()}, incoming: incoming}
+		item = &liveAdmission{PendingAdmission: PendingAdmission{ID: id, Device: session.Peer()}, invite: invite, incoming: incoming}
 		current.lobby.approvals[id] = item
 	}
-	item.observe(session)
+	item.observe(session, now)
 	item.seen = now
 	return item
 }
@@ -205,7 +201,7 @@ func (manager *Manager) serveLobby(current *network, session *Session, scope Ren
 			return LobbyMessage{}, false
 		}
 		if message.Join.Invite.RequiresApproval {
-			item := current.observeAdmissionLocked(session, scope.Invite, true, now)
+			item := current.observeAdmissionLocked(session, message.Join.Invite, true, now)
 			if item == nil {
 				return LobbyMessage{}, false
 			}
@@ -216,7 +212,7 @@ func (manager *Manager) serveLobby(current *network, session *Session, scope Ren
 				// the newcomer's choice of the session to show is taken; one
 				// this device never had (its request was lost, or this device
 				// was restarted) is answered with this device's own
-				if message.Shown != "" && !item.show(message.Shown) {
+				if message.Shown != "" && !item.show(message.Shown, now) {
 					return LobbyMessage{Shown: item.shown}, true
 				}
 				return LobbyMessage{}, false
@@ -368,7 +364,7 @@ func (manager *Manager) handleLobby(current *network, session *Session, scope Re
 	if message.Shown != "" {
 		if pending != nil && admitter == peer && scope.Invite == pending.Invite.ID() {
 			if item := current.lobby.approvals[admissionID(current.device, scope.Invite)]; item != nil {
-				item.show(message.Shown)
+				item.show(message.Shown, time.Now())
 			}
 		}
 		return LobbyMessage{}, false
