@@ -1,0 +1,782 @@
+package app
+
+// Hole punching: a direct connection to a node that is only reachable
+// through the mesh (both ends possibly behind NAT), set up with help from
+// nodes already connected to both. The mechanism (candidates, reflectors,
+// checks, the wire protocol) is core/punch; this file is the node's side:
+// configuration, which peers reflect, the punched listener, routes and
+// their status.
+//
+// The punched connection is one more address of the target's node entry
+// ("@punch:<name>[#bind]"), dialled by the same loops as manual addresses,
+// so quality / aggregate / lossless failover treat it like any other route.
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	hyclient "github.com/apernet/hysteria/core/v2/client"
+
+	relay "github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/punch"
+	"github.com/FrankoonG/hy2scale/core/punch/portmap"
+)
+
+// PunchConfig is the punch side of a node entry.
+type PunchConfig struct {
+	// Signal: mesh paths used to reach the target for signalling, in
+	// fallback order; each ends at the target.
+	Signal []string `yaml:"signal" json:"signal"`
+	// Reflectors: the target's outbound peers it probes its mapping with
+	// first (empty: the target uses all of them, as it does after these).
+	Reflectors []string `yaml:"reflectors" json:"reflectors"`
+	// Binds: local interface / source per punched route ("" = auto). Each is
+	// its own route.
+	Binds []string `yaml:"binds,omitempty" json:"binds,omitempty"`
+	// Family: the address families tried: "" = IPv4 and IPv6 at once (the
+	// first that works is used), "ipv4" or "ipv6" = only that one.
+	Family string `yaml:"family,omitempty" json:"family,omitempty"`
+	// NoBirthday: never the birthday method with this node (many sockets
+	// or random ports when one side's NAT is hard).
+	NoBirthday bool `yaml:"no_birthday,omitempty" json:"no_birthday,omitempty"`
+}
+
+const (
+	PunchFamilyIPv4 = punch.IPv4
+	PunchFamilyIPv6 = punch.IPv6
+)
+
+// ValidPunchFamily reports whether f names a punch family setting.
+func ValidPunchFamily(f string) bool { return punch.ValidFamily(f) }
+
+// PeerAdvanced holds per-node tuning; zero means the default.
+type PeerAdvanced struct {
+	PunchRetryMin int `yaml:"punch_retry_min,omitempty" json:"punch_retry_min,omitempty"` // seconds, default 5
+	PunchRetryMax int `yaml:"punch_retry_max,omitempty" json:"punch_retry_max,omitempty"` // seconds, default 300
+	ProbeTimeout  int `yaml:"probe_timeout,omitempty" json:"probe_timeout,omitempty"`     // seconds, default 5
+	PunchWindow   int `yaml:"punch_window,omitempty" json:"punch_window,omitempty"`       // seconds, default 5
+	// the birthday method (0 = default): sockets on a hard side (256),
+	// packets per second on an easy side (100), seconds (20)
+	BirthdaySockets int `yaml:"birthday_sockets,omitempty" json:"birthday_sockets,omitempty"`
+	BirthdayRate    int `yaml:"birthday_rate,omitempty" json:"birthday_rate,omitempty"`
+	BirthdaySecs    int `yaml:"birthday_secs,omitempty" json:"birthday_secs,omitempty"`
+}
+
+// birthday: the birthday method's limits for an entry (adv may be nil).
+func (p *PeerAdvanced) birthday() punch.Birthday {
+	if p == nil {
+		return punch.Birthday{}
+	}
+	return punch.Birthday{Sockets: p.BirthdaySockets, Rate: p.BirthdayRate,
+		Duration: time.Duration(p.BirthdaySecs) * time.Second}
+}
+
+func (p *PeerAdvanced) retryMin() time.Duration {
+	return secsOr(p, func(p *PeerAdvanced) int { return p.PunchRetryMin }, 5)
+}
+func (p *PeerAdvanced) retryMax() time.Duration {
+	return secsOr(p, func(p *PeerAdvanced) int { return p.PunchRetryMax }, 300)
+}
+func (p *PeerAdvanced) probeTimeout() time.Duration {
+	return secsOr(p, func(p *PeerAdvanced) int { return p.ProbeTimeout }, 5)
+}
+func (p *PeerAdvanced) window() time.Duration {
+	return secsOr(p, func(p *PeerAdvanced) int { return p.PunchWindow }, 5)
+}
+
+func secsOr(p *PeerAdvanced, f func(*PeerAdvanced) int, def int) time.Duration {
+	if p != nil {
+		if v := f(p); v > 0 {
+			return time.Duration(v) * time.Second
+		}
+	}
+	return time.Duration(def) * time.Second
+}
+
+const punchAddrPrefix = "@punch:"
+
+// punchAddr is the virtual address of one punched route of node name.
+func punchAddr(name, bind string) string {
+	if bind == "" {
+		return punchAddrPrefix + name
+	}
+	return punchAddrPrefix + name + "#" + bind
+}
+
+// IsPunchAddr reports whether addr is a punched route's virtual address.
+func IsPunchAddr(addr string) bool { return strings.HasPrefix(addr, punchAddrPrefix) }
+
+// punchAddrs lists the virtual addresses of a node entry's punch routes.
+func (c ClientEntry) punchAddrs() []string {
+	if c.Punch == nil || len(c.Punch.Signal) == 0 {
+		return nil
+	}
+	binds := c.Punch.Binds
+	if len(binds) == 0 {
+		binds = []string{""}
+	}
+	out := make([]string, 0, len(binds))
+	for _, b := range binds {
+		out = append(out, punchAddr(c.Name, b))
+	}
+	return out
+}
+
+// PunchStatus is what the UI shows for one punched route.
+type PunchStatus struct {
+	Addr    string `json:"addr"`
+	State   string `json:"state"` // "punching" | "connected" | "failed" | "waiting"
+	Reason  string `json:"reason,omitempty"`
+	Mapping string `json:"mapping,omitempty"` // the target's address the route uses
+	// Kind: how the address was found (host / srflx / map / manual /
+	// predict / birthday; "" = from the target's packets); Family: ipv4 / ipv6
+	Kind   string `json:"kind,omitempty"`
+	Family string `json:"family,omitempty"`
+	Since   int64  `json:"since"`             // unix seconds
+	Retries int    `json:"retries,omitempty"`
+}
+
+// punch failure reasons (stable strings; the UI translates them); the
+// others are core/punch's
+var errPunchBackoff = errors.New("backoff")
+
+type punchManager struct {
+	a *App
+
+	refl punch.Reflect // reflector side: probe tokens → observations
+	pm   *portmap.Client
+
+	mu      sync.Mutex
+	status  map[string]*PunchStatus
+	next    map[string]time.Time // route → earliest next attempt (backoff)
+	servers int                  // live punch listeners (target side)
+	// listeners: the live punch listeners (target side), closed together
+	// when this side's punch interface changes
+	listeners map[*punchListener]struct{}
+	inbound map[string]int       // target side: initiator → live punched connections
+	// live: route → its connections that are up. The primary loop and the
+	// route's extra loop can both hold one (the primary moves through the
+	// entry's addresses); while one is up the route shows connected, and a
+	// failed or ended dial by the other does not change that.
+	live map[string]int
+	// held: route → the punched paths of its live connections (their port
+	// mappings end with them)
+	held map[string][]*punch.Result
+}
+
+func newPunchManager(a *App) *punchManager {
+	m := &punchManager{a: a, pm: portmap.New(portmap.Options{Logf: debugLog}), held: map[string][]*punch.Result{}, status: map[string]*PunchStatus{}, next: map[string]time.Time{}, inbound: map[string]int{}, live: map[string]int{}, listeners: map[*punchListener]struct{}{}}
+	a.node.SetPunchHandler(m.serve)
+	a.node.SetReflectHandler(m.serveReflect)
+	return m
+}
+
+// ---------------------------------------------------------------- core/punch
+
+// reflectorsFor lists the outbound peers to probe with, in order: first
+// the named ones (when connected), then the other entries this node dials
+// (never skip).
+func (m *punchManager) reflectorsFor(first []string, skip ...string) []punch.Reflector {
+	cfg := m.a.store.Get()
+	names := append([]string(nil), first...)
+	for _, c := range cfg.Clients {
+		if !c.Disabled && !contains(names, c.Name) {
+			names = append(names, c.Name)
+		}
+	}
+	var out []punch.Reflector
+	for _, n := range names {
+		if contains(skip, n) || !m.a.node.HasPeer(n) {
+			continue
+		}
+		if addrs := m.peerProbeAddrs(n); len(addrs) > 0 {
+			out = append(out, punch.Reflector{Name: n, Path: []string{n}, Addrs: addrs})
+		}
+	}
+	return out
+}
+
+// peerProbeAddrs: the hy2 addresses of an outbound peer, without binding or
+// port ranges: its connected address first, then its configured ones.
+func (m *punchManager) peerProbeAddrs(name string) []string {
+	var out []string
+	for _, cl := range m.a.store.Get().Clients {
+		if cl.Name != name || cl.Disabled {
+			continue
+		}
+		var cands []string
+		if v, ok := m.a.primaryDial.Load(cl.Addr); ok {
+			if s, _ := v.(string); s != "" {
+				cands = append(cands, s)
+			}
+		}
+		cands = append(cands, cl.AllAddrs()...)
+		for _, dial := range cands {
+			if IsPunchAddr(dial) {
+				continue
+			}
+			if a := extractPrimaryAddr(dial); !contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// call sends one request along path over the mesh. Through a gateway
+// reached by restricted node access the gateway keeps the punch to this
+// entry's own credentials (punch.Msg.CredsOnly).
+func (m *punchManager) call(ctx context.Context, path []string, req punch.Msg, timeout time.Duration) (punch.Reply, error) {
+	return punch.DialCaller(func(ctx context.Context, path []string) (net.Conn, error) {
+		if len(path) == 1 {
+			return m.a.node.DialTCP(ctx, path[0], relay.StreamPunch)
+		}
+		return m.a.node.DialVia(ctx, path, relay.StreamPunch)
+	})(ctx, path, req, timeout)
+}
+
+// listenFor opens punch sockets with a binding: a source of the other
+// family is dropped (the interface still applies).
+func listenFor(b addrBind) punch.ListenFunc {
+	return func(network string, raddr net.IP, port int) (net.PacketConn, error) {
+		if b.src != nil && (b.src.To4() != nil) != (network == "udp4") {
+			b.src = nil
+		}
+		return b.listenAt(raddr, port, network)
+	}
+}
+
+// portMap asks the router to forward a punch socket's port (PCP, NAT-PMP,
+// UPnP IGD); the lease is renewed until released.
+func (m *punchManager) portMap(ctx context.Context, local netip.AddrPort) (netip.AddrPort, func(), error) {
+	l, err := m.pm.Map(ctx, local, time.Hour)
+	if err != nil {
+		return netip.AddrPort{}, nil, err
+	}
+	return l.External(), func() { l.Close() }, nil
+}
+
+func (m *punchManager) gatherer(b addrBind, refl []punch.Reflector, timeout time.Duration) punch.Gatherer {
+	g := punch.Gatherer{Call: m.call, Listen: listenFor(b), Reflectors: refl, Timeout: timeout, Logf: log.Printf}
+	if !m.a.store.Get().PunchNoPortMap {
+		g.PortMap = m.portMap
+	}
+	return g
+}
+
+// serve answers one StreamPunch request (reflector and target roles).
+func (m *punchManager) serve(stream net.Conn) {
+	cfg := m.a.store.Get()
+	bind, err := punchBindFor(cfg.PunchBind)
+	t := &punch.Target{
+		Gatherer: m.gatherer(bind, nil, 5*time.Second),
+		Ctx:      m.a.appCtx,
+		Reflect:  &m.refl,
+		Creds:    true,
+		Birthday: punch.Birthday{Disable: cfg.PunchNoBirthday},
+		Accept: func(req punch.Msg) string {
+			if !cfg.AcceptPunch {
+				log.Printf("[punch] request from %q refused: accept_punch is off", req.From)
+				return "accept_off"
+			}
+			if err != nil {
+				log.Printf("[punch] request from %q: punch interface %q: %v", req.From, cfg.PunchBind, err)
+				return "bind"
+			}
+			return ""
+		},
+		// the initiator's reflectors first, then any other node we dial
+		ReflectorsFor: func(req punch.Msg) []punch.Reflector { return m.reflectorsFor(req.Reflectors, req.From) },
+		Serve: func(socks []net.PacketConn, token string, req punch.Msg, window time.Duration) (<-chan struct{}, error) {
+			c := m.a.serverCert.Load()
+			if c == nil {
+				return nil, errors.New("no server certificate")
+			}
+			return m.startPunchServer(socks, *c, token, req.From, window)
+		},
+	}
+	t.Handle(stream)
+}
+
+// punchListener is the target-side hy2 server of one punched connection: it
+// accepts exactly the token it issued, and closes when that connection ends
+// (or when nobody came).
+type punchListener struct {
+	*hy2Auth
+	m       *punchManager
+	token   string
+	from    string
+	used    atomic.Bool
+	conns   atomic.Int32
+	stop    chan struct{}
+	closeFn func()
+	once    sync.Once
+}
+
+func (p *punchListener) Authenticate(addr net.Addr, auth string, tx uint64) (bool, string) {
+	if p.m.refl.Observe(auth, addr) {
+		return false, ""
+	}
+	if p.token != "" && auth == p.token && p.used.CompareAndSwap(false, true) {
+		log.Printf("[punch] %q connected directly from %s", p.from, addr)
+		p.m.mu.Lock()
+		p.m.inbound[p.from]++
+		p.m.mu.Unlock()
+		return true, "system"
+	}
+	// the initiator's own credentials: a full peer, or a user (node access)
+	ok, id := p.hy2Auth.Authenticate(addr, auth, tx)
+	if ok && !p.used.CompareAndSwap(false, true) {
+		p.hy2Auth.Disconnect(addr, id, nil) // not taken: its device leaves
+		ok = false
+	}
+	if ok {
+		log.Printf("[punch] %q connected directly from %s as %s", p.from, addr, id)
+		p.m.mu.Lock()
+		p.m.inbound[p.from]++
+		p.m.mu.Unlock()
+		return true, id
+	}
+	return false, ""
+}
+
+func (p *punchListener) Connect(addr net.Addr, id string, tx uint64) { p.conns.Add(1) }
+
+func (p *punchListener) Disconnect(addr net.Addr, id string, err error) {
+	p.hy2Auth.Disconnect(addr, id, err)
+	if p.conns.Add(-1) <= 0 {
+		p.close()
+	}
+}
+
+func (p *punchListener) close() {
+	p.once.Do(func() {
+		close(p.stop)
+		p.closeFn()
+		if p.used.Load() {
+			p.m.mu.Lock()
+			if p.m.inbound[p.from]--; p.m.inbound[p.from] <= 0 {
+				delete(p.m.inbound, p.from)
+			}
+			p.m.mu.Unlock()
+			log.Printf("[punch] %q: punched connection closed", p.from)
+		}
+	})
+}
+
+// startPunchServer serves hy2 on each socket (one per family) for one
+// initiator: the first login taken closes the others' chance (the
+// listener accepts once).
+func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certificate, token, from string, window time.Duration) (<-chan struct{}, error) {
+	ctx, cancel := context.WithCancel(m.a.appCtx)
+	sysPw := ""
+	if sc := m.a.store.Get().Server; sc != nil {
+		sysPw = sc.Password
+	}
+	pl := &punchListener{hy2Auth: &hy2Auth{app: m.a, sysPassword: sysPw}, m: m, token: token, from: from, stop: make(chan struct{})}
+	type server interface {
+		Serve() error
+		Close() error
+	}
+	var srvs []server
+	for _, sock := range socks {
+		srv, err := m.a.newHy2Server(ctx, sock, cert, pl, pl)
+		if err != nil {
+			cancel()
+			for _, s := range srvs {
+				s.Close()
+			}
+			return nil, err
+		}
+		srvs = append(srvs, srv)
+	}
+	pl.closeFn = func() {
+		cancel()
+		for _, s := range srvs {
+			s.Close()
+		}
+		for _, s := range socks {
+			s.Close()
+		}
+		m.mu.Lock()
+		m.servers--
+		delete(m.listeners, pl)
+		m.mu.Unlock()
+	}
+	m.mu.Lock()
+	m.servers++
+	m.listeners[pl] = struct{}{}
+	m.mu.Unlock()
+	for _, s := range srvs {
+		go s.Serve()
+	}
+	// nobody came within the window (+ handshake slack): give the ports back
+	go func() {
+		select {
+		case <-pl.stop:
+		case <-time.After(window + 20*time.Second):
+			if !pl.used.Load() {
+				pl.close()
+			}
+		}
+	}()
+	return pl.stop, nil
+}
+
+// punchBindFor is the binding of punch_bind ("" = none); listenFor drops
+// a source of the other family per socket.
+func punchBindFor(spec string) (addrBind, error) {
+	if spec == "" {
+		return addrBind{}, nil
+	}
+	_, b, err := splitAddrBind("x:1#" + spec)
+	return b, err
+}
+
+// ValidPunchBind checks a punch_bind value ("" = default route).
+func ValidPunchBind(spec string) error {
+	_, err := punchBindFor(spec)
+	return err
+}
+
+// DropInboundPunches closes every punched connection to this node: the
+// initiators punch again (with the current punch interface).
+func (a *App) DropInboundPunches() {
+	m := a.punch
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	ls := make([]*punchListener, 0, len(m.listeners))
+	for pl := range m.listeners {
+		ls = append(ls, pl)
+	}
+	m.mu.Unlock()
+	for _, pl := range ls {
+		pl.close()
+	}
+	if len(ls) > 0 {
+		log.Printf("[punch] punch interface changed: closed %d punched connection(s)", len(ls))
+	}
+}
+
+// ---------------------------------------------------------------- initiator
+
+// punchDial is what a dial loop needs to connect a punched route.
+type punchDial struct {
+	addr     *net.UDPAddr
+	factory  hyclient.ConnFactory
+	password string
+	res      *punch.Result
+}
+
+// dialTarget resolves a dial address: a punched route is punched first.
+// done must be called with whether the connection came up.
+func (a *App) dialTarget(ctx context.Context, cl ClientEntry, dialAddr string) (net.Addr, hyclient.ConnFactory, string, func(up bool), error) {
+	if !IsPunchAddr(dialAddr) {
+		addr, f, _, err := hy2Dial(dialAddr)
+		return addr, f, cl.Password, func(bool) {}, err
+	}
+	pd, err := a.punch.prepare(ctx, cl, dialAddr)
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	return pd.addr, pd.factory, pd.password, func(up bool) {
+		if up {
+			a.punch.connected(dialAddr, pd.res)
+			return
+		}
+		pd.res.Close()
+		a.punch.fail(dialAddr, cl.Advanced, errors.New("handshake"))
+	}, nil
+}
+
+func (m *punchManager) setStatus(addr, state, reason, mapping string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.setStatusLocked(addr, state, reason, mapping)
+}
+
+func (m *punchManager) setStatusLocked(addr, state, reason, mapping string) {
+	if state != "connected" && m.live[addr] > 0 {
+		return // another connection of the route is up
+	}
+	st := m.status[addr]
+	if st == nil {
+		st = &PunchStatus{Addr: addr}
+		m.status[addr] = st
+	}
+	if st.State != state {
+		st.Since = time.Now().Unix()
+	}
+	st.State, st.Reason = state, reason
+	if mapping != "" {
+		st.Mapping = mapping
+	}
+}
+
+// Connected marks a punched route up (called by the dial loop once the
+// connection is established) and resets its backoff.
+func (m *punchManager) connected(addr string, res *punch.Result) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.live[addr]++
+	if res != nil {
+		m.held[addr] = append(m.held[addr], res)
+	}
+	m.setStatusLocked(addr, "connected", "", "")
+	delete(m.next, addr)
+	if st := m.status[addr]; st != nil {
+		st.Retries = 0
+	}
+}
+
+// lost ends one connection of a punched route (one connected call each);
+// with none left the route is down and the next attempt waits the minimum
+// backoff.
+func (m *punchManager) lost(addr string, adv *PeerAdvanced) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if h := m.held[addr]; len(h) > 0 {
+		h[0].Release()
+		if m.held[addr] = h[1:]; len(m.held[addr]) == 0 {
+			delete(m.held, addr)
+		}
+	}
+	if m.live[addr] > 1 {
+		m.live[addr]--
+		return
+	}
+	delete(m.live, addr)
+	m.setStatusLocked(addr, "waiting", "lost", "")
+	m.next[addr] = time.Now().Add(adv.retryMin())
+}
+
+// Statuses lists every punched route this node is working on. Routes no
+// longer configured are forgotten here.
+func (m *punchManager) Statuses() []PunchStatus {
+	live := map[string]bool{}
+	for _, c := range m.a.store.Get().Clients {
+		if !c.Disabled {
+			for _, a := range c.punchAddrs() {
+				live[a] = true
+			}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]PunchStatus, 0, len(m.status))
+	for addr, s := range m.status {
+		if !live[addr] {
+			delete(m.status, addr)
+			delete(m.next, addr)
+			delete(m.live, addr)
+			for _, r := range m.held[addr] {
+				r.Release()
+			}
+			delete(m.held, addr)
+			continue
+		}
+		out = append(out, *s)
+	}
+	return out
+}
+
+func (m *punchManager) fail(addr string, adv *PeerAdvanced, err error) error {
+	m.mu.Lock()
+	st := m.status[addr]
+	retries := 1
+	if st != nil && m.live[addr] == 0 {
+		st.Retries++
+		retries = st.Retries
+	}
+	d := adv.retryMin()
+	for i := 1; i < retries && d < adv.retryMax(); i++ {
+		d *= 2
+	}
+	if d > adv.retryMax() {
+		d = adv.retryMax()
+	}
+	m.next[addr] = time.Now().Add(d)
+	m.mu.Unlock()
+	// the status carries the reason code; details go to the log
+	code, _, _ := strings.Cut(err.Error(), ":")
+	m.setStatus(addr, "failed", code, "")
+	log.Printf("[punch] %s: %v (retry in %s)", addr, err, d.Round(time.Second))
+	return fmt.Errorf("punch %s: %w", addr, err)
+}
+
+// prepare runs the punch for one route of cl and returns how to dial it.
+func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string) (*punchDial, error) {
+	m.mu.Lock()
+	next := m.next[addr]
+	m.mu.Unlock()
+	if time.Now().Before(next) {
+		return nil, errPunchBackoff
+	}
+	if cl.Punch == nil {
+		return nil, m.fail(addr, cl.Advanced, punch.ErrNoPath)
+	}
+	bind := addrBind{}
+	if i := strings.LastIndexByte(addr, '#'); i >= 0 {
+		var err error
+		if _, bind, err = splitAddrBind("x:1" + addr[i:]); err != nil {
+			return nil, m.fail(addr, cl.Advanced, err)
+		}
+	}
+	family := cl.Punch.Family
+	if !punch.ValidFamily(family) {
+		return nil, m.fail(addr, cl.Advanced, fmt.Errorf("%w: family %q", punch.ErrNoPath, family))
+	}
+	if bind.src != nil {
+		// a source address pins the route to its family
+		f := punch.IPv4
+		if bind.src.To4() == nil {
+			f = punch.IPv6
+		}
+		if family != "" && family != f {
+			return nil, m.fail(addr, cl.Advanced, fmt.Errorf("%w: source %s is not %s", punch.ErrNoReflector, bind.src, family))
+		}
+		family = f
+	}
+	m.setStatus(addr, "punching", "", "")
+	var signal [][]string
+	var first []string
+	for _, path := range cl.Punch.Signal {
+		hops := strings.Split(path, "/")
+		if len(hops) == 0 || hops[len(hops)-1] != cl.Name {
+			continue
+		}
+		if st := m.a.PathStatus(path); !st.OK && len(hops) > 1 {
+			continue
+		}
+		signal = append(signal, hops)
+		if !contains(first, hops[0]) && hops[0] != cl.Name {
+			first = append(first, hops[0])
+		}
+	}
+	if len(signal) == 0 {
+		return nil, m.fail(addr, cl.Advanced, fmt.Errorf("%w: no usable signalling path", punch.ErrNoPath))
+	}
+	// our own mappings: the signalling paths' first hops first, then other
+	// outbound peers
+	in := &punch.Initiator{Name: m.a.node.Name(),
+		Gatherer: m.gatherer(bind, m.reflectorsFor(first, cl.Name), cl.Advanced.probeTimeout()),
+		Birthday: cl.Advanced.birthday()}
+	in.Birthday.Disable = cl.Punch.NoBirthday || m.a.store.Get().PunchNoBirthday
+	res, err := in.Punch(ctx, punch.Request{Target: cl.Name, Signal: signal,
+		TargetReflectors: cl.Punch.Reflectors, Family: family, Window: cl.Advanced.window()})
+	if err != nil {
+		return nil, m.fail(addr, cl.Advanced, err)
+	}
+	m.setStatus(addr, "punching", "", res.Addr.String())
+	m.mu.Lock()
+	if st := m.status[addr]; st != nil {
+		st.Kind, st.Family = res.Kind, res.Family
+	}
+	m.mu.Unlock()
+	// log in with this entry's credentials when the target takes them (the
+	// link is then a full peer or node access, adaptively); else with the
+	// one-time token (a full peer)
+	pw := res.Token
+	if res.Creds && cl.Password != "" {
+		pw = cl.Password
+	}
+	return &punchDial{addr: res.Addr, factory: res.Factory(), password: pw, res: res}, nil
+}
+
+// watch notices this node's addresses changing and lets every punched
+// route try again at once (no backoff). It runs while some entry punches.
+func (m *punchManager) watch(ctx context.Context) {
+	for {
+		has := false
+		for _, c := range m.a.store.Get().Clients {
+			if !c.Disabled && len(c.punchAddrs()) > 0 {
+				has = true
+			}
+		}
+		if has {
+			w := &punch.Watch{Gatherer: m.gatherer(addrBind{}, nil, 5*time.Second),
+				ReflectorsFor: func() []punch.Reflector { return m.reflectorsFor(nil) },
+				OnChange: func(what string) {
+					m.mu.Lock()
+					n := len(m.next)
+					clear(m.next)
+					m.mu.Unlock()
+					log.Printf("[punch] addresses changed (%s): %d punched route(s) retry now", what, n)
+				}}
+			w.PortMap = nil
+			wctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // re-read the config now and then
+			w.Run(wctx)
+			cancel()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+// PunchStatuses lists the punched routes this node is working on.
+func (a *App) PunchStatuses() []PunchStatus { return a.punch.Statuses() }
+
+// PunchedPeers maps a direct peer to who set up a live punched connection
+// with it: this node (initiator) and/or the peer.
+func (a *App) PunchedPeers() map[string][]string {
+	m := a.punch
+	out := map[string][]string{}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for addr, st := range m.status {
+		if st.State != "connected" {
+			continue
+		}
+		name := strings.TrimPrefix(addr, punchAddrPrefix)
+		if i := strings.IndexByte(name, '#'); i >= 0 {
+			name = name[:i]
+		}
+		if !contains(out[name], a.node.Name()) {
+			out[name] = append(out[name], a.node.Name())
+		}
+	}
+	for from := range m.inbound {
+		out[from] = append(out[from], from)
+	}
+	return out
+}
+
+func contains(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// serveReflect answers StreamReflect at a DERP node: the reflector role
+// only (probe_token, probe_result, probe_back), for access clients and
+// streams through the mesh alike (core/node room.go admits them).
+func (m *punchManager) serveReflect(stream net.Conn) {
+	defer stream.Close()
+	stream.SetDeadline(time.Now().Add(15 * time.Second))
+	req, err := punch.ReadMsg(stream)
+	if err != nil {
+		return
+	}
+	r, ok := m.refl.Serve(req)
+	if !ok {
+		r = punch.Reply{Reason: "bad_request"}
+	}
+	punch.WriteReply(stream, r)
+}

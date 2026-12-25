@@ -1,0 +1,134 @@
+name: Public services
+
+# Publishes core/publist/default.txt, signed with the release key, as the
+# files public-services.txt and public-services.txt.sig of the branch
+# "public-services" (and purges jsDelivr's copies). Clients fetch both
+# through any raw address (the official origin, jsDelivr, proxies) and
+# accept only a list whose signature holds, whose sequence is newer and
+# which has not expired.
+#
+# The signed text is the file with "sequence <unix time>" and
+# "expires <now + 365 days>" put in front; the signature covers
+# "hy2scale/public-services/v1\n" followed by that text, so it can never
+# pass for a binary signature (core/publist).
+#
+# Jobs:
+#   stamp     stamps and validates the list            read-only token
+#   sign      signs it (environment "release",          the signing key only;
+#             which must allow the branch main)         no repository code
+#   publish   commits the list and its signature        contents: write
+#             to the branch public-services
+#
+# A quarterly run re-signs the unchanged list so the published one never
+# expires.
+on:
+  push:
+    branches: [main]
+    paths: [core/publist/default.txt]
+  schedule:
+    - cron: "23 4 1 */3 *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: public-services
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27"
+  SIGNING_KEY_ID: hy2scale-1
+  SIGNING_PUBLIC_KEY: qacIdvM9YVk+SbRNEsSiXqTyxTizsKKlJm06Z1KyYlc=
+
+jobs:
+  stamp:
+    name: Stamp the list
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Stamp
+        run: |
+          set -eu
+          mkdir out
+          {
+            printf 'sequence %s\n' "$(date -u +%s)"
+            printf 'expires %s\n' "$(date -u -d '+365 days' +%Y-%m-%dT%H:%M:%SZ)"
+            grep -Ev '^[[:space:]]*(sequence|expires)[[:space:]]' core/publist/default.txt
+          } > out/public-services.txt
+          (cd core && go run ./publist/check ../out/public-services.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: list
+          path: out/public-services.txt
+          if-no-files-found: error
+
+  sign:
+    name: Sign the list
+    needs: stamp
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: list
+          path: out
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          [ "$(ls out)" = "public-services.txt" ] || { echo "::error::unexpected files: $(ls out)"; exit 1; }
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::RELEASE_SIGNING_KEY is not set in the release environment"
+            exit 1
+          fi
+          umask 077
+          KEY="$RUNNER_TEMP/release.key"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$KEY"
+          PUB="$(openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | base64 -w0)"
+          if [ "$PUB" != "$SIGNING_PUBLIC_KEY" ]; then
+            echo "::error::RELEASE_SIGNING_KEY is not the key $SIGNING_KEY_ID"
+            exit 1
+          fi
+          { printf 'hy2scale/public-services/v1\n'; cat out/public-services.txt; } > "$RUNNER_TEMP/m.bin"
+          openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$RUNNER_TEMP/m.bin" -out "$RUNNER_TEMP/m.sig"
+          jq -cn --arg k "$SIGNING_KEY_ID" --arg s "$(base64 -w0 "$RUNNER_TEMP/m.sig")" '{key:$k,sig:$s}' > out/public-services.txt.sig
+          head -n 2 out/public-services.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-list
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the list
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signed-list
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          SEQ="$(sed -n 's/^sequence //p' out/public-services.txt)"
+          sh .github/scripts/publish-branch.sh "public services $SEQ (${GITHUB_SHA})" out/public-services.txt out/public-services.txt.sig

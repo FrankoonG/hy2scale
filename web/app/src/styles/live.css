@@ -1,0 +1,39 @@
+/* Live exit state (LiveExitPopover) inside a tooltip. The tooltip's own
+   text rules (pre-wrap, break anywhere, tall mono lines) are for plain
+   text: reset them so the table lays out as written. */
+.hy-tooltip:has(.live-pop){max-width:min(760px,calc(100vw - 24px))}
+.live-pop{white-space:normal;overflow-wrap:normal;word-break:normal;line-height:1.45;font-family:var(--font);font-size:12px;color:var(--text)}
+.live-empty{color:var(--text-muted)}
+.live-head{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.live-table tr.live-ghead td{padding:6px 4px 4px 4px}
+.live-table tr.live-ghead:first-child td{padding-top:0}
+.live-table tr.live-gsep td{padding-top:10px;border-top:1px solid var(--border-light)}
+.live-rule{margin-left:auto;padding-left:16px;color:var(--text-secondary)}
+.live-table{border-collapse:collapse}
+.live-table th{font-weight:500;color:var(--text-muted);text-align:left;padding:0 10px 4px 0;white-space:nowrap}
+.live-table td{padding:3px 10px 3px 0;white-space:nowrap;vertical-align:middle}
+.live-table th:last-child,.live-table td:last-child{padding-right:4px}
+.live-table tr.live-on td{background:var(--primary-light)}
+.live-table tr.live-on td:first-child{border-radius:4px 0 0 4px;padding-left:4px}
+.live-table tr.live-on td:last-child{border-radius:0 4px 4px 0}
+.live-table td:first-child{padding-left:4px}
+.live-idx{color:var(--text-muted);font-family:var(--mono)}
+.live-slot{margin-left:4px;color:var(--text-muted);font-family:var(--mono);font-size:11px}
+.live-hop-conns{margin-left:1px;color:var(--text-muted);font-family:var(--mono);font-size:11px}
+.exit-hop.live-self{font-weight:400;color:var(--text-muted)}
+.live-tag{margin-left:6px;padding:0 5px;font-size:10px;line-height:15px;border-radius:3px;background:var(--green-bg);color:var(--c-green);white-space:nowrap}
+.live-state{color:var(--text-secondary)}
+.live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:-0.5px;box-sizing:border-box}
+.live-dot.good{background:var(--green)}
+.live-dot.slow{background:var(--orange)}
+.live-dot.bad{background:var(--red)}
+.live-dot.unknown,.live-dot.none{border:1.5px solid var(--dot-off)}
+.live-lat{font-family:var(--mono);color:var(--text-secondary)}
+.live-carry{display:inline-flex;align-items:center;gap:6px}
+.live-bar{display:inline-block;width:64px;height:6px;border-radius:3px;background:var(--track-soft);overflow:hidden}
+.live-bar-fill{display:block;height:100%;border-radius:3px;background:var(--primary)}
+.live-rate{font-family:var(--mono);min-width:72px}
+.live-num{text-align:right;font-family:var(--mono)}
+.live-muted{color:var(--text-muted)}
+.live-warn{color:var(--c-orange)}
+.live-trigger{cursor:default}
