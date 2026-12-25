@@ -150,11 +150,21 @@ type PortalOrder struct {
 }
 
 type PortalServiceGuide struct {
-	Title       string `yaml:"title" json:"title"`
-	Description string `yaml:"description,omitempty" json:"description,omitempty"`
-	Instructions string `yaml:"instructions,omitempty" json:"instructions,omitempty"`
-	LinkURL     string `yaml:"link_url,omitempty" json:"link_url,omitempty"`
-	LinkLabel   string `yaml:"link_label,omitempty" json:"link_label,omitempty"`
+	Title            string                            `yaml:"title" json:"title"`
+	Description      string                            `yaml:"description,omitempty" json:"description,omitempty"`
+	Instructions     string                            `yaml:"instructions,omitempty" json:"instructions,omitempty"`
+	ShowTitle        *bool                             `yaml:"show_title,omitempty" json:"show_title,omitempty"`
+	ShowDescription  *bool                             `yaml:"show_description,omitempty" json:"show_description,omitempty"`
+	ShowInstructions *bool                             `yaml:"show_instructions,omitempty" json:"show_instructions,omitempty"`
+	ConnectionFields map[string]PortalGuideFieldConfig `yaml:"connection_fields,omitempty" json:"connection_fields,omitempty"`
+	LinkURL          string                            `yaml:"link_url,omitempty" json:"link_url,omitempty"`
+	LinkLabel        string                            `yaml:"link_label,omitempty" json:"link_label,omitempty"`
+}
+
+type PortalGuideFieldConfig struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Label   string `yaml:"label,omitempty" json:"label,omitempty"`
+	Value   string `yaml:"value,omitempty" json:"value,omitempty"`
 }
 
 type PortalAnnouncement struct {

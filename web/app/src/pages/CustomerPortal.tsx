@@ -54,21 +54,7 @@ type PortalDevice = {
   connect_at: number;
 };
 type PortalConnection = {
-  label?: string;
-  server?: string;
-  port?: number;
-  port_range?: string;
-  transport?: string;
-  method?: string;
-  tls?: boolean;
-  sni?: string;
-  username?: string;
-  password?: string;
-  auth_mode?: string;
-  server_id?: string;
-  remote_id?: string;
-  psk?: string;
-  profile_path?: string;
+  fields: { key: string; label: string; value: string }[];
 };
 type PortalGuide = {
   protocol: string;
@@ -124,7 +110,11 @@ function formatBytes(bytes: number) {
 }
 
 function formatPrice(minor: number, currency: string) {
-  return `${currency} ${(minor / 100).toFixed(2)}`;
+  const zeroDecimal = ['IRR', 'IRT'].includes(currency.toUpperCase());
+  return `${currency} ${(minor / 100).toLocaleString('en-US', {
+    minimumFractionDigits: zeroDecimal ? 0 : 2,
+    maximumFractionDigits: zeroDecimal ? 0 : 2,
+  })}`;
 }
 
 function formatRate(bytesPerSecond?: number) {
@@ -403,32 +393,20 @@ export default function CustomerPortal() {
         <h2>Enabled services</h2>
         {dashboard.guides.length ? <div className="portal-list">{dashboard.guides.map((guide) => (
             <article className="portal-service-guide" key={guide.protocol}>
-              <h3>{guide.title}</h3>
+              {guide.title && <h3>{guide.title}</h3>}
               {guide.description && <p>{guide.description}</p>}
               {guide.instructions && <p className="portal-guide-instructions">{guide.instructions}</p>}
               {(guide.connections || []).map((connection, index) => (
                 <div className="portal-connection" key={`${guide.protocol}-${index}`}>
-                  {connection.label && <strong>{connection.label}</strong>}
-                  <dl>
-                    {connection.server && <><dt>Server address</dt><dd>{connection.server}</dd></>}
-                    {connection.port && <><dt>Port</dt><dd>{connection.port}</dd></>}
-                    {connection.port_range && <><dt>Ports</dt><dd>{connection.port_range}</dd></>}
-                    {connection.transport && <><dt>Protocol / transport</dt><dd>{connection.transport}</dd></>}
-                    {connection.method && <><dt>Encryption</dt><dd>{connection.method}</dd></>}
-                    {connection.tls && <><dt>TLS</dt><dd>Enabled</dd></>}
-                    {connection.sni && <><dt>Server name (SNI)</dt><dd>{connection.sni}</dd></>}
-                    {connection.auth_mode && <><dt>Authentication</dt><dd>{connection.auth_mode}</dd></>}
-                    {connection.server_id && <><dt>Server identity</dt><dd>{connection.server_id}</dd></>}
-                    {connection.remote_id && <><dt>Remote identity</dt><dd>{connection.remote_id}</dd></>}
-                    {connection.username && <><dt>Username</dt><dd><code>{connection.username}</code></dd></>}
-                    {connection.password && <><dt>Password</dt><dd><code>{connection.password}</code></dd></>}
-                    {connection.psk && <><dt>Pre-shared key</dt><dd><code>{connection.psk}</code></dd></>}
-                  </dl>
-                  {connection.profile_path && (
-                    <Button size="sm" onClick={() => downloadOpenVPNProfile(connection.profile_path!)} disabled={busy}>
-                      Download OpenVPN profile
+                  {connection.fields.map((field) => field.key === 'profile_path' ? (
+                    <Button key={field.key} size="sm" onClick={() => downloadOpenVPNProfile(field.value)} disabled={busy}>
+                      {field.label}
                     </Button>
-                  )}
+                  ) : (
+                    <dl className="portal-connection-field" key={field.key}>
+                      <dt>{field.label}</dt><dd><code>{field.value}</code></dd>
+                    </dl>
+                  ))}
                 </div>
               ))}
             </article>

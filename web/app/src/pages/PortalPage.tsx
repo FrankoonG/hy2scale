@@ -5,9 +5,10 @@ import {
   useConfirm, useToast, type Column,
 } from '@hy2scale/ui';
 import * as api from '@/api';
-import type { PortalAnnouncement, PortalGuide, PortalOrder, PortalPackage } from '@/api';
+import type { PortalAnnouncement, PortalGuide, PortalGuideFieldConfig, PortalOrder, PortalPackage } from '@/api';
 
 const GiB = 1024 ** 3;
+const zeroDecimalCurrencies = new Set(['IRR', 'IRT']);
 type PackageDraft = {
   name: string;
   description: string;
@@ -32,6 +33,42 @@ const guideProtocols: Record<string, string> = {
   hy2: 'Hysteria2', ss: 'Shadowsocks', trojan: 'Trojan', socks5: 'SOCKS5',
   http: 'HTTP Proxy', ikev2: 'IKEv2', l2tp: 'L2TP/IPsec', openvpn: 'OpenVPN',
 };
+const guideConnectionFields: { key: string; label: string; defaultEnabled: boolean; valueEditable?: boolean }[] = [
+  { key: 'server', label: 'Server address', defaultEnabled: false },
+  { key: 'port', label: 'Port', defaultEnabled: false },
+  { key: 'port_range', label: 'Ports', defaultEnabled: false },
+  { key: 'transport', label: 'Protocol / transport', defaultEnabled: true },
+  { key: 'method', label: 'Encryption', defaultEnabled: true },
+  { key: 'tls', label: 'TLS', defaultEnabled: true },
+  { key: 'sni', label: 'Server name (SNI)', defaultEnabled: true },
+  { key: 'username', label: 'Username', defaultEnabled: true },
+  { key: 'password', label: 'Password', defaultEnabled: true },
+  { key: 'auth_mode', label: 'Authentication', defaultEnabled: true },
+  { key: 'server_id', label: 'Server identity', defaultEnabled: true },
+  { key: 'remote_id', label: 'Remote identity', defaultEnabled: true },
+  { key: 'psk', label: 'Pre-shared key', defaultEnabled: true },
+  { key: 'profile_path', label: 'OpenVPN profile download', defaultEnabled: true, valueEditable: false },
+];
+
+function defaultGuide(title: string, guide?: PortalGuide): PortalGuide {
+  const fields: Record<string, PortalGuideFieldConfig> = {};
+  for (const field of guideConnectionFields) {
+    fields[field.key] = {
+      enabled: guide?.connection_fields?.[field.key]?.enabled ?? field.defaultEnabled,
+      label: guide?.connection_fields?.[field.key]?.label || field.label,
+      value: guide?.connection_fields?.[field.key]?.value || '',
+    };
+  }
+  return {
+    title: guide?.title || title,
+    description: guide?.description || '',
+    instructions: guide?.instructions || '',
+    show_title: guide?.show_title ?? true,
+    show_description: guide?.show_description ?? true,
+    show_instructions: guide?.show_instructions ?? true,
+    connection_fields: fields,
+  };
+}
 
 function packagePayload(draft: PackageDraft): Omit<PortalPackage, 'id'> {
   return {
@@ -50,6 +87,21 @@ function packagePayload(draft: PackageDraft): Omit<PortalPackage, 'id'> {
   };
 }
 
+function isZeroDecimalCurrency(currency: string) {
+  return zeroDecimalCurrencies.has(currency.trim().toUpperCase());
+}
+
+function formatPriceInput(value: string, currency: string) {
+  if (!value) return '';
+  if (isZeroDecimalCurrency(currency)) {
+    const amount = Number(value);
+    return Number.isFinite(amount) ? Math.round(amount).toLocaleString('en-US') : value;
+  }
+  const [whole, fraction] = value.split('.');
+  const groupedWhole = whole ? Number(whole).toLocaleString('en-US', { maximumFractionDigits: 0 }) : '';
+  return fraction === undefined ? groupedWhole : `${groupedWhole}.${fraction}`;
+}
+
 function formatTraffic(bytes: number) {
   return `${(bytes / GiB).toLocaleString(undefined, { maximumFractionDigits: 2 })} GB`;
 }
@@ -60,7 +112,12 @@ function formatRate(bytesPerSecond?: number) {
 }
 
 function formatPrice(minor: number, currency: string) {
-  return `${currency} ${(minor / 100).toFixed(2)}`;
+  const zeroDecimal = isZeroDecimalCurrency(currency);
+  const amount = minor / 100;
+  return `${currency} ${amount.toLocaleString('en-US', {
+    minimumFractionDigits: zeroDecimal ? 0 : 2,
+    maximumFractionDigits: zeroDecimal ? 0 : 2,
+  })}`;
 }
 
 export default function PortalPage() {
@@ -84,6 +141,7 @@ export default function PortalPage() {
   const [draft, setDraft] = useState<PackageDraft>(emptyDraft);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [savingPackage, setSavingPackage] = useState(false);
+  const [priceFocused, setPriceFocused] = useState(false);
   const [loginTitle, setLoginTitle] = useState<string | null>(null);
   const [loginMessage, setLoginMessage] = useState<string | null>(null);
   const [brandTitle, setBrandTitle] = useState<string | null>(null);
@@ -105,7 +163,7 @@ export default function PortalPage() {
     if (!guidesQ.data) return;
     const next: Record<string, PortalGuide> = {};
     for (const [key, title] of Object.entries(guideProtocols)) {
-      next[key] = guidesQ.data[key] || { title, description: '', instructions: '' };
+      next[key] = defaultGuide(title, guidesQ.data[key]);
     }
     setGuides(next);
   }, [guidesQ.data]);
@@ -282,6 +340,7 @@ export default function PortalPage() {
       (!payload.traffic_unlimited && (!Number.isInteger(payload.traffic_bytes) || payload.traffic_bytes <= 0)) ||
       (!payload.duration_unlimited && (!Number.isInteger(payload.duration_days) || payload.duration_days <= 0)) ||
       !Number.isFinite(payload.price_minor) || payload.price_minor < 0 ||
+      (isZeroDecimalCurrency(payload.currency) && !Number.isInteger(Number(draft.price))) ||
       (payload.bandwidth_mode === 'limited' && payload.rate_up === 0 && payload.rate_down === 0) ||
       (payload.bandwidth_mode === 'limited' && (!Number.isFinite(payload.rate_up) || !Number.isFinite(payload.rate_down))) ||
       !/^[A-Z]{3}$/.test(payload.currency)) {
@@ -315,7 +374,9 @@ export default function PortalPage() {
       bandwidthMode: pkg.bandwidth_mode || 'inherit',
       rateUpMbps: pkg.rate_up ? String(+(pkg.rate_up / 125_000).toFixed(3)) : '',
       rateDownMbps: pkg.rate_down ? String(+(pkg.rate_down / 125_000).toFixed(3)) : '',
-      price: (pkg.price_minor / 100).toFixed(2),
+      price: isZeroDecimalCurrency(pkg.currency)
+        ? String(Math.round(pkg.price_minor / 100))
+        : (pkg.price_minor / 100).toFixed(2),
       currency: pkg.currency,
       active: pkg.active,
     });
@@ -506,10 +567,15 @@ export default function PortalPage() {
         <FormStack maxWidth={900}>
           <p className="text-muted">Guides appear only when the matching service is enabled and allowed for that customer.</p>
           {Object.entries(guideProtocols).map(([key, protocol]) => {
-            const guide = guides[key] || { title: protocol, description: '', instructions: '' };
+            const guide = guides[key] || defaultGuide(protocol);
             return (
               <section className="portal-admin-guide" key={key}>
                 <h3>{protocol}</h3>
+                <div className="portal-guide-visibility">
+                  <label><input type="checkbox" checked={guide.show_title !== false} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, show_title: event.target.checked } })} /> Show title</label>
+                  <label><input type="checkbox" checked={guide.show_description !== false} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, show_description: event.target.checked } })} /> Show description</label>
+                  <label><input type="checkbox" checked={guide.show_instructions !== false} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, show_instructions: event.target.checked } })} /> Show setup instructions</label>
+                </div>
                 <FormGrid>
                   <FormGroup label="Title">
                     <Input value={guide.title} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, title: event.target.value } })} />
@@ -521,6 +587,37 @@ export default function PortalPage() {
                 <FormGroup label="Setup instructions">
                   <Textarea rows={3} value={guide.instructions || ''} onChange={(event) => setGuides({ ...guides, [key]: { ...guide, instructions: event.target.value } })} />
                 </FormGroup>
+                <h4>Connection fields</h4>
+                <p className="text-muted">Choose exactly what customers can see. Server addresses and ports are hidden by default. A custom value replaces the generated value for every customer using this service.</p>
+                <div className="portal-guide-fields">
+                  {guideConnectionFields.map((field) => {
+                    const fieldConfig = guide.connection_fields?.[field.key] || {
+                      enabled: field.defaultEnabled, label: field.label, value: '',
+                    };
+                    const updateField = (patch: Partial<PortalGuideFieldConfig>) => setGuides({
+                      ...guides,
+                      [key]: {
+                        ...guide,
+                        connection_fields: {
+                          ...guide.connection_fields,
+                          [field.key]: { ...fieldConfig, ...patch },
+                        },
+                      },
+                    });
+                    return (
+                      <div className="portal-guide-field" key={field.key}>
+                        <label>
+                          <input type="checkbox" checked={fieldConfig.enabled} onChange={(event) => updateField({ enabled: event.target.checked })} />
+                          {field.label}
+                        </label>
+                        <Input aria-label={`${field.label} customer label`} value={fieldConfig.label || ''} onChange={(event) => updateField({ label: event.target.value })} placeholder={field.label} />
+                        {field.valueEditable === false
+                          ? <span className="text-muted">Secure download link</span>
+                          : <Input aria-label={`${field.label} custom value`} value={fieldConfig.value || ''} onChange={(event) => updateField({ value: event.target.value })} placeholder="Use configured value" />}
+                      </div>
+                    );
+                  })}
+                </div>
               </section>
             );
           })}
@@ -592,11 +689,35 @@ export default function PortalPage() {
               )}
             </FormGrid>
             <FormGrid>
-              <FormGroup label="Price" required hint="Enter a decimal amount; stored to two decimal places.">
-                <Input type="number" min="0" step="0.01" required value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} />
+              <FormGroup label="Price" required hint="Amounts use comma separators. IRR and IRT use whole numbers without decimals; other currencies use two decimal places.">
+                <Input
+                  type="text"
+                  inputMode={isZeroDecimalCurrency(draft.currency) ? 'numeric' : 'decimal'}
+                  autoComplete="off"
+                  required
+                  value={priceFocused ? draft.price : formatPriceInput(draft.price, draft.currency)}
+                  onFocus={() => setPriceFocused(true)}
+                  onBlur={() => setPriceFocused(false)}
+                  onChange={(event) => {
+                    const raw = event.target.value.replace(/[,\s]/g, '');
+                    if (isZeroDecimalCurrency(draft.currency)) {
+                      setDraft({ ...draft, price: raw.replace(/\D/g, '') });
+                      return;
+                    }
+                    const [whole, ...fractionParts] = raw.replace(/[^\d.]/g, '').split('.');
+                    setDraft({ ...draft, price: fractionParts.length ? `${whole}.${fractionParts.join('').slice(0, 2)}` : whole });
+                  }}
+                />
               </FormGroup>
               <FormGroup label="Currency" required hint="Three-letter currency code, for example USD.">
-                <Input required minLength={3} maxLength={3} value={draft.currency} onChange={(event) => setDraft({ ...draft, currency: event.target.value.toUpperCase() })} />
+                <Input required minLength={3} maxLength={3} value={draft.currency} onChange={(event) => {
+                  const currency = event.target.value.toUpperCase();
+                  setDraft({
+                    ...draft,
+                    currency,
+                    price: isZeroDecimalCurrency(currency) ? String(Math.round(Number(draft.price) || 0)) : draft.price,
+                  });
+                }} />
               </FormGroup>
             </FormGrid>
             <FormGroup label="Bandwidth policy" hint="Unlimited removes per-user speed caps; Keep account limit preserves the current limits.">

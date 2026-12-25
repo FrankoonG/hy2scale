@@ -5,10 +5,10 @@ import type {
   IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer,
   CertInfo, UISettings, PortConflict, PasswordConflicts,
   UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily,
-  PublicIPSettings, LiveGroup, PortalPackage, PortalOrder, PortalGuide, PortalAnnouncement,
+  PublicIPSettings, LiveGroup, PortalPackage, PortalOrder, PortalGuide, PortalGuideFieldConfig, PortalAnnouncement,
 } from './types';
 
-export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily, PortalPackage, PortalOrder, PortalGuide, PortalAnnouncement };
+export type { NodeConfig, Stats, TopologyNode, ClientEntry, PathStatus, UserConfig, TrafficReset, Session, ProxyConfig, SSConfig, TrojanConfig, L2TPConfig, IKEv2Config, OpenVPNConfig, WireGuardConfig, WireGuardPeer, CertInfo, UISettings, PortConflict, PasswordConflicts, UpgradeStatus, UpgradeCheckResult, NodeEgress, NodeEgressFamily, PortalPackage, PortalOrder, PortalGuide, PortalGuideFieldConfig, PortalAnnouncement };
 
 // Auth
 export const login = (username: string, password: string) =>

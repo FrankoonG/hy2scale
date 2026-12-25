@@ -232,7 +232,7 @@ func (s *Server) getPortalGuides(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) updatePortalGuides(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 48<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
 	var guides map[string]app.PortalServiceGuide
 	if err := json.NewDecoder(r.Body).Decode(&guides); err != nil || guides == nil {
 		http.Error(w, "invalid service guides", http.StatusBadRequest)
@@ -259,6 +259,19 @@ func (s *Server) updatePortalGuides(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "guide link must be an http or https URL", http.StatusBadRequest)
 				return
 			}
+		}
+		for fieldKey, field := range guide.ConnectionFields {
+			if _, ok := portalGuideFieldDefaults[fieldKey]; !ok {
+				http.Error(w, "unsupported connection field: "+fieldKey, http.StatusBadRequest)
+				return
+			}
+			field.Label = strings.TrimSpace(field.Label)
+			field.Value = strings.TrimSpace(field.Value)
+			if len(field.Label) > 100 || len(field.Value) > 2048 {
+				http.Error(w, "connection field label or value is too long", http.StatusBadRequest)
+				return
+			}
+			guide.ConnectionFields[fieldKey] = field
 		}
 		guides[key] = guide
 	}
@@ -443,28 +456,99 @@ func (s *Server) portalPublicConfig(w http.ResponseWriter, _ *http.Request) {
 
 type portalGuideView struct {
 	Protocol     string                  `json:"protocol"`
-	Title        string                  `json:"title"`
+	Title        string                  `json:"title,omitempty"`
 	Description  string                  `json:"description,omitempty"`
-	Instructions string `json:"instructions,omitempty"`
-	Connections []portalConnectionView `json:"connections,omitempty"`
+	Instructions string                  `json:"instructions,omitempty"`
+	Connections  []portalConnectionView `json:"connections,omitempty"`
 }
 
 type portalConnectionView struct {
-	Label       string `json:"label,omitempty"`
-	Server      string `json:"server,omitempty"`
-	Port        int    `json:"port,omitempty"`
-	PortRange   string `json:"port_range,omitempty"`
-	Transport   string `json:"transport,omitempty"`
-	Method      string `json:"method,omitempty"`
-	TLS         bool   `json:"tls,omitempty"`
-	SNI         string `json:"sni,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Password    string `json:"password,omitempty"`
-	AuthMode    string `json:"auth_mode,omitempty"`
-	ServerID    string `json:"server_id,omitempty"`
-	RemoteID    string `json:"remote_id,omitempty"`
-	PSK         string `json:"psk,omitempty"`
-	ProfilePath string `json:"profile_path,omitempty"`
+	Label       string                      `json:"-"`
+	Server      string                      `json:"-"`
+	Port        int                         `json:"-"`
+	PortRange   string                      `json:"-"`
+	Transport   string                      `json:"-"`
+	Method      string                      `json:"-"`
+	TLS         bool                        `json:"-"`
+	SNI         string                      `json:"-"`
+	Username    string                      `json:"-"`
+	Password    string                      `json:"-"`
+	AuthMode    string                      `json:"-"`
+	ServerID    string                      `json:"-"`
+	RemoteID    string                      `json:"-"`
+	PSK         string                      `json:"-"`
+	ProfilePath string                      `json:"-"`
+	Fields      []portalConnectionFieldView `json:"fields"`
+}
+
+type portalConnectionFieldView struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+var portalGuideFieldDefaults = map[string]struct {
+	label   string
+	enabled bool
+}{
+	"server":      {label: "Server address"},
+	"port":        {label: "Port"},
+	"port_range":  {label: "Ports"},
+	"transport":   {label: "Protocol / transport", enabled: true},
+	"method":      {label: "Encryption", enabled: true},
+	"tls":         {label: "TLS", enabled: true},
+	"sni":         {label: "Server name (SNI)", enabled: true},
+	"username":    {label: "Username", enabled: true},
+	"password":    {label: "Password", enabled: true},
+	"auth_mode":   {label: "Authentication", enabled: true},
+	"server_id":   {label: "Server identity", enabled: true},
+	"remote_id":   {label: "Remote identity", enabled: true},
+	"psk":         {label: "Pre-shared key", enabled: true},
+	"profile_path": {label: "OpenVPN profile download", enabled: true},
+}
+
+func portalConnectionFields(connection portalConnectionView, settings map[string]app.PortalGuideFieldConfig) []portalConnectionFieldView {
+	values := map[string]string{
+		"server": connection.Server, "transport": connection.Transport, "method": connection.Method,
+		"sni": connection.SNI, "username": connection.Username, "password": connection.Password,
+		"auth_mode": connection.AuthMode, "server_id": connection.ServerID,
+		"remote_id": connection.RemoteID, "psk": connection.PSK,
+		"profile_path": connection.ProfilePath,
+	}
+	if connection.Port > 0 {
+		values["port"] = strconv.Itoa(connection.Port)
+	}
+	if connection.PortRange != "" {
+		values["port_range"] = connection.PortRange
+	}
+	if connection.TLS {
+		values["tls"] = "Enabled"
+	}
+
+	fields := make([]portalConnectionFieldView, 0, len(portalGuideFieldDefaults))
+	for _, key := range []string{
+		"server", "port", "port_range", "transport", "method", "tls", "sni",
+		"username", "password", "auth_mode", "server_id", "remote_id", "psk", "profile_path",
+	} {
+		value := values[key]
+		if value == "" {
+			continue
+		}
+		field, customized := settings[key]
+		defaults := portalGuideFieldDefaults[key]
+		if customized && !field.Enabled || !customized && !defaults.enabled {
+			continue
+		}
+		if customized && field.Value != "" && key != "profile_path" {
+			value = field.Value
+		}
+		label := defaults.label
+		if customized && field.Label != "" {
+			label = field.Label
+		}
+		fields = append(fields, portalConnectionFieldView{Key: key, Label: label, Value: value})
+	}
+	return fields
 }
 
 func portalProxyConnection(link app.ProxyLink) (portalConnectionView, bool) {
@@ -544,6 +628,17 @@ func (s *Server) portalUserGuides(w http.ResponseWriter, r *http.Request, u app.
 		if title == "" {
 			title = portalGuideProtocols[key]
 		}
+		if guide.ShowTitle != nil && !*guide.ShowTitle {
+			title = ""
+		}
+		description := guide.Description
+		if guide.ShowDescription != nil && !*guide.ShowDescription {
+			description = ""
+		}
+		instructions := guide.Instructions
+		if guide.ShowInstructions != nil && !*guide.ShowInstructions {
+			instructions = ""
+		}
 		connections := proxyConnections[key]
 		switch key {
 		case "ikev2":
@@ -580,10 +675,12 @@ func (s *Server) portalUserGuides(w http.ResponseWriter, r *http.Request, u app.
 				Password: portalCredential(r), ProfilePath: "/api/openvpn-profile",
 			})
 		}
+		for i := range connections {
+			connections[i].Fields = portalConnectionFields(connections[i], guide.ConnectionFields)
+		}
 		guides = append(guides, portalGuideView{
-			Protocol: key, Title: title, Description: guide.Description,
-			Instructions: guide.Instructions,
-			Connections: connections,
+			Protocol: key, Title: title, Description: description,
+			Instructions: instructions, Connections: connections,
 		})
 	}
 	w.Header().Set("Cache-Control", "no-store")

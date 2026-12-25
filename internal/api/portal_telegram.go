@@ -294,9 +294,9 @@ func (m *telegramManager) sendPendingOrders(ctx context.Context, token string, c
 }
 
 func (m *telegramManager) sendOrder(ctx context.Context, token string, chatID int64, client *http.Client, order app.PortalOrder) {
-	text := fmt.Sprintf("Customer order\nUser: %s\nPackage: %s\nTraffic: %s GB\nValidity: %d days\nPrice: %s %.2f\nRequested: %s",
+	text := fmt.Sprintf("Customer order\nUser: %s\nPackage: %s\nTraffic: %s GB\nValidity: %d days\nPrice: %s\nRequested: %s",
 		order.Username, order.PackageName, strconv.FormatInt(order.TrafficBytes/(1<<30), 10),
-		order.DurationDays, order.Currency, float64(order.PriceMinor)/100, order.CreatedAt)
+		order.DurationDays, formatPortalPrice(order.PriceMinor, order.Currency), order.CreatedAt)
 	markup := telegramInlineMarkup{InlineKeyboard: [][]telegramInlineButton{{
 		{Text: "Approve", CallbackData: "approve:" + order.ID},
 		{Text: "Reject", CallbackData: "reject:" + order.ID},
@@ -307,6 +307,26 @@ func (m *telegramManager) sendOrder(ctx context.Context, token string, chatID in
 	if err != nil {
 		log.Printf("[portal/telegram] could not send order notification")
 	}
+}
+
+func formatPortalPrice(minor int64, currency string) string {
+	if strings.EqualFold(currency, "IRR") || strings.EqualFold(currency, "IRT") {
+		return currency + " " + groupPortalInteger((minor+50)/100)
+	}
+	return fmt.Sprintf("%s %s.%02d", currency, groupPortalInteger(minor/100), minor%100)
+}
+
+func groupPortalInteger(value int64) string {
+	digits := strconv.FormatInt(value, 10)
+	var grouped strings.Builder
+	grouped.Grow(len(digits) + len(digits)/3)
+	for i, digit := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			grouped.WriteByte(',')
+		}
+		grouped.WriteRune(digit)
+	}
+	return grouped.String()
 }
 
 func (m *telegramManager) notifyOrder(order app.PortalOrder) {

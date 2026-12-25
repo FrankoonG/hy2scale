@@ -586,9 +586,19 @@ export interface PortalOrder {
 }
 
 export interface PortalGuide {
-  title: string;
+  title?: string;
   description?: string;
   instructions?: string;
+  show_title?: boolean;
+  show_description?: boolean;
+  show_instructions?: boolean;
+  connection_fields?: Record<string, PortalGuideFieldConfig>;
+}
+
+export interface PortalGuideFieldConfig {
+  enabled: boolean;
+  label?: string;
+  value?: string;
 }
 
 export interface PortalAnnouncement {
