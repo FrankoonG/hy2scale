@@ -485,6 +485,12 @@ func (manager *Manager) handleLobby(current *network, session *Session, scope Re
 	if !state.HasMember(current.device) && !current.membershipState.Left && !remoteState.HasMember(current.device) {
 		return LobbyMessage{}, false
 	}
+	if pending == nil && remoteState.NeedsRotation && !state.NeedsRotation && !current.membershipState.Left && !manager.couldRotateLocked(current) {
+		return LobbyMessage{}, false // asked for again: see acceptLobbyLeave
+	}
+	if pending == nil && !current.membershipState.Left && state.HasMember(peer) && !remoteState.HasMember(peer) && !current.takesLeaveLocked(peer, now) {
+		return LobbyMessage{}, false // its own leave, not this device's to take yet
+	}
 	if pending != nil {
 		if !current.membership.MergeLobbyAdmission(remote, admitter, peer, current.device, pending.Invite.ID()) {
 			return LobbyMessage{}, false
@@ -492,7 +498,7 @@ func (manager *Manager) handleLobby(current *network, session *Session, scope Re
 	} else if err := current.membership.Merge(download.entries); err != nil {
 		return LobbyMessage{}, false
 	} else {
-		manager.rotateAtOnceLocked(current)
+		manager.rotateAtOnceLocked(current, state.HasMember(peer) && !remoteState.HasMember(peer))
 	}
 	merged := current.membership.State()
 	changed := state.Revision != merged.Revision

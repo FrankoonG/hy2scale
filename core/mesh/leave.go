@@ -14,9 +14,10 @@ import (
 const (
 	// leaveOffer: the longest it stays for that, from when it left
 	leaveOffer = 7 * 24 * time.Hour
-	// leaveHold: how long a member that sees the creator online leaves the
-	// entry to it (takesLeaveLocked)
-	leaveHold = 10 * time.Second
+	// leaveHold: how long each member before this one has to take the entry
+	// (takesLeaveLocked); at most leaveTurns of them are waited for
+	leaveHold  = 10 * time.Second
+	leaveTurns = 6
 )
 
 // leavingLocked: this device left the network by its own entry and may still
@@ -46,44 +47,81 @@ func (current *network) leaveNoticeLocked(device DeviceID) []byte {
 	return raw
 }
 
-// leaveTakenLocked: a member sent this device's own leave entry back.
+// leaveTakenLocked: a member sent this device's own leave entry back, or the
+// entry by which it was removed meanwhile (the others do not list it then
+// either).
 func (current *network) leaveTakenLocked(entry MembershipEntry) {
-	if own, departed := current.membership.departure(current.device); current.membershipState.Left && departed && own.Hash() == entry.Hash() {
+	own, departed := current.membership.departure(current.device)
+	if !current.membershipState.Left || !departed {
+		return
+	}
+	state := current.membership.State()
+	if own.Hash() == entry.Hash() || entry.Change.Kind == MembershipRemove && entry.Change.Target == current.device && entry.Author != current.device &&
+		entry.NetworkID == state.NetworkID && state.Members[entry.Author].Allows(MembershipRemove) && entry.signatureValid() {
 		current.leaveTaken = true
 	}
 }
 
-// takesLeaveLocked: this device takes in the leave entry a member offers it
-// now. A leave without a rotation takes the data plane down, so with the
-// creator online the others leave it to the creator, who rotates at once
-// (rotateAtOnceLocked), and get both from it; one still offered it after
-// leaveHold (the creator does not meet the device) takes it.
-func (current *network) takesLeaveLocked(device DeviceID, now time.Time) bool {
-	owner := current.membership.State().Owner
+// leaveTurnLocked: this device's turn to take a leave in and rotate: 0 the
+// creator if it is online, then the members online by device ID (as in the
+// election). Two members rotating at the same moment would each be alone in
+// its epoch until they meet again.
+func (current *network) leaveTurnLocked(leaver DeviceID) (turn int) {
+	state := current.membership.State()
+	if state.Owner == current.device {
+		return 0
+	}
 	link := current.linkLocked()
-	if owner == current.device || owner == "" || owner == device ||
-		!current.nodePeerLocked(owner) && (link == nil || !link.peerOnlineLocked(owner)) {
+	for device := range state.Members {
+		if device != current.device && device != leaver && (device == state.Owner || device < current.device) &&
+			(current.nodePeerLocked(device) || link != nil && link.peerOnlineLocked(device)) {
+			turn++
+		}
+	}
+	return turn
+}
+
+// heldLeave: a leave this device leaves to the members before it, since when
+// its turn is turn.
+type heldLeave struct {
+	since, seen time.Time
+	turn        int
+}
+
+// takesLeaveLocked: this device takes in the leave entry a member offers it
+// now. A leave without a rotation takes the data plane down, so the members
+// leave it to one of them, which rotates at once (rotateAtOnceLocked), and
+// get both from it: to the first by turn (leaveTurnLocked), to the next ones
+// each leaveHold later (those before do not meet the device). A turn that
+// changed (a member before this one went offline, seen by the others at the
+// same moment) starts anew.
+func (current *network) takesLeaveLocked(device DeviceID, now time.Time) bool {
+	turn := min(current.leaveTurnLocked(device), leaveTurns)
+	if turn == 0 {
 		return true
 	}
-	for other, since := range current.leaveHeld {
-		if now.Sub(since) > time.Minute {
+	for other, held := range current.leaveHeld {
+		if now.Sub(held.seen) > time.Minute {
 			delete(current.leaveHeld, other)
 		}
 	}
-	since, held := current.leaveHeld[device]
-	if !held {
-		if current.leaveHeld == nil {
-			current.leaveHeld = make(map[DeviceID]time.Time)
-		}
-		current.leaveHeld[device] = now
-		return false
+	held, ok := current.leaveHeld[device]
+	if !ok || held.turn != turn {
+		held = heldLeave{since: now, turn: turn}
 	}
-	return now.Sub(since) >= leaveHold
+	held.seen = now
+	if current.leaveHeld == nil {
+		current.leaveHeld = make(map[DeviceID]heldLeave)
+	}
+	current.leaveHeld[device] = held
+	return now.Sub(held.since) >= time.Duration(turn)*leaveHold
 }
 
 // acceptLobbyLeave takes in the leave entry of peer, sent by peer itself; it
 // reports whether the entry holds. One that names history this device does
-// not have yet does not merge: the history is asked for as usual.
+// not have yet does not merge: the history is asked for as usual. Nor is one
+// taken while this device could not rotate (its membership is being saved):
+// it is offered again within seconds.
 func (manager *Manager) acceptLobbyLeave(current *network, peer DeviceID, scope RendezvousScope, entry MembershipEntry) bool {
 	manager.rangeTxnMu.Lock()
 	defer manager.rangeTxnMu.Unlock()
@@ -91,23 +129,37 @@ func (manager *Manager) acceptLobbyLeave(current *network, peer DeviceID, scope 
 	defer current.mu.Unlock()
 	if entry.Author != peer || current.membershipState.PendingJoin != nil || current.membershipState.Left ||
 		!current.authorizeLobbyLocked(peer, scope) || !current.membership.State().HasMember(peer) || !current.takesLeaveLocked(peer, time.Now()) ||
-		current.membership.Merge([]MembershipEntry{entry}) != nil {
+		!manager.couldRotateLocked(current) || current.membership.Merge([]MembershipEntry{entry}) != nil {
 		return false
 	}
-	manager.rotateAtOnceLocked(current)
+	manager.rotateAtOnceLocked(current, true)
 	manager.refreshMembershipLocked(current)
 	return !current.membership.State().HasMember(peer)
 }
 
 // rotateAtOnceLocked: a merged leave (unlike a removal, which brings its own
 // epoch) leaves the network without a usable epoch, and its data plane down,
-// until someone rotates. The creator does so in the same step; without it
-// the members elect one (lobby_rotation.go), which takes some seconds.
-func (manager *Manager) rotateAtOnceLocked(current *network) {
+// until someone rotates. The device that took it from the one that left does
+// so in the same step (took); one that got it from another member without a
+// rotation joins the election (lobby_rotation.go), which takes some seconds.
+// The election needs the lobby of the epoch, though: a leave made in an
+// earlier epoch than the others are in takes the ledger back to that one
+// (what followed did not know of the leave), whose key a member that joined
+// later never had, and closes the lobby they share. Whoever has it rotates
+// then.
+func (manager *Manager) rotateAtOnceLocked(current *network, took bool) {
 	state := current.membership.State()
-	if state.NeedsRotation && state.Members[current.device] == RoleCreator && manager.rotationReadyLocked(current, state) {
+	if state.NeedsRotation && (took || state.Epoch.Number < current.membershipLobbyEpoch.Number) &&
+		manager.rotationReadyLocked(current, state) {
 		_, _ = current.membership.Append(current.key, MembershipChange{Kind: MembershipRotate}, time.Now())
 	}
+}
+
+// couldRotateLocked: rotateAtOnceLocked would rotate if a merge asked for it.
+func (manager *Manager) couldRotateLocked(current *network) bool {
+	state := current.membership.State()
+	state.NeedsRotation = true
+	return manager.rotationReadyLocked(current, state)
 }
 
 // finishLeaveLocked ends that once the entry was taken or leaveOffer has

@@ -29,10 +29,7 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			defer manager.rangeTxnMu.Unlock()
 			current.mu.Lock()
 			defer current.mu.Unlock()
-			if entry.Change.Kind == MembershipLeave {
-				current.leaveTakenLocked(entry)
-				return
-			}
+			current.leaveTakenLocked(entry)
 			if current.membershipState.PendingJoin != nil || current.membershipState.Left {
 				return
 			}
@@ -303,6 +300,7 @@ func (manager *Manager) acceptLobbyRemoval(current *network, peer DeviceID, scop
 	defer manager.rangeTxnMu.Unlock()
 	current.mu.Lock()
 	defer current.mu.Unlock()
+	current.leaveTakenLocked(entry)
 	if current.membershipState.PendingJoin != nil || current.membershipState.Left ||
 		!current.authorizeLobbyLocked(peer, scope) || !current.membership.State().HasMember(peer) ||
 		!current.membership.acceptRemoval(current.device, entry) {

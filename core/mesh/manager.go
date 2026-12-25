@@ -119,7 +119,7 @@ type network struct {
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
 	helpRetry                           map[memberHelpRoute]helpRetry // member help that failed, by helper and peer (member_help.go)
 	leaveTaken                          bool                          // a member has this device's leave (leave.go)
-	leaveHeld                           map[DeviceID]time.Time        // members whose offered leave is left to the creator, since when (leave.go)
+	leaveHeld                           map[DeviceID]heldLeave        // offered leaves left to other members (leave.go)
 	lobbyLive                           map[DeviceID]time.Time        // last request in a session with the member in the current epoch lobby (public_runtime.go)
 	lobbyLiveFrom                       time.Time                     // when this device first looked (public_runtime.go)
 	packetLink                          *PacketLink
