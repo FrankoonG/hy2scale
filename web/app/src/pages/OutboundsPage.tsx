@@ -33,7 +33,7 @@ function readRoute(rule: PolicyRule | undefined): QuickRoute {
   if (!rule || !rule.enabled) return { type: 'inherit' };
   const action = rule.then;
   if (action.type === 'default') return action;
-  if (action.type === 'deny') return action;
+  if (action.type === 'deny') return { type: 'deny', reject: action.reject ?? false };
   if (action.type === 'iface') return action;
   if (action.type === 'exit') return action;
   return { type: 'inherit' };
