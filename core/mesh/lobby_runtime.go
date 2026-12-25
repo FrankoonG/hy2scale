@@ -29,6 +29,10 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			defer manager.rangeTxnMu.Unlock()
 			current.mu.Lock()
 			defer current.mu.Unlock()
+			if entry.Change.Kind == MembershipLeave {
+				current.leaveTakenLocked(entry)
+				return
+			}
 			if current.membershipState.PendingJoin != nil || current.membershipState.Left {
 				return
 			}
@@ -97,10 +101,10 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 			return manager.handleLobby(current, session, scope, message)
 		},
 		Expire: func(now time.Time) { manager.expireLobby(current, now) },
-		Behind: func(message LobbyMessage) bool {
+		Behind: func(peer DeviceID, message LobbyMessage) bool {
 			current.mu.Lock()
 			defer current.mu.Unlock()
-			if message.Removal != nil && !current.takesLeaveLocked(message.Removal.Author, time.Now()) {
+			if message.Removal != nil && (message.Removal.Author != peer || !current.takesLeaveLocked(peer, time.Now())) {
 				return false
 			}
 			return current.membershipState.PendingJoin == nil && ValidLobbyTips(message.Known, message.Tips) &&
@@ -178,6 +182,13 @@ func (manager *Manager) syncLobby(ctx context.Context, current *network, stream 
 				return nil
 			}
 			return raw
+		}
+	}
+	if !scope.Mailbox && scope.Invite == (MembershipHash{}) {
+		hooks.LeaveNotice = func(peer DeviceID) []byte {
+			current.mu.Lock()
+			defer current.mu.Unlock()
+			return current.leaveNoticeLocked(peer)
 		}
 	}
 	if !scope.Historical && !scope.Mailbox && scope.Invite == (MembershipHash{}) {

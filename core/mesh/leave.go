@@ -1,19 +1,19 @@
 package mesh
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // A device that left stays in the lobby of the epoch it left (in node rooms
-// and on public relays), its leave entry in each request, until a member has
-// taken it: otherwise the others would list the device for good, and the
-// creator could not leave after it. A member met in a retained lobby (the
-// others are in a newer epoch) takes it there.
+// and on public relays), its leave entry in each request, until a member says
+// it has it (the entry comes back as a notice): otherwise the others would
+// list the device for good, and the creator could not leave after it. A
+// member met in a retained lobby (the others are in a newer epoch) takes it,
+// or says so, there.
 const (
 	// leaveOffer: the longest it stays for that, from when it left
 	leaveOffer = 7 * 24 * time.Hour
-	// leaveSettle: a member that has the entry ends its session with the
-	// device (it idles out here after 110 s); once every session has been
-	// gone for this long, no member met still lacks the entry
-	leaveSettle = 90 * time.Second
 	// leaveHold: how long a member that sees the creator online leaves the
 	// entry to it (takesLeaveLocked)
 	leaveHold = 10 * time.Second
@@ -29,7 +29,31 @@ func (current *network) leavingLocked(now time.Time) bool {
 	return departed && entry.Change.Kind == MembershipLeave && now.Sub(time.UnixMilli(entry.Clock.Physical)) < leaveOffer
 }
 
-// takesLeaveLocked: this device takes in the leave entry a device offers it
+// leaveNoticeLocked: the entry by which device left, for a device this one
+// has not as a member any more.
+func (current *network) leaveNoticeLocked(device DeviceID) []byte {
+	if current.membershipState.PendingJoin != nil || current.membershipState.Left {
+		return nil
+	}
+	entry, departed := current.membership.departure(device)
+	if !departed || entry.Change.Kind != MembershipLeave {
+		return nil
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// leaveTakenLocked: a member sent this device's own leave entry back.
+func (current *network) leaveTakenLocked(entry MembershipEntry) {
+	if own, departed := current.membership.departure(current.device); current.membershipState.Left && departed && own.Hash() == entry.Hash() {
+		current.leaveTaken = true
+	}
+}
+
+// takesLeaveLocked: this device takes in the leave entry a member offers it
 // now. A leave without a rotation takes the data plane down, so with the
 // creator online the others leave it to the creator, who rotates at once
 // (rotateAtOnceLocked), and get both from it; one still offered it after
@@ -41,9 +65,14 @@ func (current *network) takesLeaveLocked(device DeviceID, now time.Time) bool {
 		!current.nodePeerLocked(owner) && (link == nil || !link.peerOnlineLocked(owner)) {
 		return true
 	}
+	for other, since := range current.leaveHeld {
+		if now.Sub(since) > time.Minute {
+			delete(current.leaveHeld, other)
+		}
+	}
 	since, held := current.leaveHeld[device]
-	if !held || now.Sub(since) > time.Minute {
-		if current.leaveHeld == nil || len(current.leaveHeld) > MaxMembers {
+	if !held {
+		if current.leaveHeld == nil {
 			current.leaveHeld = make(map[DeviceID]time.Time)
 		}
 		current.leaveHeld[device] = now
@@ -90,13 +119,13 @@ func (manager *Manager) finishLeaveLocked(current *network, now time.Time) {
 		return
 	}
 	if current.leavingLocked(now) {
-		if current.leaveServed.IsZero() || now.Sub(current.leaveServed) < leaveSettle {
+		if !current.leaveTaken {
 			return
 		}
 	} else if entry, departed := current.membership.departure(current.device); !departed || entry.Change.Kind != MembershipLeave {
 		return
 	}
-	current.leaveServed = time.Time{}
+	current.leaveTaken = false
 	current.membership.forgetEpochKey()
 	clear(current.membershipState.EpochSecret[:])
 	manager.refreshMembershipLocked(current)

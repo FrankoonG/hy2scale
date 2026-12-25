@@ -115,9 +115,8 @@ func (manager *Manager) lobbyRequest(current *network, session *Session, scope R
 	}
 	message, ok := current.lobbyRequestLocked(session.Peer(), session, scope)
 	if now := time.Now(); ok && current.leavingLocked(now) && current.membership.State().HasMember(session.Peer()) {
-		// a member that has taken it ends the session
 		entry, _ := current.membership.departure(current.device)
-		message.Removal, current.leaveServed = &entry, now
+		message.Removal = &entry
 	}
 	if current.membershipRevision != current.membershipSaved && !current.membershipSaving {
 		manager.refreshMembershipLocked(current)

@@ -104,7 +104,11 @@ type LobbyHooks struct {
 	// Behind: the peer's request names history this device does not have, so
 	// this device's own request is due now, not at the next keepalive (one to
 	// a quiet peer would never be)
-	Behind func(LobbyMessage) bool
+	Behind func(DeviceID, LobbyMessage) bool
+	// LeaveNotice: the entry by which a device that is not authorized left
+	// the network itself (nil: it did not), sent back to it as a notice: it
+	// keeps offering the entry until it gets one
+	LeaveNotice func(DeviceID) []byte
 	// ResponderRank: in a retained lobby, this device's turn to answer a
 	// beacon from tag now (0 at once; n after n·historicalFallback, only when
 	// no other member has answered by then; negative: never). One member
@@ -325,11 +329,16 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 			}
 		}
 	}
+	var tellLeave func(tag Tag, device DeviceID, stamp time.Time) bool
 	// size: the encoded length of message
 	handle := func(tag Tag, peer *lobbyPeer, message LobbyMessage, size int) {
 		reply, ok := hooks.Handle(peer.session, message)
 		if message.Request {
 			peer.waiting = nil
+		}
+		if message.Removal != nil && tellLeave(tag, peer.session.Peer(), now()) {
+			// taken: told at once, this lobby may close with the epoch
+			return
 		}
 		if ok {
 			send(tag, peer, lobbyPacket{Message: &reply}, false)
@@ -393,6 +402,16 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				notice(tag, entry, stamp)
 			}
 		}
+	}
+	tellLeave = func(tag Tag, device DeviceID, stamp time.Time) bool {
+		if hooks.LeaveNotice == nil {
+			return false
+		}
+		entry := hooks.LeaveNotice(device)
+		if entry != nil {
+			notice(tag, entry, stamp)
+		}
+		return entry != nil
 	}
 	// observer: the room tells which tags a retained lobby's answer went to
 	observer, _ := stream.(interface{ answeredSince(Tag, time.Time) bool })
@@ -529,6 +548,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					// meanwhile is told so (one behind on the epochs gets it
 					// at once, not at its next beacon)
 					tellRemoval(tag, peer.session.Peer(), stamp)
+					tellLeave(tag, peer.session.Peer(), stamp)
 					remove(tag, peer)
 					continue
 				}
@@ -699,6 +719,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				} else {
 					if err == nil && !authorized {
 						tellRemoval(frame.Sender, session.Peer(), stamp)
+						tellLeave(frame.Sender, session.Peer(), stamp)
 					}
 					remove(frame.Sender, peer)
 				}
@@ -712,6 +733,8 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 					if hooks.Opened != nil {
 						hooks.Opened(session)
 					}
+				} else if err == nil {
+					tellLeave(frame.Sender, session.Peer(), stamp)
 				}
 			case SessionB5:
 				if peer == nil || peer.session == nil || len(frame.Body) > chunkSize+4+SessionRecordOverhead {
@@ -783,7 +806,7 @@ func RunLobby(ctx context.Context, stream MemberStream, scope RendezvousScope, k
 				}
 				peer.rotation = lobbyRotationOffer{revision: packet.Rotation, seen: stamp}
 				if message := packet.Message; message != nil {
-					if message.Request && hooks.Behind != nil && hooks.Behind(*message) &&
+					if message.Request && hooks.Behind != nil && hooks.Behind(peer.session.Peer(), *message) &&
 						(message.Known != peer.pulled || stamp.Sub(peer.pulledAt) >= lobbyPullRepeat) {
 						peer.pulled, peer.pulledAt = message.Known, stamp
 						clear(peer.lastPacket)
