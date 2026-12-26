@@ -617,6 +617,13 @@ func (ledger *Membership) State() MembershipState {
 	return state
 }
 
+// HasMember is State().HasMember without a copy of the members.
+func (ledger *Membership) HasMember(device DeviceID) bool {
+	ledger.mu.RLock()
+	defer ledger.mu.RUnlock()
+	return ledger.state.HasMember(device)
+}
+
 type membershipEntryRef struct {
 	hash  MembershipHash
 	entry MembershipEntry

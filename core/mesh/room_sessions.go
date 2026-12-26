@@ -28,6 +28,7 @@ const roomDrainMax = 30 * time.Minute
 // and the flows over the room (exit flows among them) must not all be cut.
 // No new flow is routed to it (the new epoch's room replaces it), and a
 // removed member's connections on it are closed all along (closeRemoved).
+// It ends at once when the network is switched off or this device is removed.
 func (session *roomSession) retire(current *network) {
 	session.retiring.Do(func() {
 		go func() {
@@ -37,10 +38,16 @@ func (session *roomSession) retire(current *network) {
 				if plane := session.plane.Load(); plane == nil || plane.idle() {
 					return
 				}
+				current.mu.Lock()
+				drains := current.drainsLocked()
+				current.mu.Unlock()
+				if !drains {
+					return
+				}
 				select {
 				case <-session.done:
 					return
-				case <-time.After(2 * time.Second):
+				case <-time.After(time.Second):
 				}
 			}
 		}()
@@ -52,9 +59,13 @@ func (session *roomSession) retire(current *network) {
 // one are drained as at any rotation. Seen by one in some ticks of runRooms;
 // it used to cut every flow over the node rooms then.
 func (current *network) betweenEpochsLocked() bool {
-	return current.dataRoom.RoomID == (RoomID{}) && current.wantedEnabled && current.rangeConflict == "" &&
-		!current.membershipStoppingEpoch && !current.membershipSaveFailed && current.membership.State().HasMember(current.device) &&
-		current.memberLocked(current.device)
+	return current.dataRoom.RoomID == (RoomID{}) && current.drainsLocked()
+}
+
+// drainsLocked: flows of past epochs go on: the network is on and this device
+// a member, by the entries it has as well as the saved ones.
+func (current *network) drainsLocked() bool {
+	return current.wantedEnabled && current.rangeConflict == "" && !current.membershipSaveFailed && current.staysLocked(current.device)
 }
 
 type rendezvousRoute struct {

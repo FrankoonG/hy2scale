@@ -70,6 +70,12 @@ type relay struct {
 	flows atomic.Int32
 }
 
+// rides counts a stream this device opened over plane until it ends (idle).
+func (plane *relay) rides(stream *quic.Stream) {
+	plane.flows.Add(1)
+	context.AfterFunc(stream.Context(), func() { plane.flows.Add(-1) })
+}
+
 // idle: no flow rides the plane.
 func (plane *relay) idle() bool { return plane.flows.Load() == 0 && len(plane.active) == 0 }
 
@@ -247,7 +253,7 @@ func (plane *relay) closeRemoved(ctx context.Context) {
 		plane.current.mu.Lock()
 		var closing []*quic.Conn
 		for _, peer := range conns {
-			if !plane.current.memberLocked(peer.device) {
+			if !plane.current.staysLocked(peer.device) {
 				closing = append(closing, peer.conn)
 			}
 		}
@@ -273,7 +279,7 @@ func (current *network) whileMembers(ctx context.Context, stop func(), devices .
 			current.mu.Lock()
 			members := true
 			for _, device := range devices {
-				members = members && current.memberLocked(device)
+				members = members && current.staysLocked(device)
 			}
 			current.mu.Unlock()
 			if !members {
@@ -517,8 +523,7 @@ func (plane *relay) open(ctx context.Context, device DeviceID, tag Tag, kind byt
 	if err != nil {
 		return nil, err
 	}
-	plane.flows.Add(1)
-	context.AfterFunc(stream.Context(), func() { plane.flows.Add(-1) })
+	plane.rides(stream)
 	return openFlowStream(ctx, stream, kind, source, target)
 }
 

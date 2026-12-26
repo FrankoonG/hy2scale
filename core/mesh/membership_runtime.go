@@ -210,6 +210,12 @@ func (current *network) memberLocked(device DeviceID) bool {
 	return current.membership != nil && current.roles[device] != "" && (device != current.device || !current.membershipState.Left)
 }
 
+// staysLocked: a member that no entry this device has removes, one it has not
+// saved yet included: what device has open is closed at once.
+func (current *network) staysLocked(device DeviceID) bool {
+	return current.memberLocked(device) && current.membership.HasMember(device)
+}
+
 func (current *network) dataRoomLocked() Identity { return current.dataRoom }
 
 func (current *network) greatestEpochLocked() uint64 {
@@ -325,7 +331,7 @@ func (current *network) refreshPermissionsLocked() {
 	}
 	// relayed streams last across epochs too: each ends when its origin,
 	// previous or next member is removed (whileMembers)
-	if current.cfg.Enabled && current.cfg.AllowRelay {
+	if (current.cfg.Enabled || current.betweenEpochsLocked()) && current.cfg.AllowRelay {
 		if current.relayCtx == nil || current.relayCtx.Err() != nil {
 			current.relayCtx, current.stopRelay = context.WithCancel(current.ctx)
 		}

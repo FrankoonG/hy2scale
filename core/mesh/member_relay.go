@@ -254,6 +254,7 @@ func (plane *relay) beginMemberRelay(ctx context.Context, device DeviceID, tag T
 	if err != nil {
 		return nil, err
 	}
+	plane.rides(stream)
 	root := plane.memberRelayStream(stream, tag)
 	deadline, _ := ctx.Deadline()
 	root.SetDeadline(deadline)
