@@ -170,6 +170,7 @@ type network struct {
 	membershipStoppingEpoch             bool
 	membershipDurableEpoch              MembershipHash
 	wantedEnabled                       bool
+	offline                             bool // Config.Offline
 	deviceName                          string
 	roles                               map[DeviceID]MembershipRole
 	creator                             DeviceID
@@ -264,7 +265,7 @@ func (manager *Manager) Apply(cfg Config) error {
 			current = replacement
 		}
 		current.mu.Lock()
-		current.wantedEnabled = config.Enabled
+		current.wantedEnabled, current.offline = config.Enabled, cfg.Offline
 		current.deviceName = name
 		if !start {
 			config.Name = current.cfg.Name

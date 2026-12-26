@@ -214,7 +214,7 @@ func (current *network) greatestEpochLocked() uint64 {
 
 func (current *network) lobbyEnabledLocked() bool {
 	if current.membershipState.Left {
-		return len(current.membership.Entries()) != 0
+		return !current.offline && len(current.membership.Entries()) != 0
 	}
 	_, departed := current.membership.departure(current.device)
 	return current.wantedEnabled && !departed && !current.toldRemovedLocked()

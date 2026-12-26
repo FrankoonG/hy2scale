@@ -23,6 +23,11 @@ type Config struct {
 	// MemberRelay: how this device sends over member relays and relays for
 	// others: ""/forward (the default) or terminate (member_relay_terminate.go).
 	MemberRelay string `yaml:"member_relay,omitempty" json:"member_relay"`
+	// Offline: member networks are switched off as a whole. Networks are off
+	// by their own switch (Enabled); this also holds back what a network this
+	// device left still has to hand over (leave.go). Set by the embedder, not
+	// stored.
+	Offline bool `yaml:"-" json:"-"`
 }
 
 type NetworkConfig struct {
