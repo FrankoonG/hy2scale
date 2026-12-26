@@ -848,20 +848,27 @@ func (pm *pathMgr) saturatedLocked(now time.Time) bool {
 
 // backloggedLocked: the session's data waits at its sender, taken by no
 // carrier: more than max(BacklogMin, BacklogTime × its rate) never sent or
-// due again (see BacklogMin).
+// due again (see BacklogMin). What the peer's window holds back is no
+// carrier's fault and does not count. Under a memory budget the queue may be
+// too short to ever show that much: then half of what it may hold, with the
+// app waiting for room, is a backlog too — unless it is only a moment's worth.
 func (pm *pathMgr) backloggedLocked() bool {
 	s := pm.s
 	if s.packet {
 		return false
 	}
 	var unsent uint64
-	if end := s.sBase + uint64(s.sq.Len()); end > max(s.sNext, s.sBase) {
+	if end := s.sendEndLocked(); end > max(s.sNext, s.sBase) {
 		unsent = end - max(s.sNext, s.sBase)
 	}
 	for _, sp := range s.retx {
 		unsent += uint64(sp.n)
 	}
-	return float64(unsent) >= max(BacklogMin, BacklogTime.Seconds()*pm.ad.rate)
+	if float64(unsent) >= max(BacklogMin, BacklogTime.Seconds()*pm.ad.rate) {
+		return true
+	}
+	return s.bud != nil && s.wFull > 0 && unsent >= uint64(s.sendLimitLocked())/2 &&
+		float64(unsent) >= BacklogTime.Seconds()/6*pm.ad.rate
 }
 
 // queueLocked: the queueing delay sf's data meets — the path's (its probes

@@ -44,6 +44,7 @@ type hello struct {
 	mode   Mode
 	grace  uint16 // open: seconds the session may live without any path (0 = default)
 	target string
+	rbuf   int // not sent: the carrier's read buffer here (0 = 32 KB)
 }
 
 func writeHello(w io.Writer, h hello) error {
@@ -153,7 +154,7 @@ const (
 
 const (
 	fData  = 1  // off(8) crc32c(4) bytes
-	fAck   = 2  // next(8) flags(1)
+	fAck   = 2  // next(8) flags(1) [window(4) serial(4)] (ackExtLen)
 	fPing  = 3  // id(4) t(8)
 	fPong  = 4  // id(4) t(8)
 	fFin   = 5  // off(8)

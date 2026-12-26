@@ -2,6 +2,7 @@ package msess
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -53,6 +54,9 @@ type DialConfig struct {
 	NoProbeWait bool
 	// Tuning: the selector's own settings (zero = defaults).
 	Tuning Tuning
+	// Budget bounds the session's buffers together with the others that have
+	// it (nil = the process's, see SetMemoryLimit; none by default).
+	Budget *Budget
 	Logf   func(string, ...any)
 }
 
@@ -111,6 +115,7 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 	if cfg.Prober == nil {
 		cfg.Prober = NewProber(cfg.Logf)
 	}
+	cfg.Budget = cfg.Budget.orProcess()
 	pr := cfg.Prober
 	if cfg.Mode == ModeAdaptive && pr.noAdaptive(cfg.Paths[0].Exit) {
 		cfg.Mode = ModeBond // the exit predates adaptive sessions
@@ -189,7 +194,7 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 				kind = kindOpenPacket
 			}
 			conn, br, caps, err := handshake(ctx, p, hello{kind: kind, sid: sid, sub: 1, mode: cfg.Mode,
-				grace: uint16(grace / time.Second), target: cfg.Target})
+				grace: uint16(grace / time.Second), target: cfg.Target, rbuf: cfg.Budget.readerSize()})
 			if err != nil {
 				var de *DialError
 				if errors.As(err, &de) {
@@ -215,6 +220,7 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 			s.mu.Lock()
 			s.orphan = grace
 			s.packet = packet
+			s.setBudgetLocked(cfg.Budget)
 			s.canSwitch = caps
 			s.lastDgram = time.Now()
 			s.mu.Unlock()
@@ -231,8 +237,10 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 					pm.display = append(pm.display, q)
 				}
 			}
+			s.mu.Lock() // (its timer runs already)
 			s.nextSub = 1
 			s.onEvent = pm.onEvent
+			s.mu.Unlock()
 			sf := s.attach(conn, br, 1, p.Name)
 			if sf == nil {
 				return nil, ErrAborted
@@ -267,7 +275,7 @@ func handshakeAck(ctx context.Context, p Path, h hello) (net.Conn, *bufio.Reader
 		return nil, nil, helloAck{}, err
 	}
 	c.SetDeadline(time.Now().Add(15 * time.Second))
-	br := bufio.NewReaderSize(c, 32<<10)
+	br := bufio.NewReaderSize(c, cmp.Or(h.rbuf, 32<<10))
 	a, err := readHelloAck(br)
 	if err != nil {
 		c.Close()
@@ -517,7 +525,8 @@ func (pm *pathMgr) startJoinLocked(p Path, kind int) {
 	sid := s.id
 	mode := s.mode
 	go func() {
-		conn, br, _, err := handshake(context.Background(), p, hello{kind: kindJoin, sid: sid, sub: id, mode: mode, rxNext: rx})
+		conn, br, _, err := handshake(context.Background(), p, hello{kind: kindJoin, sid: sid, sub: id, mode: mode, rxNext: rx,
+			rbuf: pm.cfg.Budget.readerSize()})
 		pm.mu.Lock()
 		if pm.dialing[p.Name]--; pm.dialing[p.Name] <= 0 {
 			delete(pm.dialing, p.Name)

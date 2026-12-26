@@ -7,9 +7,22 @@ type ring struct {
 	buf  []byte
 	head int // index of the first byte
 	n    int // bytes held
+	// tight: a budget counts the buffer (budget.go): start small, and shrink
+	// one that is mostly empty instead of keeping its largest size
+	tight bool
 }
 
-const ringMin = 64 << 10
+const (
+	ringMin   = 64 << 10
+	ringTight = 16 << 10 // the smallest buffer of a tight ring
+)
+
+func (r *ring) min() int {
+	if r.tight {
+		return ringTight
+	}
+	return ringMin
+}
 
 func (r *ring) Len() int { return r.n }
 
@@ -20,8 +33,8 @@ func (r *ring) push(p []byte, limit int) {
 		if c > limit {
 			c = limit
 		}
-		if c < ringMin {
-			c = ringMin
+		if m := r.min(); c < m {
+			c = m
 		}
 		if c < r.n+len(p) {
 			c = r.n + len(p)
@@ -91,6 +104,11 @@ func (r *ring) drop(k int) {
 	if r.head >= len(r.buf) {
 		r.head -= len(r.buf)
 	}
+	if r.tight && len(r.buf) > ringMin && r.n < len(r.buf)/4 {
+		nb := make([]byte, max(2*r.n, ringMin))
+		r.copyOut(nb, 0, r.n)
+		r.buf, r.head = nb, 0
+	}
 }
 
-func (r *ring) reset() { *r = ring{} }
+func (r *ring) reset() { *r = ring{tight: r.tight} }

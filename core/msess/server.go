@@ -26,6 +26,9 @@ type ServerConfig struct {
 	// (nil = net.Dialer "udp").
 	DialPacketTarget func(ctx context.Context, addr string) (net.Conn, error)
 	MaxSessions      int // 0 = 20000
+	// Budget bounds the sessions' buffers (nil = the process's, see
+	// SetMemoryLimit; none by default).
+	Budget *Budget
 	Logf             func(string, ...any)
 	// OpenContext: the parent context of a new session's target dial,
 	// given the subflow that opened it (nil = context.Background()).
@@ -174,6 +177,7 @@ func (sv *Server) open(conn net.Conn, br *bufio.Reader, h hello) {
 	s.mu.Lock()
 	s.orphan = ClampGrace(time.Duration(h.grace)*time.Second) + 5*time.Second
 	s.packet = packet
+	s.setBudgetLocked(sv.cfg.Budget.orProcess())
 	s.lastDgram = time.Now()
 	s.mu.Unlock()
 	sv.mu.Lock()

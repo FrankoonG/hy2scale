@@ -270,6 +270,21 @@ type session struct {
 
 	rDeadline, wDeadline time.Time
 	rTimer, wTimer       *time.Timer
+
+	// memory budget (budget.go); all zero without one on either side
+	bud        *Budget
+	heldOut    int64     // counted into bud: to send,
+	heldIn     int64     // received (or the window announced)
+	rwnd       int       // the receive window (tuneWindowLocked)...
+	rwAt       time.Time // ...judged since, from this offset
+	rwFrom     uint64
+	lastIn     time.Time // stream data received
+	wFull      int       // writers waiting for room in sq
+	wndEnd     uint64    // end of the receive window last announced
+	wndSerial  uint32
+	peerWnd    bool // the peer announced a window:
+	peerEnd    uint64
+	peerSerial uint32
 }
 
 func newSession(id [16]byte, mode Mode, isServer bool, logf func(string, ...any)) *session {
@@ -298,11 +313,15 @@ func (s *session) Write(p []byte) (int, error) {
 	}
 	n := 0
 	for len(p) > 0 {
-		for !s.dead && !s.wFin && s.sq.Len() >= Window {
+		lim := s.sendLimitLocked()
+		for !s.dead && !s.wFin && s.sq.Len() >= lim {
 			if !s.wDeadline.IsZero() && !time.Now().Before(s.wDeadline) {
 				return n, os.ErrDeadlineExceeded
 			}
+			s.wFull++
 			s.cond.Wait()
+			s.wFull--
+			lim = s.sendLimitLocked()
 		}
 		if s.dead {
 			return n, s.errLocked()
@@ -313,12 +332,13 @@ func (s *session) Write(p []byte) (int, error) {
 		if !s.wDeadline.IsZero() && !time.Now().Before(s.wDeadline) {
 			return n, os.ErrDeadlineExceeded
 		}
-		k := Window - s.sq.Len()
+		k := lim - s.sq.Len()
 		if k > len(p) {
 			k = len(p)
 		}
 		s.lastData = time.Now()
-		s.sq.push(p[:k], Window)
+		s.sq.push(p[:k], lim)
+		s.accountLocked()
 		p = p[k:]
 		n += k
 		s.cond.Broadcast()
@@ -349,6 +369,9 @@ func (s *session) Read(p []byte) (int, error) {
 	}
 	n := s.rq.read(p)
 	s.rRead += uint64(n)
+	if s.bud != nil {
+		s.tuneWindowLocked(time.Now())
+	}
 	s.maybeAckLocked(false)
 	return n, nil
 }
@@ -362,10 +385,11 @@ func (s *session) writeDgramLocked(p []byte) (int, error) {
 	}
 	s.dgOut = append(s.dgOut, append([]byte(nil), p...))
 	s.dgOutBytes += len(p)
-	for s.dgOutBytes > PacketQueue && len(s.dgOut) > 1 { // no path yet: keep the newest
+	for lim := s.packetLimitLocked(s.heldOut); s.dgOutBytes > lim && len(s.dgOut) > 1; { // no path yet: keep the newest
 		s.dgOutBytes -= len(s.dgOut[0])
 		s.dgOut = s.dgOut[1:]
 	}
+	s.accountLocked()
 	s.lastDgram = time.Now()
 	s.cond.Broadcast()
 	return len(p), nil
@@ -384,6 +408,7 @@ func (s *session) readDgramLocked(p []byte) (int, error) {
 	d := s.dgIn[0]
 	s.dgIn = s.dgIn[1:]
 	s.dgInBytes -= len(d)
+	s.accountLocked()
 	return copy(p, d), nil
 }
 
@@ -423,6 +448,7 @@ func (s *session) Close() error {
 	if s.rq.Len() > 0 {
 		s.rRead += uint64(s.rq.Len())
 		s.rq.reset()
+		s.accountLocked()
 	}
 	s.maybeAckLocked(true)
 	s.cond.Broadcast()
@@ -479,6 +505,7 @@ func (s *session) abortLocked(err error, tellPeer bool) {
 	}
 	s.dead = true
 	s.err = err
+	s.releaseLocked()
 	if tellPeer {
 		msg := []byte(err.Error())
 		if len(msg) > 512 {
@@ -538,6 +565,9 @@ func (s *session) attach(conn net.Conn, br *bufio.Reader, id uint32, path string
 	}
 	s.noSubFrom = time.Time{}
 	sf.queuePingLocked(time.Now())
+	if s.bud != nil && !s.packet && s.wndSerial == 0 {
+		s.maybeAckLocked(true) // the window, before the peer's first data
+	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	go sf.readLoop()
@@ -752,14 +782,17 @@ func (s *session) nextDataLocked(sf *subflow) (span, bool) {
 		}
 		return sp, true
 	}
-	end := s.sBase + uint64(s.sq.Len())
+	end := s.sendEndLocked()
 	if s.sNext < s.sBase {
 		s.sNext = s.sBase
 	}
 	if s.sNext < end {
-		n := end - s.sNext
+		n := s.sBase + uint64(s.sq.Len()) - s.sNext
 		if n > uint64(SegmentSize) {
 			n = uint64(SegmentSize)
+		}
+		if n = s.fitWindowLocked(n); n == 0 {
+			return span{}, false
 		}
 		sp := span{s.sNext, int(n)}
 		s.sNext += n
@@ -777,7 +810,7 @@ func (sf *subflow) capPingLocked() bool {
 	if sf.capPinged == sf.written || !full || !s.eligibleLocked(sf) {
 		return false
 	}
-	if len(s.retx) == 0 && s.sNext >= s.sBase+uint64(s.sq.Len()) {
+	if len(s.retx) == 0 && s.sNext >= s.sendEndLocked() {
 		return false // nothing waiting
 	}
 	sf.capPinged = sf.written
@@ -792,7 +825,10 @@ func (s *session) needFinLocked(sf *subflow) bool {
 
 func (sf *subflow) writeLoop() {
 	s := sf.s
-	buf := make([]byte, 0, hdrLen+12+SegmentSize)
+	var buf []byte
+	if s.bud == nil { // else once there is data
+		buf = make([]byte, 0, hdrLen+12+SegmentSize)
+	}
 	for {
 		s.mu.Lock()
 		var out []byte
@@ -823,6 +859,7 @@ func (sf *subflow) writeLoop() {
 					d := s.dgOut[0]
 					s.dgOut = s.dgOut[1:]
 					s.dgOutBytes -= len(d)
+					s.accountLocked()
 					sf.txSeq++
 					buf = appendHdr(buf[:0], fDgram, sf.txSeq, 4+len(d))
 					s.pathBytes[sf.path] += uint64(len(d))
@@ -920,12 +957,23 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		}
 		s.pathBytes[sf.path] += uint64(len(data))
 		s.onDataLocked(off, data)
+		if s.bud != nil {
+			now := time.Now()
+			s.lastIn = now
+			s.tuneWindowLocked(now)
+			if s.windowMovedLocked() {
+				s.maybeAckLocked(true)
+			}
+		}
 		if s.oooBytes > Window+SegmentSize || s.rq.Len() > Window+SegmentSize {
 			return errors.New("receive window exceeded")
 		}
 	case fAck:
 		if len(p) < 9 {
 			return errBadFrame
+		}
+		if len(p) >= ackExtLen {
+			s.onWindowLocked(binary.BigEndian.Uint64(p), binary.BigEndian.Uint32(p[9:]), binary.BigEndian.Uint32(p[13:]))
 		}
 		s.onAckLocked(binary.BigEndian.Uint64(p), p[8])
 	case fPing:
@@ -966,10 +1014,11 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		s.pathBytes[sf.path] += uint64(len(d))
 		s.dgIn = append(s.dgIn, append([]byte(nil), d...))
 		s.dgInBytes += len(d)
-		for s.dgInBytes > PacketQueue && len(s.dgIn) > 1 {
+		for lim := s.packetLimitLocked(s.heldIn); s.dgInBytes > lim && len(s.dgIn) > 1; {
 			s.dgInBytes -= len(s.dgIn[0])
 			s.dgIn = s.dgIn[1:]
 		}
+		s.accountLocked()
 		s.lastDgram = time.Now()
 		s.cond.Broadcast()
 	case fSched:
@@ -1110,7 +1159,11 @@ func (s *session) appendInOrderLocked(b []byte) {
 		s.maybeAckLocked(false)
 		return
 	}
-	s.rq.push(b, Window+2*SegmentSize)
+	lim := Window
+	if s.bud != nil { // grow in smaller steps; more is taken all the same
+		lim = max(s.rwnd, s.rq.Len()+s.rq.Len()/4)
+	}
+	s.rq.push(b, lim+2*SegmentSize)
 }
 
 func (s *session) onAckLocked(next uint64, flags byte) {
@@ -1121,6 +1174,7 @@ func (s *session) onAckLocked(next uint64, flags byte) {
 		}
 		s.sq.drop(int(next - s.sBase))
 		s.sBase = next
+		s.accountLocked()
 		s.lastAdv = time.Now()
 		for _, sf := range s.subs {
 			k := 0
@@ -1192,7 +1246,7 @@ func (s *session) maybeAckLocked(force bool) {
 		flags |= ackFinDelivered
 	}
 	pending := s.rRead - s.ackSent
-	if s.reAck {
+	if s.reAck || s.windowMovedLocked() {
 		force = true
 	}
 	if pending == 0 && flags == s.ackFlags && !force {
@@ -1208,15 +1262,15 @@ func (s *session) maybeAckLocked(force bool) {
 	if sf == nil {
 		return // resent on the next subflow via the manager
 	}
-	var p [9]byte
-	binary.BigEndian.PutUint64(p[:8], s.rRead)
-	p[8] = flags
-	sf.queueCtrl(fAck, p[:])
+	p := binary.BigEndian.AppendUint64(make([]byte, 0, ackExtLen), s.rRead)
+	p = append(p, flags)
+	p = s.appendWindowLocked(p)
+	sf.queueCtrl(fAck, p)
 	// multi-carrier: the same ACK on a second subflow too, so one path going
 	// silent never holds the sender's window until its death is noticed
 	if s.mode == ModeBond || s.mode == ModeAdaptive {
 		if sf2 := s.ackCarrierLocked(sf); sf2 != nil {
-			sf2.queueCtrl(fAck, p[:])
+			sf2.queueCtrl(fAck, p)
 		}
 	}
 	s.ackSent, s.ackFlags, s.ackDue, s.reAck = s.rRead, flags, time.Time{}, false
@@ -1339,9 +1393,24 @@ func (s *session) tickLocked(now time.Time) {
 			s.cond.Broadcast()
 		}
 	}
+	s.tuneWindowLocked(now)
 	// ACK timer / an ACK that found no carrier earlier
-	if (!s.ackDue.IsZero() && !now.Before(s.ackDue)) || s.rRead != s.ackSent || s.reAck {
+	if (!s.ackDue.IsZero() && !now.Before(s.ackDue)) || s.rRead != s.ackSent || s.reAck || s.windowMovedLocked() {
 		s.maybeAckLocked(true)
+	}
+	if s.bud != nil {
+		if s.wFull > 0 && s.sq.Len() < s.sendLimitLocked() {
+			s.cond.Broadcast() // other sessions left room
+		}
+		if now.Sub(s.lastData) > time.Second {
+			if s.sq.Len() == 0 {
+				s.sq.reset()
+			}
+			if s.rq.Len() == 0 {
+				s.rq.reset()
+			}
+			s.accountLocked()
+		}
 	}
 	// FIN carrier died before the FIN was confirmed: FIN again
 	if s.finOn != nil && s.finOn.dead {
@@ -1466,6 +1535,7 @@ func (s *session) finishLocked() {
 	}
 	s.dead = true
 	s.err = io.EOF
+	s.releaseLocked()
 	subs := append([]*subflow(nil), s.subs...) // killLocked edits s.subs in place
 	s.cond.Broadcast()
 	close(s.done)
