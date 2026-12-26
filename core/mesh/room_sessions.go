@@ -47,6 +47,16 @@ func (session *roomSession) retire(current *network) {
 	})
 }
 
+// betweenEpochsLocked: no data room only because the next epoch is not usable
+// yet (being saved, or still to be made after a leave): the rooms of the last
+// one are drained as at any rotation. Seen by one in some ticks of runRooms;
+// it used to cut every flow over the node rooms then.
+func (current *network) betweenEpochsLocked() bool {
+	return current.dataRoom.RoomID == (RoomID{}) && current.wantedEnabled && current.rangeConflict == "" &&
+		!current.membershipStoppingEpoch && !current.membershipSaveFailed && current.membership.State().HasMember(current.device) &&
+		current.memberLocked(current.device)
+}
+
 type rendezvousRoute struct {
 	room RoomID
 	node string
@@ -67,6 +77,7 @@ func (manager *Manager) runRooms(current *network) {
 		current.mu.Lock()
 		enabled, pins := current.cfg.Enabled, current.cfg.DERP
 		wireID := current.dataRoomLocked()
+		between := current.betweenEpochsLocked()
 		now := time.Now()
 		manager.finishLeaveLocked(current, now)
 		deleted := current.deletedLocked(now)
@@ -195,7 +206,10 @@ func (manager *Manager) runRooms(current *network) {
 			wanted[target.NodeID] = target
 		}
 		for id, session := range sessions {
-			if target, ok := wanted[id]; !ok || target.Path != session.target.Path || target.DERP != session.target.DERP {
+			if between {
+				session.retire(current)
+				delete(sessions, id)
+			} else if target, ok := wanted[id]; !ok || target.Path != session.target.Path || target.DERP != session.target.DERP {
 				session.stop()
 				delete(sessions, id)
 			} else if wireID.RoomID != session.wireID.RoomID {
