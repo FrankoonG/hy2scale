@@ -45,10 +45,10 @@ func (g *gate) add(n int64) {
 		g.inflight.Store(0)
 	}
 	if n < 0 {
+		var ws map[*sync.Cond]struct{}
 		g.mu.Lock()
-		ws := g.waiters
-		if len(ws) > 0 {
-			g.waiters = map[*sync.Cond]struct{}{}
+		if len(g.waiters) > 0 { // (an empty one stays g's: others write to it)
+			ws, g.waiters = g.waiters, map[*sync.Cond]struct{}{}
 		}
 		g.mu.Unlock()
 		for c := range ws {
