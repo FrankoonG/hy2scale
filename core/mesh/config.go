@@ -25,8 +25,10 @@ type Config struct {
 	MemberRelay string `yaml:"member_relay,omitempty" json:"member_relay"`
 	// Offline: member networks are switched off as a whole. Networks are off
 	// by their own switch (Enabled); this also holds back what a network this
-	// device left still has to hand over (leave.go). Set by the embedder, not
-	// stored.
+	// device left still has to hand over (leave.go). Its relay connections
+	// close once idle, about half a minute later. Set by the embedder and not
+	// stored: the Load of a ControllerStore has to set it too, as every change
+	// applies what Load returned.
 	Offline bool `yaml:"-" json:"-"`
 }
 

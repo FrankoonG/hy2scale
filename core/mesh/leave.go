@@ -197,7 +197,8 @@ func (ledger *Membership) forgetEpochKey() {
 }
 
 // leaveUntold: this device left network id, and no member that stays is known
-// to have the leave.
+// to have the leave, or that is still being saved (a network put in its place
+// then could be overwritten).
 func (manager *Manager) leaveUntold(id string) bool {
 	current := manager.networkByID(id)
 	if current == nil {
@@ -205,8 +206,8 @@ func (manager *Manager) leaveUntold(id string) bool {
 	}
 	current.mu.Lock()
 	defer current.mu.Unlock()
-	return current.leavingLocked(time.Now()) && current.membershipState.EpochSecret != (GroupKey{}) && !current.leaveTaken &&
-		len(current.membership.State().Members) != 0
+	return current.leavingLocked(time.Now()) && len(current.membership.State().Members) != 0 &&
+		(current.membershipState.EpochSecret != (GroupKey{}) && !current.leaveTaken || current.membershipRevision != current.membershipSaved)
 }
 
 // deletedLocked: the network was deleted by the user and has no leave to hand
