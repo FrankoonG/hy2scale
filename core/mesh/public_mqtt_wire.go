@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -132,40 +133,39 @@ func (conn *mqttConnection) write(ctx context.Context, packet []byte) error {
 	return conn.writeBounded(ctx, func() error { return conn.writeWire(packet) })
 }
 
+// writeBounded: a packet begun is finished, also when ctx ends first (its
+// sender then waits no longer): the other rooms' packets follow it on this
+// connection.
 func (conn *mqttConnection) writeBounded(ctx context.Context, write func() error) error {
 	ctx, cancel := context.WithTimeout(ctx, mqttIOTimeout)
 	defer cancel()
 	if err := mqttAcquire(ctx, conn.writeGate); err != nil {
 		return err
 	}
-	defer func() { <-conn.writeGate }()
-	if conn.isDone() {
-		return io.ErrClosedPipe
+	if err := ctx.Err(); err != nil || conn.isDone() {
+		<-conn.writeGate
+		return cmp.Or(err, io.ErrClosedPipe)
 	}
-	deadline, _ := ctx.Deadline()
-	if err := conn.raw.SetWriteDeadline(deadline); err != nil {
-		conn.stop()
-		return err
-	}
-	interrupt := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		_ = conn.raw.SetWriteDeadline(time.Now())
-		close(interrupt)
-	})
-	err := write()
-	if !stop() {
-		<-interrupt
-	}
-	if err == nil {
-		conn.sentAt.Store(time.Now().UnixNano())
-	}
-	if err != nil {
-		conn.stop()
-		if ctx.Err() != nil {
-			return ctx.Err()
+	written := make(chan error, 1)
+	go func() {
+		err := conn.raw.SetWriteDeadline(time.Now().Add(mqttIOTimeout))
+		if err == nil {
+			err = write()
 		}
+		if err == nil {
+			conn.sentAt.Store(time.Now().UnixNano())
+		} else {
+			conn.stop()
+		}
+		<-conn.writeGate
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return err
 }
 
 func (conn *mqttConnection) subscription(ctx context.Context, topic string, subscribe bool) error {

@@ -415,20 +415,37 @@ func nostrOutboundFrame(limits nostrLimits, message []any) ([]byte, error) {
 	return frame, nil
 }
 
+// write: a frame begun is finished, also when ctx ends first (its sender then
+// waits no longer): the other rooms' frames follow it on this connection.
 func (conn *nostrConn) write(ctx context.Context, frame []byte) error {
 	select {
 	case conn.writeGate <- struct{}{}:
-		defer func() { <-conn.writeGate }()
 	case <-conn.done:
 		return conn.failure()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if err := conn.wire.Write(ctx, frame); err != nil {
-		conn.finish(err)
+	if err := ctx.Err(); err != nil {
+		<-conn.writeGate
 		return err
 	}
-	return nil
+	written := make(chan error, 1)
+	go func() {
+		writing, cancel := context.WithTimeout(context.WithoutCancel(ctx), nostrTimeout)
+		defer cancel()
+		err := conn.wire.Write(writing, frame)
+		if err != nil {
+			conn.finish(err)
+		}
+		<-conn.writeGate
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // nostrSlots: how many subscriptions a connection keeps (fewer when the relay
