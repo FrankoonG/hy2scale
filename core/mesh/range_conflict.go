@@ -110,11 +110,15 @@ func checkRangeConfig(cfg Config, restored map[string]restoredNetwork, oldSpecs 
 }
 
 func (manager *Manager) prepareRangeApply(cfg Config, restored map[string]restoredNetwork, device DeviceID) error {
+	running := make(map[RoomID]bool, len(cfg.Networks))
 	for _, config := range cfg.Networks {
 		item := restored[config.NetworkID]
-		if current := manager.networks[item.id.RoomID]; current != nil && current.device == device {
+		if current := manager.networks[item.id.RoomID]; current != nil {
 			current.mu.Lock()
-			item.ledger, item.state = current.membership, current.membershipState
+			if current.keptLocked(config, device) {
+				running[item.id.RoomID] = true
+				item.ledger, item.state = current.membership, current.membershipState
+			}
 			current.mu.Unlock()
 			restored[config.NetworkID] = item
 		}
@@ -129,7 +133,7 @@ func (manager *Manager) prepareRangeApply(cfg Config, restored map[string]restor
 	keep := make(map[RoomID]bool, len(cfg.Networks))
 	for _, config := range cfg.Networks {
 		item := restored[config.NetworkID]
-		if current := manager.networks[item.id.RoomID]; current != nil && current.device == device {
+		if running[item.id.RoomID] {
 			if claim, exists := manager.rangeClaims[item.id.RoomID]; exists {
 				if config.Enabled {
 					specs[config.NetworkID], keep[item.id.RoomID] = claim.spec, true

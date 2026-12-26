@@ -31,7 +31,8 @@ func (current *network) leavingLocked(now time.Time) bool {
 		return false
 	}
 	entry, departed := current.membership.departure(current.device)
-	return departed && entry.Change.Kind == MembershipLeave && now.Sub(time.UnixMilli(entry.Clock.Physical)) < leaveOffer
+	return departed && entry.Change.Kind == MembershipLeave &&
+		(current.cfg.Rejoin != "" || now.Sub(time.UnixMilli(entry.Clock.Physical)) < leaveOffer)
 }
 
 // leaveNoticeLocked: the entry by which device left, for a device this one
@@ -234,17 +235,35 @@ func (controller *Controller) dropDeleted() {
 }
 
 // dropDeletedLocked drops network id if the user deleted it (controller.mu
-// held).
+// held), or starts the join that waited for it.
 func (controller *Controller) dropDeletedLocked(id string) error {
 	errKept := errors.New("kept")
-	err := controller.edit(func(cfg *Config) error {
-		index := networkIndex(*cfg, id)
-		if index < 0 || !cfg.Networks[index].Deleted {
-			return errKept
-		}
-		cfg.Networks = slices.Delete(cfg.Networks, index, index+1)
-		return nil
-	})
+	drop := func(enabled bool) error {
+		return controller.edit(func(cfg *Config) error {
+			index := networkIndex(*cfg, id)
+			if index < 0 || !cfg.Networks[index].Deleted {
+				return errKept
+			}
+			old := cfg.Networks[index]
+			if old.Rejoin == "" {
+				cfg.Networks = slices.Delete(cfg.Networks, index, index+1)
+				return nil
+			}
+			network, err := old.joinAgain(cfg.DeviceSeed)
+			if err != nil {
+				return err
+			}
+			network.Enabled = network.Enabled && enabled
+			cfg.Networks[index] = network
+			return nil
+		})
+	}
+	err := drop(true)
+	if errors.Is(err, ErrRangeConflict) {
+		// another network took its range meanwhile: joined switched off,
+		// switching it on names the conflict
+		err = drop(false)
+	}
 	if errors.Is(err, errKept) {
 		return nil
 	}

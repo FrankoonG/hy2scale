@@ -187,7 +187,8 @@ func (controller *Controller) Create(name, ipv4Range string) (string, error) {
 }
 
 // Join joins with an invite. It takes the place of a join to the same network
-// made with another invite and never admitted.
+// made with another invite and never admitted. After a leave no member has yet
+// it waits for that (rejoin.go).
 func (controller *Controller) Join(invite string) (string, error) {
 	invite = strings.TrimSpace(invite)
 	if err := controller.ready(); err != nil {
@@ -199,11 +200,11 @@ func (controller *Controller) Join(invite string) (string, error) {
 		_, err := controller.dropUnadmittedLocked(parsed.NetworkID.String(), func(pending *JoinRequest) bool {
 			return pending == nil || pending.Invite.ID() != parsed.ID()
 		})
-		if err == nil {
-			err = controller.dropDeletedLocked(parsed.NetworkID.String())
-		}
 		if err != nil {
 			return "", err
+		}
+		if again, err := controller.rejoinLocked(parsed.NetworkID.String(), invite); again || err != nil {
+			return parsed.NetworkID.String(), err
 		}
 	}
 	return controller.addLocked(func(string) (NetworkConfig, error) { return JoinMembershipNetwork(invite) })
@@ -286,7 +287,7 @@ func (controller *Controller) Patch(id string, patch NetworkPatch) error {
 	}
 	return controller.edit(func(cfg *Config) error {
 		index := networkIndex(*cfg, id)
-		if index < 0 || cfg.Networks[index].Membership.Left {
+		if index < 0 || cfg.Networks[index].Membership.Left && cfg.Networks[index].Rejoin == "" {
 			return controlError(ControlNotFound, "network not found")
 		}
 		network := &cfg.Networks[index]
@@ -396,6 +397,9 @@ func (controller *Controller) Leave(id string) error {
 	if dropped, err := controller.dropUnadmittedLocked(id, func(*JoinRequest) bool { return true }); dropped || err != nil {
 		return err
 	}
+	if given, err := controller.dropRejoinLocked(id); given || err != nil {
+		return err
+	}
 	for _, view := range controller.manager.List() {
 		if view.ID == id && (view.State == "left" || view.State == "removed") {
 			untold := controller.manager.leaveUntold(id)
@@ -404,17 +408,7 @@ func (controller *Controller) Leave(id string) error {
 				if index < 0 {
 					return controlError(ControlNotFound, "network not found")
 				}
-				deleted := 0
-				for _, network := range cfg.Networks {
-					if network.Deleted {
-						deleted++
-					}
-				}
-				if untold && deleted < maxDeleted {
-					cfg.Networks[index].Deleted = true
-					return nil
-				}
-				cfg.Networks = slices.Delete(cfg.Networks, index, index+1)
+				cfg.hide(index, untold)
 				return nil
 			})
 		}

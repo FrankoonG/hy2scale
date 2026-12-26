@@ -249,7 +249,12 @@ func (manager *Manager) Apply(cfg Config) error {
 		restored := derived[config.NetworkID]
 		id := restored.id
 		current := manager.networks[id.RoomID]
-		start := current == nil || current.device != device
+		start, replaced := current == nil, false
+		if current != nil {
+			current.mu.Lock()
+			start, replaced = !current.keptLocked(config, device), current.cfg.Deleted && !config.Deleted
+			current.mu.Unlock()
+		}
 		if start {
 			ctx, cancel := context.WithCancel(context.Background())
 			replacement := &network{manager: manager, discovery: newDiscoveryState(), id: id, key: key, device: device, ctx: ctx, cancel: cancel,
@@ -287,7 +292,7 @@ func (manager *Manager) Apply(cfg Config) error {
 		}
 		current.cfg.MemberCongestion = nil // kept in current.pairs
 		if start && config.Membership.Invite != "" &&
-			(config.Membership.PendingJoin == nil || config.Membership.JoinAdmitter != restored.state.JoinAdmitter) {
+			(replaced || config.Membership.PendingJoin == nil || config.Membership.JoinAdmitter != restored.state.JoinAdmitter) {
 			manager.refreshMembershipLocked(current)
 		}
 		current.mu.Unlock()
@@ -346,13 +351,26 @@ func (manager *Manager) List() []NetworkView {
 	now := time.Now()
 	for _, current := range manager.networks {
 		current.mu.Lock()
-		if current.cfg.Deleted || current.membershipState.Left && len(current.membership.Entries()) == 0 {
+		if current.cfg.hidden() || current.membershipState.Left && len(current.membership.Entries()) == 0 {
 			current.mu.Unlock()
 			continue
 		}
 		config := current.cfg
 		view := NetworkView{ID: current.id.RoomID.String(), Name: config.Name, Enabled: config.Enabled, AllowExit: config.AllowExit, AllowRelay: config.AllowRelay, DiscoveryOff: config.DiscoveryOff,
 			Exit: config.Exit, Device: current.device, IPv4Prefix: current.id.IPv4, IPv6Prefix: current.id.IPv6, State: "off", Members: []MemberView{}, DERP: append([]string{}, config.DERP...)}
+		if config.Rejoin != "" {
+			view.Enabled = current.wantedEnabled
+			view.MyRights, view.Events = []string{string(MembershipLeave)}, []MembershipEvent{}
+			if view.Enabled {
+				view.State, view.Reason = StateWaitingForAdmission, "pending_join"
+				if current.cannotRendezvousLocked(now) {
+					view.State = StateCannotRendezvous
+				}
+			}
+			current.mu.Unlock()
+			views = append(views, view)
+			continue
+		}
 		entry, departed := current.membership.departure(current.device)
 		if !departed && !current.membershipState.Left && current.toldRemovedLocked() {
 			// told by a signed entry this device cannot merge yet

@@ -115,9 +115,13 @@ func JoinMembershipNetwork(token string) (NetworkConfig, error) {
 	if err != nil || !invite.ValidAt(time.Now().UnixMilli()) {
 		return NetworkConfig{}, ErrMembershipInvalid
 	}
+	return joinNetwork(token, invite), nil
+}
+
+func joinNetwork(token string, invite Invite) NetworkConfig {
 	id := invite.NetworkID.String()
 	return NetworkConfig{NetworkID: id, Name: "joining-" + id[:12], Enabled: true,
-		Membership: MembershipConfig{Founder: invite.Founder, Invite: token}}, nil
+		Membership: MembershipConfig{Founder: invite.Founder, Invite: token}}
 }
 
 func (config *NetworkConfig) BindMembershipJoin(deviceSeed string) error {

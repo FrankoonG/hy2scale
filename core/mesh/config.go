@@ -49,7 +49,10 @@ type NetworkConfig struct {
 	// Deleted: the user deleted the network after leaving it, but no member
 	// has the leave yet (leave.go): it is listed no more, and goes once one
 	// has it.
-	Deleted bool        `yaml:"deleted,omitempty" json:"-"`
+	Deleted bool `yaml:"deleted,omitempty" json:"-"`
+	// Rejoin: the invite with which the user joins that network again: the
+	// join starts once a member has the leave (rejoin.go).
+	Rejoin  string      `yaml:"rejoin,omitempty" json:"-"`
 	DERP    []string    `yaml:"derp,omitempty" json:"derp"`
 	Exit    *ExitConfig `yaml:"exit,omitempty" json:"exit"`
 	Members []Record    `yaml:"members,omitempty" json:"-"`
@@ -111,7 +114,7 @@ type restoredNetwork struct {
 func validateConfig(cfg Config) (map[string]restoredNetwork, error) {
 	deleted := 0
 	for _, network := range cfg.Networks {
-		if network.Deleted {
+		if network.hidden() {
 			deleted++
 		}
 	}
