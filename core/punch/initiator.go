@@ -159,11 +159,14 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			continue
 		}
 		rep, err := in.Call(ctx, path, msg, 45*time.Second)
-		if len(path) == 1 && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
-			// the target itself; on a longer path it may as well be a node
-			// in between that cannot reach the next one
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			// an older target, or, on a longer path, a node in between that
+			// cannot reach the next one: another path may tell
 			lastErr = ErrUnsupported
-			break
+			if len(path) == 1 {
+				break
+			}
+			continue
 		}
 		if err != nil {
 			lastErr = fmt.Errorf("%w: %s: %v", ErrNoPath, strings.Join(path, "/"), err)
