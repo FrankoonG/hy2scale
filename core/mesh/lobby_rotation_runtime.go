@@ -6,9 +6,12 @@ import (
 )
 
 // epochKeyRecovery: a network whose current epoch key this device has not
-// had for this long while the membership needs no rotation (the device that
-// rotated never handed the key out) is rekeyed by its creator or an admin.
-const epochKeyRecovery = 2 * time.Minute
+// had for this long (the one that rotated never handed the key out) is rekeyed by its creator, or by an admin
+// where the creator did not (each epochKeyTurn after the one before it).
+const (
+	epochKeyRecovery = 2 * time.Minute
+	epochKeyTurn     = time.Minute
+)
 
 // epochKeyMissing: *network → when this device last found itself without the
 // current epoch's key (absent: it has it).
@@ -18,16 +21,45 @@ var epochKeyMissing sync.Map
 // network current because the current epoch's key has been missing too long.
 func (manager *Manager) keyRecoveryDueLocked(current *network, state MembershipState, now time.Time) bool {
 	role := state.Members[current.device]
-	if state.NeedsRotation || !current.memberLocked(current.device) || (role != RoleCreator && role != RoleAdmin) {
+	if !current.memberLocked(current.device) || (role != RoleCreator && role != RoleAdmin) {
 		epochKeyMissing.Delete(current)
 		return false
 	}
-	if _, err := current.membership.EpochKey(current.key); err == nil {
+	if _, err := current.membership.StoredEpochKey(current.key); err == nil {
 		epochKeyMissing.Delete(current)
 		return false
 	}
 	since, _ := epochKeyMissing.LoadOrStore(current, now)
-	return now.Sub(since.(time.Time)) >= epochKeyRecovery
+	turn := 0
+	if role != RoleCreator {
+		turn = 1
+		for device, other := range state.Members {
+			if other == RoleAdmin && device < current.device {
+				turn++
+			}
+		}
+	}
+	return now.Sub(since.(time.Time)) >= epochKeyRecovery+time.Duration(turn)*epochKeyTurn
+}
+
+// recoverEpochKeyLocked rekeys the network when that is due. Without the key
+// there is no lobby of the epoch, whose election makes the other rotations.
+func (manager *Manager) recoverEpochKeyLocked(current *network, now time.Time) {
+	if current.membership == nil {
+		return
+	}
+	state := current.membership.State()
+	if !manager.keyRecoveryDueLocked(current, state, now) {
+		return
+	}
+	state.NeedsRotation = true
+	if !manager.rotationReadyLocked(current, state) {
+		return
+	}
+	if _, err := current.membership.Append(current.key, MembershipChange{Kind: MembershipRotate}, now); err == nil {
+		epochKeyMissing.Delete(current)
+		manager.refreshMembershipLocked(current)
+	}
 }
 
 func (manager *Manager) rotationReadyLocked(current *network, state MembershipState) bool {

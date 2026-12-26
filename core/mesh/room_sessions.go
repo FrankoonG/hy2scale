@@ -91,6 +91,7 @@ func (manager *Manager) runRooms(current *network) {
 		between := current.betweenEpochsLocked()
 		now := time.Now()
 		manager.finishLeaveLocked(current, now)
+		manager.recoverEpochKeyLocked(current, now)
 		deleted := current.deletedLocked(now)
 		scopes := current.rendezvousScopesLocked(now)
 		publicScopes := current.publicScopesLocked(scopes)

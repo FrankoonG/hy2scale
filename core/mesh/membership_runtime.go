@@ -591,6 +591,17 @@ func (manager *Manager) editMembership(id string, edit func(*network, *Membershi
 		manager.deriveMembershipLocked(current)
 		return err
 	}
+	if current.membershipRevision != beforeRevision {
+		// pairs made while this was being saved
+		for peer, secret := range current.membershipState.MailboxPairs {
+			if _, known := state.MailboxPairs[peer]; !known && projected.HasMember(peer) && projected.HasMember(current.device) {
+				if state.MailboxPairs == nil {
+					state.MailboxPairs = make(map[DeviceID][32]byte)
+				}
+				state.MailboxPairs[peer] = secret
+			}
+		}
+	}
 	current.membershipState = state
 	for _, device := range state.Forgotten {
 		if _, found := current.records[device]; found {
@@ -602,6 +613,11 @@ func (manager *Manager) editMembership(id string, edit func(*network, *Membershi
 		if err := current.membership.Merge(state.Entries); err != nil {
 			manager.refreshMembershipLocked(current)
 			return err
+		}
+		if state.EpochSecret != (GroupKey{}) {
+			// made with the epoch, by this device alone: the entries do not
+			// carry it (refused if the merge led to another epoch)
+			current.membership.InstallEpochKey(current.key, projected.Epoch.Number, projected.Epoch.Commitment, state.EpochSecret)
 		}
 		manager.refreshMembershipLocked(current)
 		return nil
