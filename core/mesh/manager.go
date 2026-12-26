@@ -84,6 +84,7 @@ type Manager struct {
 	profile           atomic.Pointer[string] // this device's outbound BBR profile (Config.BBRProfile)
 	relayMode         atomic.Pointer[string] // Config.MemberRelay
 	pairPersist       atomic.Pointer[func(string, DeviceID, PairCongestion)]
+	deletedDrop       atomic.Pointer[func(string)]             // drops a deleted network from the configuration (leave.go)
 	pairSaves         pairSaves                                // when members' records were stored (congestion.go)
 	publicSelf        atomic.Pointer[[2]netip.Addr]            // this device's public IPv4, IPv6 (SetPublicAddrs)
 	exitHost          atomic.Pointer[func() (ExitHost, error)] // SetExitHost
@@ -120,6 +121,7 @@ type network struct {
 	helpRetry                           map[memberHelpRoute]helpRetry // member help that failed, by helper and peer (member_help.go)
 	leaveTaken                          bool                          // a member has this device's leave (leave.go)
 	leaveHeld                           map[DeviceID]heldLeave        // offered leaves left to other members (leave.go)
+	dropTried                           time.Time                     // deletedLocked last was true (leave.go)
 	lobbyLive                           map[DeviceID]time.Time        // last request in a session with the member in the current epoch lobby (public_runtime.go)
 	lobbyLiveFrom                       time.Time                     // when this device first looked (public_runtime.go)
 	packetLink                          *PacketLink
@@ -343,7 +345,7 @@ func (manager *Manager) List() []NetworkView {
 	now := time.Now()
 	for _, current := range manager.networks {
 		current.mu.Lock()
-		if current.membershipState.Left && len(current.membership.Entries()) == 0 {
+		if current.cfg.Deleted || current.membershipState.Left && len(current.membership.Entries()) == 0 {
 			current.mu.Unlock()
 			continue
 		}

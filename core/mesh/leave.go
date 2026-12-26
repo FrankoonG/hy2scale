@@ -2,6 +2,8 @@ package mesh
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
 	"time"
 )
 
@@ -18,6 +20,8 @@ const (
 	// (takesLeaveLocked); at most leaveTurns of them are waited for
 	leaveHold  = 10 * time.Second
 	leaveTurns = 6
+	// maxDeleted: networks kept for their leave after the user deleted them
+	maxDeleted = 8
 )
 
 // leavingLocked: this device left the network by its own entry and may still
@@ -189,4 +193,60 @@ func (ledger *Membership) forgetEpochKey() {
 	defer ledger.mu.Unlock()
 	clear(ledger.localKey[:])
 	ledger.localDevice = ""
+}
+
+// leaveUntold: this device left network id, and no member that stays is known
+// to have the leave.
+func (manager *Manager) leaveUntold(id string) bool {
+	current := manager.networkByID(id)
+	if current == nil {
+		return false
+	}
+	current.mu.Lock()
+	defer current.mu.Unlock()
+	return current.leavingLocked(time.Now()) && current.membershipState.EpochSecret != (GroupKey{}) && !current.leaveTaken &&
+		len(current.membership.State().Members) != 0
+}
+
+// deletedLocked: the network was deleted by the user and has no leave to hand
+// over any more. It is true once a minute, in case dropping it fails.
+func (current *network) deletedLocked(now time.Time) bool {
+	if !current.cfg.Deleted || current.leavingLocked(now) && current.membershipState.EpochSecret != (GroupKey{}) ||
+		current.membershipRevision != current.membershipSaved || now.Sub(current.dropTried) < time.Minute {
+		return false
+	}
+	current.dropTried = now
+	return true
+}
+
+// dropDeleted installs the controller as what drops a deleted network
+// (deletedLocked) from the configuration.
+func (controller *Controller) dropDeleted() {
+	if controller.manager == nil {
+		return
+	}
+	drop := func(id string) {
+		controller.mu.Lock()
+		defer controller.mu.Unlock()
+		_ = controller.dropDeletedLocked(id)
+	}
+	controller.manager.deletedDrop.Store(&drop)
+}
+
+// dropDeletedLocked drops network id if the user deleted it (controller.mu
+// held).
+func (controller *Controller) dropDeletedLocked(id string) error {
+	errKept := errors.New("kept")
+	err := controller.edit(func(cfg *Config) error {
+		index := networkIndex(*cfg, id)
+		if index < 0 || !cfg.Networks[index].Deleted {
+			return errKept
+		}
+		cfg.Networks = slices.Delete(cfg.Networks, index, index+1)
+		return nil
+	})
+	if errors.Is(err, errKept) {
+		return nil
+	}
+	return err
 }

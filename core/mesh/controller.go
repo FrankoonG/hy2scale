@@ -77,6 +77,7 @@ func NewController(manager *Manager, store ControllerStore, apply func(Config) e
 	}
 	controller := &Controller{manager: manager, store: store, apply: apply, reconcile: reconcile}
 	controller.persistPairs()
+	controller.dropDeleted()
 	return controller
 }
 
@@ -198,6 +199,9 @@ func (controller *Controller) Join(invite string) (string, error) {
 		_, err := controller.dropUnadmittedLocked(parsed.NetworkID.String(), func(pending *JoinRequest) bool {
 			return pending == nil || pending.Invite.ID() != parsed.ID()
 		})
+		if err == nil {
+			err = controller.dropDeletedLocked(parsed.NetworkID.String())
+		}
 		if err != nil {
 			return "", err
 		}
@@ -379,6 +383,10 @@ func (controller *Controller) Remove(id, device string) error {
 func (controller *Controller) Transfer(id, device string) error {
 	return controller.change(id, "transfer", device, "")
 }
+
+// Leave leaves network id; for one this device is no member of any more, it
+// deletes it. A leave no member has yet is still offered after that
+// (NetworkConfig.Deleted).
 func (controller *Controller) Leave(id string) error {
 	if err := controller.ready(); err != nil {
 		return err
@@ -390,10 +398,21 @@ func (controller *Controller) Leave(id string) error {
 	}
 	for _, view := range controller.manager.List() {
 		if view.ID == id && (view.State == "left" || view.State == "removed") {
+			untold := controller.manager.leaveUntold(id)
 			return controller.edit(func(cfg *Config) error {
 				index := networkIndex(*cfg, id)
 				if index < 0 {
 					return controlError(ControlNotFound, "network not found")
+				}
+				deleted := 0
+				for _, network := range cfg.Networks {
+					if network.Deleted {
+						deleted++
+					}
+				}
+				if untold && deleted < maxDeleted {
+					cfg.Networks[index].Deleted = true
+					return nil
 				}
 				cfg.Networks = slices.Delete(cfg.Networks, index, index+1)
 				return nil

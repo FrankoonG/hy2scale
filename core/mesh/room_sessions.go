@@ -69,10 +69,14 @@ func (manager *Manager) runRooms(current *network) {
 		wireID := current.dataRoomLocked()
 		now := time.Now()
 		manager.finishLeaveLocked(current, now)
+		deleted := current.deletedLocked(now)
 		scopes := current.rendezvousScopesLocked(now)
 		publicScopes := current.publicScopesLocked(scopes)
 		hints := current.lobbyHintsLocked()
 		current.mu.Unlock()
+		if drop := manager.deletedDrop.Load(); deleted && drop != nil {
+			go (*drop)(current.id.RoomID.String())
+		}
 		manager.reconcilePublicRooms(current, publicRooms, publicScopes, wireID, now)
 		for id, session := range sessions {
 			select {

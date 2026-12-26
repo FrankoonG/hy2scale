@@ -40,10 +40,14 @@ type NetworkConfig struct {
 	AllowExitLAN bool `yaml:"allow_exit_lan,omitempty" json:"allow_exit_lan"`
 	// DiscoveryOff: this device neither sends discovery datagrams (mDNS,
 	// SSDP, subnet broadcasts) to the network's members nor takes theirs.
-	DiscoveryOff bool        `yaml:"discovery_off,omitempty" json:"discovery_off"`
-	DERP         []string    `yaml:"derp,omitempty" json:"derp"`
-	Exit         *ExitConfig `yaml:"exit,omitempty" json:"exit"`
-	Members      []Record    `yaml:"members,omitempty" json:"-"`
+	DiscoveryOff bool `yaml:"discovery_off,omitempty" json:"discovery_off"`
+	// Deleted: the user deleted the network after leaving it, but no member
+	// has the leave yet (leave.go): it is listed no more, and goes once one
+	// has it.
+	Deleted bool        `yaml:"deleted,omitempty" json:"-"`
+	DERP    []string    `yaml:"derp,omitempty" json:"derp"`
+	Exit    *ExitConfig `yaml:"exit,omitempty" json:"exit"`
+	Members []Record    `yaml:"members,omitempty" json:"-"`
 	// MemberPaths: this device's settings for its paths to each member (by device).
 	MemberPaths map[string]MemberPathConfig `yaml:"member_paths,omitempty" json:"-"`
 	// MemberCongestion: the congestion records of this device's pairs with
@@ -100,7 +104,13 @@ type restoredNetwork struct {
 }
 
 func validateConfig(cfg Config) (map[string]restoredNetwork, error) {
-	if len(cfg.Networks) > 32 || (cfg.DeviceName != "" && !ValidateName(cfg.DeviceName)) {
+	deleted := 0
+	for _, network := range cfg.Networks {
+		if network.Deleted {
+			deleted++
+		}
+	}
+	if deleted > maxDeleted || len(cfg.Networks)-deleted > 32 || (cfg.DeviceName != "" && !ValidateName(cfg.DeviceName)) {
 		return nil, errors.New("invalid overlay device name or too many networks")
 	}
 	key, keyErr := deviceKey(cfg.DeviceSeed)
