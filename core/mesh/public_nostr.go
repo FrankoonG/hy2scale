@@ -641,6 +641,9 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 	for _, item := range changes {
 		for _, frame := range item.frames {
 			if err := conn.write(ctx, frame); err != nil {
+				// subscribed in part, and nobody would ask for the rest:
+				// a new connection subscribes to everything
+				conn.finish(err)
 				return err
 			}
 		}
@@ -674,7 +677,11 @@ func (conn *nostrConn) Watch(ctx context.Context, topics []string) error {
 			for _, id := range item.sub.ids() {
 				if conn.pending[id] == nil {
 					if frame, err := nostrOutboundFrame(conn.limits, []any{"CLOSE", id}); err == nil {
-						defer conn.write(ctx, frame)
+						defer func() {
+							if err := conn.write(ctx, frame); err != nil {
+								conn.finish(err)
+							}
+						}()
 					}
 				}
 			}
