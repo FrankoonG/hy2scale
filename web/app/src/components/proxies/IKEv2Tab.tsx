@@ -78,9 +78,13 @@ export default function IKEv2Tab() {
   };
 
   const certOptions = [
-    { value: '', label: t('ikev2.selectCACert') },
-    ...certs.filter((c) => c.is_ca).map((c) => ({ value: c.id, label: c.name || c.id })),
+    { value: '', label: t('ikev2.selectCert') },
+    ...certs.filter((c) => c.key_file).map((c) => ({
+      value: c.id, label: `${c.name || c.id} ${t(c.is_ca ? 'nodes.certTagCa' : 'nodes.certTagLeaf')}`,
+    })),
   ];
+  const cert = mode === 'mschapv2' ? certs.find((c) => c.id === certId) : undefined;
+  const ownCert = !!cert && !cert.is_ca;
 
   return (
     <Card fill={1} title={<>{t('ikev2.title')} <VPNStatus running={ikev2?.running} connected={ikev2?.connected} /></>}>
@@ -102,7 +106,7 @@ export default function IKEv2Tab() {
         </FormGrid>
 
         <FormGroup label={t('ikev2.localId')}>
-          <Input value={localId} onChange={(e) => setLocalId(e.target.value)} placeholder={t('ikev2.localIdHint')} />
+          <Input value={localId} onChange={(e) => setLocalId(e.target.value)} placeholder={t(ownCert ? 'ikev2.localIdCertHint' : 'ikev2.localIdHint')} />
         </FormGroup>
 
         <FormGroup label={t('ikev2.pool')} required>
@@ -122,7 +126,7 @@ export default function IKEv2Tab() {
             <FormGroup label={t('ikev2.cert')} required>
               <Select value={certId} onChange={(e) => setCertId(e.target.value)} options={certOptions} />
             </FormGroup>
-            <Hint>{t('ikev2.certDesc')}</Hint>
+            <Hint>{t(ownCert ? 'ikev2.certOwnDesc' : 'ikev2.certDesc')}</Hint>
           </>
         ) : (
           <>

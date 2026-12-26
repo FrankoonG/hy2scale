@@ -123,6 +123,9 @@ Every change is marked `hy2scale P<n>` in the source.
     before the server's keys are sent, and used for sending once the client
     has acknowledged them (`Channel.WaitAcked`); the previous key still
     decrypts until the next renegotiation.
+- **P20 — renewed server certificate.** `GetCertificate` on the IKEv2 server
+  config gives the certificate for each authentication, so a renewed one is
+  used without restarting the server; established sessions stay.
 
 ## Updating
 

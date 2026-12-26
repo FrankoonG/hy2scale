@@ -59,9 +59,12 @@ type ServerConfig struct {
 	// certificate (RFC 7427 digital signature) instead of the PSK. ClientCAFile
 	// is a PEM bundle enabling client certificate authentication; a client whose
 	// certificate chains to it may authenticate without the PSK.
-	CertFile     string
-	KeyFile      string
-	ClientCAFile string
+	CertFile string
+	KeyFile  string
+	// GetCertificate, if set, gives the certificate for each authentication
+	// (nil: the last one), so a renewed one needs no restart. (hy2scale P20)
+	GetCertificate func() *tls.Certificate
+	ClientCAFile   string
 
 	// TCP additionally accepts RFC 8229/9329 TCP-encapsulated IKE and ESP on TCP
 	// port 4500, for clients whose network blocks UDP. It is additive: the UDP
@@ -237,6 +240,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		LocalID:                parseIdentity(cfg.LocalID),
 		PublicIP:               cfg.PublicIP,
 		ServerCert:             serverCert,
+		GetServerCert:          cfg.GetCertificate,
 		ClientCAs:              clientCAs,
 		IPTFS:                  cfg.IPTFS,
 		RequirePostQuantum:     cfg.PostQuantumOnly,

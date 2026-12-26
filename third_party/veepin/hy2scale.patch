@@ -1,6 +1,6 @@
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/credential.go b/dataplane/credential.go
 --- a/dataplane/credential.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/credential.go	2026-12-07 23:49:42.485632000 +1100
++++ b/dataplane/credential.go	2026-12-26 18:53:55.660861200 +1100
 @@ -0,0 +1,9 @@
 +package dataplane
 +
@@ -13,7 +13,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/cred
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/device.go b/dataplane/device.go
 --- a/dataplane/device.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/device.go	2026-12-07 23:49:42.487778400 +1100
++++ b/dataplane/device.go	2026-12-26 18:53:55.663668600 +1100
 @@ -0,0 +1,21 @@
 +package dataplane
 +
@@ -37,8 +37,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/devi
 +
 +var _ Device = (*TUN)(nil)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pktconn_linux.go b/dataplane/pktconn_linux.go
---- a/dataplane/pktconn_linux.go	2026-12-07 23:49:41.242231800 +1100
-+++ b/dataplane/pktconn_linux.go	2026-12-07 23:49:42.518469000 +1100
+--- a/dataplane/pktconn_linux.go	2026-12-26 18:54:01.225879800 +1100
++++ b/dataplane/pktconn_linux.go	2026-12-26 18:53:55.704971000 +1100
 @@ -57,6 +57,8 @@
  // It is a drop-in for the subset of *net.UDPConn these servers use.
  type PacketConn struct {
@@ -152,8 +152,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pktc
  func (p *PacketConn) remember(from *net.UDPAddr, local netip.Addr) {
  	ap, ok := addrPortOf(from)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pump.go b/dataplane/pump.go
---- a/dataplane/pump.go	2026-12-07 23:49:41.267086200 +1100
-+++ b/dataplane/pump.go	2026-12-07 23:49:42.554059100 +1100
+--- a/dataplane/pump.go	2026-12-26 18:54:01.248118400 +1100
++++ b/dataplane/pump.go	2026-12-26 18:53:55.735827700 +1100
 @@ -715,6 +715,10 @@
  		p.runVnet()
  		return
@@ -238,7 +238,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/pump
  // it. Packets that are neither IPv4 nor IPv6, and packets matching no route, are
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/virtual.go b/dataplane/virtual.go
 --- a/dataplane/virtual.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/dataplane/virtual.go	2026-12-07 23:49:42.639547700 +1100
++++ b/dataplane/virtual.go	2026-12-26 18:53:55.832876600 +1100
 @@ -0,0 +1,74 @@
 +package dataplane
 +
@@ -315,9 +315,25 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/dataplane/virt
 +	return n, from, err
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.go b/ikev2/server.go
---- a/ikev2/server.go	2026-12-07 23:49:41.372217300 +1100
-+++ b/ikev2/server.go	2026-12-07 23:49:42.663673100 +1100
-@@ -95,6 +95,20 @@
+--- a/ikev2/server.go	2026-12-26 18:54:01.270752900 +1100
++++ b/ikev2/server.go	2026-12-26 18:53:55.908028100 +1100
+@@ -59,9 +59,12 @@
+ 	// certificate (RFC 7427 digital signature) instead of the PSK. ClientCAFile
+ 	// is a PEM bundle enabling client certificate authentication; a client whose
+ 	// certificate chains to it may authenticate without the PSK.
+-	CertFile     string
+-	KeyFile      string
+-	ClientCAFile string
++	CertFile string
++	KeyFile  string
++	// GetCertificate, if set, gives the certificate for each authentication
++	// (nil: the last one), so a renewed one needs no restart. (hy2scale P20)
++	GetCertificate func() *tls.Certificate
++	ClientCAFile   string
+ 
+ 	// TCP additionally accepts RFC 8229/9329 TCP-encapsulated IKE and ESP on TCP
+ 	// port 4500, for clients whose network blocks UDP. It is additive: the UDP
+@@ -95,6 +98,20 @@
  	// Logger receives progress logs; nil discards them.
  	Logger *slog.Logger
  
@@ -338,7 +354,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  	// PostQuantumOnly requires a post-quantum key exchange (ML-KEM-768 over
  	// RFC 9370) AND post-quantum authentication, refusing anything less rather
  	// than negotiating down. It is what the pq-ikev2 registry name sets.
-@@ -118,7 +132,7 @@
+@@ -118,7 +135,7 @@
  type Server struct {
  	ike   *ike.Server
  	pump  *dataplane.Pump
@@ -347,7 +363,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  	pool  *dataplane.AddrPool
  	pool6 *dataplane.AddrPool6 // always set: Pool6 defaults, so every server is dual-stack
  
-@@ -194,15 +208,25 @@
+@@ -194,15 +211,25 @@
  		if lerr != nil {
  			return nil, fmt.Errorf("ikev2: loading EAP users: %w", lerr)
  		}
@@ -377,7 +393,14 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  	}
  
  	srv, err := ike.NewServer(ike.Config{
-@@ -219,6 +243,8 @@
+@@ -213,12 +240,15 @@
+ 		LocalID:                parseIdentity(cfg.LocalID),
+ 		PublicIP:               cfg.PublicIP,
+ 		ServerCert:             serverCert,
++		GetServerCert:          cfg.GetCertificate,
+ 		ClientCAs:              clientCAs,
+ 		IPTFS:                  cfg.IPTFS,
+ 		RequirePostQuantum:     cfg.PostQuantumOnly,
  		RequirePostQuantumAuth: cfg.PostQuantumOnly,
  		IPTFSRate:              cfg.IPTFSRate,
  		TCP:                    cfg.TCP,
@@ -386,7 +409,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  		Logger:                 logger,
  		AssignAddr: func(want ike.AddressRequest) (ike.Assignment, error) {
  			var a ike.Assignment
-@@ -268,7 +294,9 @@
+@@ -268,7 +298,9 @@
  		pump.SetShaper(dataplane.NewShaper(dataplane.ShapeConfig{Bytes: cfg.Shape}))
  		logger.Printf("ikev2: downstream shaping on, %d bytes per flow", cfg.Shape)
  	}
@@ -399,7 +422,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/ikev2/server.g
  		ike: srv, pump: pump, tun: tun,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/cryptoutil/modp_more.go b/internal/cryptoutil/modp_more.go
 --- a/internal/cryptoutil/modp_more.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/cryptoutil/modp_more.go	2026-12-07 23:49:42.720299700 +1100
++++ b/internal/cryptoutil/modp_more.go	2026-12-26 18:53:55.978197600 +1100
 @@ -0,0 +1,73 @@
 +package cryptoutil
 +
@@ -475,8 +498,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/crypt
 +		"93B4EA988D8FDDC186FFB7DC90A6C08F4DF435C934063199"+
 +		"FFFFFFFFFFFFFFFF", 16)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/aggressive.go b/internal/ikev1/aggressive.go
---- a/internal/ikev1/aggressive.go	2026-12-07 23:49:41.434262800 +1100
-+++ b/internal/ikev1/aggressive.go	2026-12-07 23:49:42.726886800 +1100
+--- a/internal/ikev1/aggressive.go	2026-12-26 18:54:01.292394300 +1100
++++ b/internal/ikev1/aggressive.go	2026-12-26 18:53:55.987238000 +1100
 @@ -282,10 +282,16 @@
  	case s.cfg.ModeCfg:
  		s.xauthDone = true
@@ -495,8 +518,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	}
  }
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/const.go b/internal/ikev1/const.go
---- a/internal/ikev1/const.go	2026-12-07 23:49:41.449658700 +1100
-+++ b/internal/ikev1/const.go	2026-12-07 23:49:42.744456300 +1100
+--- a/internal/ikev1/const.go	2026-12-26 18:54:01.310759400 +1100
++++ b/internal/ikev1/const.go	2026-12-26 18:53:56.007171400 +1100
 @@ -77,8 +77,9 @@
  
  // ESP transform IDs (RFC 2407 section 4.4.4).
@@ -538,8 +561,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  // ID types (RFC 2407 section 4.6.2.1). ID_KEY_ID is an opaque octet string,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/crypto.go b/internal/ikev1/crypto.go
---- a/internal/ikev1/crypto.go	2026-12-07 23:49:41.464345800 +1100
-+++ b/internal/ikev1/crypto.go	2026-12-07 23:49:42.746651400 +1100
+--- a/internal/ikev1/crypto.go	2026-12-26 18:54:01.314648200 +1100
++++ b/internal/ikev1/crypto.go	2026-12-26 18:53:56.010813200 +1100
 @@ -3,8 +3,10 @@
  import (
  	"crypto/aes"
@@ -583,8 +606,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		return nil, fmt.Errorf("ikev1: unsupported hash %d", id)
  	}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/exchange.go b/internal/ikev1/exchange.go
---- a/internal/ikev1/exchange.go	2026-12-07 23:49:41.480825700 +1100
-+++ b/internal/ikev1/exchange.go	2026-12-07 23:49:42.751296400 +1100
+--- a/internal/ikev1/exchange.go	2026-12-26 18:54:01.318009400 +1100
++++ b/internal/ikev1/exchange.go	2026-12-26 18:53:56.017450100 +1100
 @@ -7,10 +7,7 @@
  // integKeyLen returns the HMAC key length in octets for an ESP integrity
  // transform.
@@ -735,8 +758,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
 +	return nil
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/helpers.go b/internal/ikev1/helpers.go
---- a/internal/ikev1/helpers.go	2026-12-07 23:49:41.500048100 +1100
-+++ b/internal/ikev1/helpers.go	2026-12-07 23:49:42.769801800 +1100
+--- a/internal/ikev1/helpers.go	2026-12-26 18:54:01.337059900 +1100
++++ b/internal/ikev1/helpers.go	2026-12-26 18:53:56.037575400 +1100
 @@ -73,12 +73,33 @@
  // finish derives the ESP keying material for both directions and reports the SA
  // to the handler.
@@ -888,8 +911,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  
  // phase2Selectors are the traffic selectors Quick Mode names, local first.
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/keymat.go b/internal/ikev1/keymat.go
---- a/internal/ikev1/keymat.go	2026-12-07 23:49:41.521460400 +1100
-+++ b/internal/ikev1/keymat.go	2026-12-07 23:49:42.789808900 +1100
+--- a/internal/ikev1/keymat.go	2026-12-26 18:54:01.340411600 +1100
++++ b/internal/ikev1/keymat.go	2026-12-26 18:53:56.063069800 +1100
 @@ -95,8 +95,11 @@
  //
  // It returns n octets, from which the caller slices the encryption then the
@@ -905,8 +928,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	out := append([]byte(nil), block...)
  	for len(out) < n {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/sa.go b/internal/ikev1/sa.go
---- a/internal/ikev1/sa.go	2026-12-07 23:49:41.542486900 +1100
-+++ b/internal/ikev1/sa.go	2026-12-07 23:49:42.798618200 +1100
+--- a/internal/ikev1/sa.go	2026-12-26 18:54:01.344188900 +1100
++++ b/internal/ikev1/sa.go	2026-12-26 18:53:56.092263700 +1100
 @@ -15,6 +15,10 @@
  	group       uint16 // groupMODP2048 / groupMODP1024
  	auth        uint16 // authPSK
@@ -1049,8 +1072,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  		basicAttr(ipsecAttrEncapMode, p.encap),
  		basicAttr(ipsecAttrAuthAlg, p.authAlg),
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/session.go b/internal/ikev1/session.go
---- a/internal/ikev1/session.go	2026-12-07 23:49:41.559174500 +1100
-+++ b/internal/ikev1/session.go	2026-12-07 23:49:42.815635200 +1100
+--- a/internal/ikev1/session.go	2026-12-26 18:54:01.347908600 +1100
++++ b/internal/ikev1/session.go	2026-12-26 18:53:56.115729000 +1100
 @@ -130,6 +130,14 @@
  	Failed(error)
  }
@@ -1170,7 +1193,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
  	return s.cfg.Send(msg, s.floated)
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1/suites.go b/internal/ikev1/suites.go
 --- a/internal/ikev1/suites.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ikev1/suites.go	2026-12-07 23:49:42.833041500 +1100
++++ b/internal/ikev1/suites.go	2026-12-26 18:53:56.141298300 +1100
 @@ -0,0 +1,133 @@
 +package ikev1
 +
@@ -1306,8 +1329,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev1
 +	return b.String()
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/eap/packet.go b/internal/ikev2/eap/packet.go
---- a/internal/ikev2/eap/packet.go	2026-12-07 23:49:41.614960000 +1100
-+++ b/internal/ikev2/eap/packet.go	2026-12-07 23:49:42.874213800 +1100
+--- a/internal/ikev2/eap/packet.go	2026-12-26 18:54:01.368316800 +1100
++++ b/internal/ikev2/eap/packet.go	2026-12-26 18:53:56.209674300 +1100
 @@ -1,6 +1,7 @@
  package eap
  
@@ -1331,8 +1354,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
 +	return "E=691 R=0 C=" + upperHex(c[:]) + " V=3 M=Authentication failed"
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/eap/server.go b/internal/ikev2/eap/server.go
---- a/internal/ikev2/eap/server.go	2026-12-07 23:49:41.628258800 +1100
-+++ b/internal/ikev2/eap/server.go	2026-12-07 23:49:42.876710800 +1100
+--- a/internal/ikev2/eap/server.go	2026-12-26 18:54:01.371673200 +1100
++++ b/internal/ikev2/eap/server.go	2026-12-26 18:53:56.213056600 +1100
 @@ -4,18 +4,20 @@
  	"crypto/rand"
  	"crypto/subtle"
@@ -1409,8 +1432,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	}
  	s.state = stateSuccessSent
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/child_info.go b/internal/ikev2/ike/child_info.go
---- a/internal/ikev2/ike/child_info.go	2026-12-07 23:49:41.699056500 +1100
-+++ b/internal/ikev2/ike/child_info.go	2026-12-07 23:49:42.936630200 +1100
+--- a/internal/ikev2/ike/child_info.go	2026-12-26 18:54:01.374742300 +1100
++++ b/internal/ikev2/ike/child_info.go	2026-12-26 18:53:56.307268000 +1100
 @@ -87,6 +87,7 @@
  	newSA.ClientIP6 = sa.ClientIP6
  	newSA.assigned = sa.assigned
@@ -1428,8 +1451,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  	// Response under the OLD SA: SA (accepted proposal carrying our new
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/datapath.go b/internal/ikev2/ike/datapath.go
---- a/internal/ikev2/ike/datapath.go	2026-12-07 23:49:41.743063200 +1100
-+++ b/internal/ikev2/ike/datapath.go	2026-12-07 23:49:42.979740700 +1100
+--- a/internal/ikev2/ike/datapath.go	2026-12-26 18:54:01.393815300 +1100
++++ b/internal/ikev2/ike/datapath.go	2026-12-26 18:53:56.360254000 +1100
 @@ -256,8 +256,15 @@
  	// not the espTunnel inside it: Pump.RemoveTunnel matches by identity, so
  	// removing the inner one would leave the wrapper routing packets forever.
@@ -1467,18 +1490,46 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  }
  
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/ike_auth.go b/internal/ikev2/ike/ike_auth.go
---- a/internal/ikev2/ike/ike_auth.go	2026-12-07 23:49:41.779304300 +1100
-+++ b/internal/ikev2/ike/ike_auth.go	2026-12-07 23:49:43.016868700 +1100
+--- a/internal/ikev2/ike/ike_auth.go	2026-12-26 18:54:01.413762800 +1100
++++ b/internal/ikev2/ike/ike_auth.go	2026-12-26 18:53:56.428109900 +1100
 @@ -61,7 +61,7 @@
  			s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
  			return
  		}
 -		if len(s.cfg.PSK) == 0 {
-+		if len(s.cfg.PSK) == 0 && s.serverCred == nil {
++		if len(s.cfg.PSK) == 0 && s.credential() == nil {
  			// The server's own AUTH in an EAP exchange is PSK-keyed (see
  			// handleEAPStart). With no PSK that AUTH would be prf("", ...),
  			// which anyone can compute, so an EAP client would have no way
-@@ -197,9 +197,26 @@
+@@ -126,7 +126,8 @@
+ // signature over the initiator's signed octets, then sign our own AUTH with the
+ // server certificate and return it with our chain and the Child SA.
+ func (s *Server) handleCertAuth(sa *IKESA, hdr payload.Header, inners []payload.RawPayload, auth payload.AuthPayload, remote *net.UDPAddr) {
+-	if s.cfg.ClientCAs == nil || s.serverCred == nil {
++	cred := s.credential() // hy2scale P20
++	if s.cfg.ClientCAs == nil || cred == nil {
+ 		s.log.Printf("ikev2: %s offered certificate auth but the server is not configured for it", remote)
+ 		s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
+ 		return
+@@ -173,7 +174,7 @@
+ 	// Our AUTH: sign ResponderSAInit | {Intermediate} | Ni | prf(SK_pr, IDr') with the server key.
+ 	localIDBody := idPayloadBody(s.cfg.LocalID)
+ 	respOctets := AuthOctets(sa.Suite.PRF, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
+-	method, authData, err := signAuth(s.serverCred, respOctets, sa.peerSigHashes)
++	method, authData, err := signAuth(cred, respOctets, sa.peerSigHashes)
+ 	if err != nil {
+ 		s.log.Printf("ikev2: signing server AUTH for %s: %v", remote, err)
+ 		s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
+@@ -182,7 +183,7 @@
+ 
+ 	b := payload.NewBuilder()
+ 	b.Add(payload.TypeIDr, false, localIDBody)
+-	for _, der := range s.serverCred.chain {
++	for _, der := range cred.chain {
+ 		b.Add(payload.TypeCERT, false, payload.MarshalCert(payload.CertPayload{
+ 			Encoding: payload.CertX509Signature, Data: der,
+ 		}))
+@@ -197,9 +198,26 @@
  // deferred until EAP completes.
  func (s *Server) handleEAPStart(sa *IKESA, hdr payload.Header, inners []payload.RawPayload, remote *net.UDPAddr) {
  	// Our AUTH uses PSK (the server authenticates itself with the PSK even when
@@ -1490,16 +1541,16 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
 -	ourAuth := computePSKAuth(sa.Suite.PRF, s.cfg.PSK, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
 +	var ourAuthPay payload.AuthPayload
 +	var certPays [][]byte
-+	if s.serverCred != nil {
++	if cred := s.credential(); cred != nil {
 +		respOctets := AuthOctets(sa.Suite.PRF, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
-+		method, authData, serr := signAuth(s.serverCred, respOctets, sa.peerSigHashes)
++		method, authData, serr := signAuth(cred, respOctets, sa.peerSigHashes)
 +		if serr != nil {
 +			s.log.Printf("ikev2: signing server AUTH for %s: %v", remote, serr)
 +			s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
 +			return
 +		}
 +		ourAuthPay = payload.AuthPayload{Method: method, Data: authData}
-+		certPays = s.serverCred.chain
++		certPays = cred.chain
 +	} else {
 +		ourAuth := computePSKAuth(sa.Suite.PRF, s.cfg.PSK, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
 +		ourAuthPay = payload.AuthPayload{Method: payload.AuthSharedKeyMIC, Data: ourAuth}
@@ -1507,7 +1558,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  	// Start EAP-MSCHAPv2.
  	srv := eap.NewServer(s.cfg.EAPCredentials, s.cfg.EAPServerName)
-@@ -227,9 +244,12 @@
+@@ -227,9 +245,12 @@
  
  	b := payload.NewBuilder()
  	b.Add(payload.TypeIDr, false, localIDBody)
@@ -1523,7 +1574,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	b.Add(payload.TypeEAP, false, challenge.Marshal())
  
  	sa.RecvMsgID = hdr.MessageID + 1
-@@ -441,6 +461,7 @@
+@@ -441,6 +462,7 @@
  			s.cfg.OnChildSA(sa, respChild)
  		}
  	}
@@ -1532,8 +1583,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  
  // narrowTSiToAssignment rewrites the initiator's proposed TSi to name exactly
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/peers.go b/internal/ikev2/ike/peers.go
---- a/internal/ikev2/ike/peers.go	2026-12-07 23:49:41.848659400 +1100
-+++ b/internal/ikev2/ike/peers.go	2026-12-07 23:49:43.059714100 +1100
+--- a/internal/ikev2/ike/peers.go	2026-12-26 18:54:01.432670700 +1100
++++ b/internal/ikev2/ike/peers.go	2026-12-26 18:53:56.494976200 +1100
 @@ -66,7 +66,7 @@
  		sa.mu.Lock()
  		for _, child := range sa.Children {
@@ -1543,9 +1594,21 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  				Address:    peerAddress(child),
  				LastActive: sa.lastSeen,
  			}
+diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/sa_init.go b/internal/ikev2/ike/sa_init.go
+--- a/internal/ikev2/ike/sa_init.go	2026-12-26 18:53:59.788040500 +1100
++++ b/internal/ikev2/ike/sa_init.go	2026-12-26 18:53:56.526694200 +1100
+@@ -190,7 +190,7 @@
+ 	// hashes and ask for a certificate (an empty CERTREQ = "any CA I trust"), so
+ 	// a certificate-capable initiator sends its chain and signs a Digital
+ 	// Signature. Harmless to a PSK/EAP client, which ignores both.
+-	if s.serverCred != nil || s.cfg.ClientCAs != nil {
++	if s.credential() != nil || s.cfg.ClientCAs != nil {
+ 		addSigHashNotify(b)
+ 		b.Add(payload.TypeCERTREQ, false, payload.MarshalCertReq(payload.CertReqPayload{
+ 			Encoding: payload.CertX509Signature,
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2/ike/server.go b/internal/ikev2/ike/server.go
---- a/internal/ikev2/ike/server.go	2026-12-07 23:49:41.904446200 +1100
-+++ b/internal/ikev2/ike/server.go	2026-12-07 23:49:43.102273300 +1100
+--- a/internal/ikev2/ike/server.go	2026-12-26 18:54:01.449597500 +1100
++++ b/internal/ikev2/ike/server.go	2026-12-26 18:53:56.554680200 +1100
 @@ -5,6 +5,7 @@
  	"crypto/x509"
  	"fmt"
@@ -1554,7 +1617,18 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	"os"
  	"strconv"
  	"sync"
-@@ -106,6 +107,14 @@
+@@ -34,6 +35,10 @@
+ 	// certificate-authenticating clients, and its subject/SANs should match
+ 	// LocalID so a peer's identity check passes.
+ 	ServerCert *tls.Certificate
++	// GetServerCert, if set, gives the certificate for each authentication in
++	// place of ServerCert (still needed at start), so a renewed one is used
++	// without a restart; nil keeps the last one. (hy2scale P20)
++	GetServerCert func() *tls.Certificate
+ 	// ClientCAs, if set, enables certificate authentication for clients and is
+ 	// the trust anchor their certificates must chain to.
+ 	ClientCAs *x509.CertPool
+@@ -106,6 +111,14 @@
  	// ReleaseAddr, if set, reclaims the assignment when the SA is torn down.
  	ReleaseAddr func(Assignment)
  
@@ -1569,7 +1643,42 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	// IPTFSRate, when positive, makes every AGGFRAG Child SA transmit at that
  	// many bytes per second regardless of load. It is the traffic-flow
  	// confidentiality half of RFC 9347 and it costs that bandwidth
-@@ -201,11 +210,21 @@
+@@ -151,6 +164,8 @@
+ 	// serverCred is the certificate credential the server signs its AUTH with
+ 	// when a client authenticates by certificate (built from cfg.ServerCert).
+ 	serverCred *certCredential
++	gotCert    *tls.Certificate // what serverCred was made from (hy2scale P20)
++	credMu     sync.Mutex
+ 
+ 	mu       sync.RWMutex
+ 	byRSPI   map[uint64]*IKESA
+@@ -158,6 +173,25 @@
+ 	closing  bool
+ }
+ 
++// credential is the certificate credential to authenticate with now, nil
++// without one. (hy2scale P20)
++func (s *Server) credential() *certCredential {
++	s.credMu.Lock()
++	defer s.credMu.Unlock()
++	if s.serverCred == nil || s.cfg.GetServerCert == nil {
++		return s.serverCred
++	}
++	if c := s.cfg.GetServerCert(); c != nil && c != s.gotCert {
++		s.gotCert = c
++		if cred, err := credentialFromTLS(c); err != nil {
++			s.log.Warnf("ike: renewed server certificate: %v", err)
++		} else {
++			s.serverCred = cred
++		}
++	}
++	return s.serverCred
++}
++
+ // NewServer creates a server from cfg.
+ func NewServer(cfg Config) (*Server, error) {
+ 	if len(cfg.PSK) == 0 && cfg.ServerCert == nil {
+@@ -201,11 +235,21 @@
  	if ip == nil {
  		return nil, fmt.Errorf("ike: invalid ListenIP %q", cfg.ListenIP)
  	}
@@ -1593,7 +1702,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  	if err != nil {
  		c500.Close()
  		return nil, fmt.Errorf("ike: bind :%d: %w", cfg.Port4500, err)
-@@ -221,8 +240,8 @@
+@@ -221,8 +265,8 @@
  		byRemote:   make(map[string]*IKESA),
  	}
  	s.tr = &transport{
@@ -1604,7 +1713,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  		onESP:      s.handleESP,
  		onESPBatch: s.handleESPBatch,
  	}
-@@ -375,6 +394,14 @@
+@@ -375,6 +419,14 @@
  	s.cfg.DataPath = dp
  }
  
@@ -1619,7 +1728,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  // SendESP transmits an encapsulated ESP datagram to a peer on the NAT-T socket.
  // It matches the dataplane.Sender signature so a Pump can send through the
  // server's own socket. In this userspace build ESP always rides UDP port 4500,
-@@ -467,11 +494,40 @@
+@@ -467,11 +519,40 @@
  	if sa.RemoteAddr != nil && s.byRemote[sa.RemoteAddr.String()] == sa {
  		delete(s.byRemote, sa.RemoteAddr.String())
  	}
@@ -1661,8 +1770,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ikev2
  // exchange. on4500 indicates the message arrived on the NAT-T port.
  func (s *Server) handlePacket(pkt []byte, remote *net.UDPAddr, on4500 bool) {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/client.go b/internal/l2tp/client.go
---- a/internal/l2tp/client.go	2026-12-07 23:49:42.004710600 +1100
-+++ b/internal/l2tp/client.go	2026-12-07 23:49:43.209513600 +1100
+--- a/internal/l2tp/client.go	2026-12-26 18:54:01.467575100 +1100
++++ b/internal/l2tp/client.go	2026-12-26 18:53:56.726707900 +1100
 @@ -249,7 +249,7 @@
  	if err != nil || nh != ipProtoUDP {
  		return
@@ -1682,8 +1791,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  		return err
  	}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/ipsec.go b/internal/l2tp/ipsec.go
---- a/internal/l2tp/ipsec.go	2026-12-07 23:49:42.021710400 +1100
-+++ b/internal/l2tp/ipsec.go	2026-12-07 23:49:43.225962400 +1100
+--- a/internal/l2tp/ipsec.go	2026-12-26 18:54:01.488576200 +1100
++++ b/internal/l2tp/ipsec.go	2026-12-26 18:53:56.750126600 +1100
 @@ -59,10 +59,18 @@
  // wrapUDP prepends the inner UDP header to an L2TP datagram, producing the
  // transport-mode ESP payload. The checksum is left zero: IPv4 UDP permits it,
@@ -1724,8 +1833,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  
  // isIKE reports whether a datagram on the shared NAT-T port is an IKE message
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/server.go b/internal/l2tp/server.go
---- a/internal/l2tp/server.go	2026-12-07 23:49:42.052794100 +1100
-+++ b/internal/l2tp/server.go	2026-12-07 23:49:43.243562600 +1100
+--- a/internal/l2tp/server.go	2026-12-26 18:54:01.509369900 +1100
++++ b/internal/l2tp/server.go	2026-12-26 18:53:56.773793800 +1100
 @@ -1,12 +1,15 @@
  package l2tp
  
@@ -2288,8 +2397,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/l2tp/
  func (h serverPPP) Closed(err error) { h.p.srv.removePeer(h.p, err) }
  
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/mschap/mppe.go b/internal/mschap/mppe.go
---- a/internal/mschap/mppe.go	2026-12-07 23:49:42.091177000 +1100
-+++ b/internal/mschap/mppe.go	2026-12-07 23:49:43.281285600 +1100
+--- a/internal/mschap/mppe.go	2026-12-26 18:54:01.529163000 +1100
++++ b/internal/mschap/mppe.go	2026-12-26 18:53:56.819345000 +1100
 @@ -72,3 +72,14 @@
  	copy(hlak[16:], recv)
  	return hlak
@@ -2306,8 +2415,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/mscha
 +	return send, recv
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openvpn/control/control.go b/internal/openvpn/control/control.go
---- a/internal/openvpn/control/control.go	2026-12-07 23:49:42.129330400 +1100
-+++ b/internal/openvpn/control/control.go	2026-12-07 23:49:43.305829400 +1100
+--- a/internal/openvpn/control/control.go	2026-12-26 18:54:01.547035800 +1100
++++ b/internal/openvpn/control/control.go	2026-12-26 18:53:56.852014300 +1100
 @@ -81,6 +81,11 @@
  	closed    chan struct{}
  	errOnce   sync.Once
@@ -2433,8 +2542,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
  // channel keeps using.
  func (c *Channel) Close() error {
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openvpn/server.go b/internal/openvpn/server.go
---- a/internal/openvpn/server.go	2026-12-07 23:49:42.187309000 +1100
-+++ b/internal/openvpn/server.go	2026-12-07 23:49:43.361048400 +1100
+--- a/internal/openvpn/server.go	2026-12-26 18:54:01.563923600 +1100
++++ b/internal/openvpn/server.go	2026-12-26 18:53:56.929583700 +1100
 @@ -1,11 +1,14 @@
  package openvpn
  
@@ -3582,7 +3691,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/openv
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/ccp_server.go b/internal/ppp/ccp_server.go
 --- a/internal/ppp/ccp_server.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ppp/ccp_server.go	2026-12-07 23:49:43.405832700 +1100
++++ b/internal/ppp/ccp_server.go	2026-12-26 18:53:56.992737400 +1100
 @@ -0,0 +1,284 @@
 +package ppp
 +
@@ -3870,7 +3979,7 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/c
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/mppe.go b/internal/ppp/mppe.go
 --- a/internal/ppp/mppe.go	1970-01-01 11:00:00.000000000 +1100
-+++ b/internal/ppp/mppe.go	2026-12-07 23:49:43.428619100 +1100
++++ b/internal/ppp/mppe.go	2026-12-26 18:53:57.027923200 +1100
 @@ -0,0 +1,157 @@
 +package ppp
 +
@@ -4030,8 +4139,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/m
 +	return plain, false, true
 +}
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/server.go b/internal/ppp/server.go
---- a/internal/ppp/server.go	2026-12-07 23:49:42.243849200 +1100
-+++ b/internal/ppp/server.go	2026-12-07 23:49:43.432653300 +1100
+--- a/internal/ppp/server.go	2026-12-26 18:54:01.593317200 +1100
++++ b/internal/ppp/server.go	2026-12-26 18:53:57.034745500 +1100
 @@ -6,17 +6,21 @@
  	"fmt"
  	"net"
@@ -4128,8 +4237,8 @@ diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/internal/ppp/s
  	s.sendIPCPConfigReq()
  }
 diff -ruN -x go.mod -x go.sum -x LICENSE -x '*.md' -x '*.patch' a/l2tp/server.go b/l2tp/server.go
---- a/l2tp/server.go	2026-12-07 23:49:42.309155600 +1100
-+++ b/l2tp/server.go	2026-12-07 23:49:43.501639800 +1100
+--- a/l2tp/server.go	2026-12-26 18:54:01.612947200 +1100
++++ b/l2tp/server.go	2026-12-26 18:53:57.125440100 +1100
 @@ -4,6 +4,7 @@
  	"fmt"
  	"log/slog"

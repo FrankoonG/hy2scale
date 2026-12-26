@@ -61,7 +61,7 @@ func (s *Server) handleIKEAuth(sa *IKESA, hdr payload.Header, inners []payload.R
 			s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
 			return
 		}
-		if len(s.cfg.PSK) == 0 && s.serverCred == nil {
+		if len(s.cfg.PSK) == 0 && s.credential() == nil {
 			// The server's own AUTH in an EAP exchange is PSK-keyed (see
 			// handleEAPStart). With no PSK that AUTH would be prf("", ...),
 			// which anyone can compute, so an EAP client would have no way
@@ -126,7 +126,8 @@ func (s *Server) handleIKEAuth(sa *IKESA, hdr payload.Header, inners []payload.R
 // signature over the initiator's signed octets, then sign our own AUTH with the
 // server certificate and return it with our chain and the Child SA.
 func (s *Server) handleCertAuth(sa *IKESA, hdr payload.Header, inners []payload.RawPayload, auth payload.AuthPayload, remote *net.UDPAddr) {
-	if s.cfg.ClientCAs == nil || s.serverCred == nil {
+	cred := s.credential() // hy2scale P20
+	if s.cfg.ClientCAs == nil || cred == nil {
 		s.log.Printf("ikev2: %s offered certificate auth but the server is not configured for it", remote)
 		s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
 		return
@@ -173,7 +174,7 @@ func (s *Server) handleCertAuth(sa *IKESA, hdr payload.Header, inners []payload.
 	// Our AUTH: sign ResponderSAInit | {Intermediate} | Ni | prf(SK_pr, IDr') with the server key.
 	localIDBody := idPayloadBody(s.cfg.LocalID)
 	respOctets := AuthOctets(sa.Suite.PRF, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
-	method, authData, err := signAuth(s.serverCred, respOctets, sa.peerSigHashes)
+	method, authData, err := signAuth(cred, respOctets, sa.peerSigHashes)
 	if err != nil {
 		s.log.Printf("ikev2: signing server AUTH for %s: %v", remote, err)
 		s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
@@ -182,7 +183,7 @@ func (s *Server) handleCertAuth(sa *IKESA, hdr payload.Header, inners []payload.
 
 	b := payload.NewBuilder()
 	b.Add(payload.TypeIDr, false, localIDBody)
-	for _, der := range s.serverCred.chain {
+	for _, der := range cred.chain {
 		b.Add(payload.TypeCERT, false, payload.MarshalCert(payload.CertPayload{
 			Encoding: payload.CertX509Signature, Data: der,
 		}))
@@ -203,16 +204,16 @@ func (s *Server) handleEAPStart(sa *IKESA, hdr payload.Header, inners []payload.
 	localIDBody := idPayloadBody(s.cfg.LocalID)
 	var ourAuthPay payload.AuthPayload
 	var certPays [][]byte
-	if s.serverCred != nil {
+	if cred := s.credential(); cred != nil {
 		respOctets := AuthOctets(sa.Suite.PRF, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
-		method, authData, serr := signAuth(s.serverCred, respOctets, sa.peerSigHashes)
+		method, authData, serr := signAuth(cred, respOctets, sa.peerSigHashes)
 		if serr != nil {
 			s.log.Printf("ikev2: signing server AUTH for %s: %v", remote, serr)
 			s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
 			return
 		}
 		ourAuthPay = payload.AuthPayload{Method: method, Data: authData}
-		certPays = s.serverCred.chain
+		certPays = cred.chain
 	} else {
 		ourAuth := computePSKAuth(sa.Suite.PRF, s.cfg.PSK, sa.ResponderSAInit, sa.Ni, sa.Keys.SKpr, localIDBody, sa.intAuth(sa.IKEAuthMsgID))
 		ourAuthPay = payload.AuthPayload{Method: payload.AuthSharedKeyMIC, Data: ourAuth}

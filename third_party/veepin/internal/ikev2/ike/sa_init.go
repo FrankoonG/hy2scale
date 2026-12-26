@@ -190,7 +190,7 @@ func (s *Server) handleIKESAInit(pkt []byte, hdr payload.Header, remote *net.UDP
 	// hashes and ask for a certificate (an empty CERTREQ = "any CA I trust"), so
 	// a certificate-capable initiator sends its chain and signs a Digital
 	// Signature. Harmless to a PSK/EAP client, which ignores both.
-	if s.serverCred != nil || s.cfg.ClientCAs != nil {
+	if s.credential() != nil || s.cfg.ClientCAs != nil {
 		addSigHashNotify(b)
 		b.Add(payload.TypeCERTREQ, false, payload.MarshalCertReq(payload.CertReqPayload{
 			Encoding: payload.CertX509Signature,

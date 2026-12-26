@@ -4,18 +4,22 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"net"
 	"net/netip"
-	"slices"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/policy"
@@ -38,7 +42,7 @@ type IKEv2Config struct {
 	Mode              string   `yaml:"mode" json:"mode"`                                                 // "mschapv2" or "psk"
 	Pool              string   `yaml:"pool" json:"pool"`                                                 // e.g. "10.10.10.1/24"
 	Pool6             string   `yaml:"pool6,omitempty" json:"pool6"`                                     // IPv6 pool, e.g. "fd00:10:10::1/64"; "" = default
-	CertID            string   `yaml:"cert_id" json:"cert_id"`                                           // CA cert ID (mschapv2): the server cert is signed from it
+	CertID            string   `yaml:"cert_id" json:"cert_id"`                                           // mschapv2: a CA the server cert is signed from, or a server cert
 	PSK               string   `yaml:"psk" json:"psk"`                                                   // pre-shared key (psk mode)
 	LocalID           string   `yaml:"local_id" json:"local_id"`                                         // server identity, default = node ID
 	RemoteID          string   `yaml:"remote_id" json:"remote_id"`                                       // unused since 1.4.0
@@ -440,6 +444,96 @@ func (a *App) vpnServerCert(proto, certID, cn string) (certFile, keyFile string,
 	return certFile, keyFile, nil
 }
 
+// ikev2LocalID is the identity the IKEv2 server presents: the configured one,
+// else the first name of a server certificate, else the node ID.
+func (a *App) ikev2LocalID(cfg IKEv2Config) string {
+	if cfg.LocalID != "" {
+		return cfg.LocalID
+	}
+	if cfg.Mode == "mschapv2" {
+		if leaf := a.ikev2Leaf(cfg.CertID); leaf != nil {
+			for _, name := range leaf.DNSNames {
+				if !strings.Contains(name, "*") {
+					return name
+				}
+			}
+		}
+	}
+	return a.store.Get().NodeID
+}
+
+// ikev2Leaf is certificate certID when it is a server certificate the IKEv2
+// server presents as it is; nil for a CA, which signs one (vpnServerCert).
+func (a *App) ikev2Leaf(certID string) *x509.Certificate {
+	if certID == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(a.tls.CertPath(certID))
+	if err != nil {
+		return nil
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || leaf.IsCA {
+		return nil
+	}
+	return leaf
+}
+
+// CheckIKEv2Cert reports why the server certificate chosen in cfg cannot
+// serve; nil also for a CA. Clients check that it names the server's identity.
+func (a *App) CheckIKEv2Cert(cfg IKEv2Config) error {
+	if !cfg.Enabled || cfg.Mode != "mschapv2" {
+		return nil
+	}
+	leaf := a.ikev2Leaf(cfg.CertID)
+	if leaf == nil {
+		return nil
+	}
+	if _, err := tls.LoadX509KeyPair(a.tls.CertPath(cfg.CertID), a.tls.KeyPath(cfg.CertID)); err != nil {
+		return fmt.Errorf("certificate %q has no usable private key: %w", cfg.CertID, err)
+	}
+	if time.Now().After(leaf.NotAfter) {
+		return fmt.Errorf("certificate %q expired on %s", cfg.CertID, leaf.NotAfter.Format(time.DateOnly))
+	}
+	if id := a.ikev2LocalID(cfg); leaf.VerifyHostname(id) != nil {
+		names := slices.Clone(leaf.DNSNames)
+		for _, ip := range leaf.IPAddresses {
+			names = append(names, ip.String())
+		}
+		return fmt.Errorf("certificate %q does not name the local ID %q (it names: %s)", cfg.CertID, id, strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// renewingCert gives the certificate in the two files, read again when they
+// changed; nil while they hold no pair (being replaced).
+func renewingCert(certFile, keyFile string) func() *tls.Certificate {
+	var mu sync.Mutex
+	var read [2]time.Time
+	var cert *tls.Certificate
+	return func() *tls.Certificate {
+		ci, err1 := os.Stat(certFile)
+		ki, err2 := os.Stat(keyFile)
+		if err1 != nil || err2 != nil {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if at := [2]time.Time{ci.ModTime(), ki.ModTime()}; cert == nil || at != read {
+			pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+			if err != nil {
+				return nil
+			}
+			cert, read = &pair, at
+		}
+		return cert
+	}
+}
+
 // vpnLogger routes a server's log to the process log: warnings always,
 // progress only in debug mode.
 func vpnLogger(proto string) *slog.Logger {
@@ -488,10 +582,7 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 	if err != nil {
 		return vpnErr("ikev2", err)
 	}
-	localID := cfg.LocalID
-	if localID == "" {
-		localID = a.store.Get().NodeID
-	}
+	localID := a.ikev2LocalID(cfg)
 	sc := ikev2.ServerConfig{
 		LocalID: localID,
 		Pool:    cidr,
@@ -506,11 +597,18 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 		}
 		sc.PSK = cfg.PSK
 	case "mschapv2":
-		certFile, keyFile, err := a.vpnServerCert("ikev2", cfg.CertID, localID)
-		if err != nil {
-			return vpnErr("ikev2", err)
+		if a.ikev2Leaf(cfg.CertID) != nil {
+			if err := a.CheckIKEv2Cert(cfg); err != nil {
+				log.Printf("[ikev2] %v", err) // clients may refuse it
+			}
+			sc.CertFile, sc.KeyFile = a.tls.CertPath(cfg.CertID), a.tls.KeyPath(cfg.CertID)
+			sc.GetCertificate = renewingCert(sc.CertFile, sc.KeyFile)
+		} else {
+			sc.CertFile, sc.KeyFile, err = a.vpnServerCert("ikev2", cfg.CertID, localID)
+			if err != nil {
+				return vpnErr("ikev2", err)
+			}
 		}
-		sc.CertFile, sc.KeyFile = certFile, keyFile
 		sc.EAPLookup = func(name string) ([]dataplane.Credential, bool) { return a.vpnCreds("ikev2", name) }
 	default:
 		return vpnErr("ikev2", fmt.Errorf("unknown mode %q", cfg.Mode))

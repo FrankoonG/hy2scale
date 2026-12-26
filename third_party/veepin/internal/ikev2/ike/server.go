@@ -35,6 +35,10 @@ type Config struct {
 	// certificate-authenticating clients, and its subject/SANs should match
 	// LocalID so a peer's identity check passes.
 	ServerCert *tls.Certificate
+	// GetServerCert, if set, gives the certificate for each authentication in
+	// place of ServerCert (still needed at start), so a renewed one is used
+	// without a restart; nil keeps the last one. (hy2scale P20)
+	GetServerCert func() *tls.Certificate
 	// ClientCAs, if set, enables certificate authentication for clients and is
 	// the trust anchor their certificates must chain to.
 	ClientCAs *x509.CertPool
@@ -160,11 +164,32 @@ type Server struct {
 	// serverCred is the certificate credential the server signs its AUTH with
 	// when a client authenticates by certificate (built from cfg.ServerCert).
 	serverCred *certCredential
+	gotCert    *tls.Certificate // what serverCred was made from (hy2scale P20)
+	credMu     sync.Mutex
 
 	mu       sync.RWMutex
 	byRSPI   map[uint64]*IKESA
 	byRemote map[string]*IKESA
 	closing  bool
+}
+
+// credential is the certificate credential to authenticate with now, nil
+// without one. (hy2scale P20)
+func (s *Server) credential() *certCredential {
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+	if s.serverCred == nil || s.cfg.GetServerCert == nil {
+		return s.serverCred
+	}
+	if c := s.cfg.GetServerCert(); c != nil && c != s.gotCert {
+		s.gotCert = c
+		if cred, err := credentialFromTLS(c); err != nil {
+			s.log.Warnf("ike: renewed server certificate: %v", err)
+		} else {
+			s.serverCred = cred
+		}
+	}
+	return s.serverCred
 }
 
 // NewServer creates a server from cfg.

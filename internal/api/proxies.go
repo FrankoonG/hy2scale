@@ -323,6 +323,10 @@ func (s *Server) updateIKEv2Config(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
+	if err := s.app.CheckIKEv2Cert(ikev2); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
 	s.app.Store().Update(func(c *app.Config) {
 		c.IKEv2 = &ikev2
 	})
