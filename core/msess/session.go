@@ -62,6 +62,9 @@ const (
 	maxCtrl = 4 << 10
 	// dgramCost: what a waiting datagram counts beside its bytes.
 	dgramCost = 32
+	// maxPeerSubflows: subflows of one session here. The peer opens at most
+	// MaxSubflows; the rest are those whose end was not noticed yet.
+	maxPeerSubflows = 64
 )
 
 // ErrAborted is returned after the session was reset by either side.
@@ -552,6 +555,9 @@ func (s *session) attach(conn net.Conn, br *bufio.Reader, id uint32, path string
 		conn.Close()
 		return nil
 	}
+	if s.isServer && len(s.subs) >= maxPeerSubflows {
+		s.dropQuietestLocked()
+	}
 	s.subs = append(s.subs, sf)
 	if s.mode == ModeSelector && s.active == nil && !s.isServer {
 		s.active = sf
@@ -586,6 +592,24 @@ func (s *session) attach(conn net.Conn, br *bufio.Reader, id uint32, path string
 	go sf.readLoop()
 	go sf.writeLoop()
 	return sf
+}
+
+// dropQuietestLocked ends the subflow nothing came over for the longest.
+func (s *session) dropQuietestLocked() {
+	var q *subflow
+	var since time.Time
+	for _, sf := range s.subs {
+		at := sf.lastRx
+		if at.Before(sf.added) {
+			at = sf.added
+		}
+		if q == nil || at.Before(since) {
+			q, since = sf, at
+		}
+	}
+	if q != nil {
+		s.killLocked(q, errors.New("too many subflows"))
+	}
 }
 
 func (sf *subflow) queueCtrl(typ byte, payload []byte) {
