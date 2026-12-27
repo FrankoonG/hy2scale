@@ -17,6 +17,7 @@ type roomSession struct {
 	state, reason string
 	plane         atomic.Pointer[relay] // the session's current plane (node rooms)
 	retiring      sync.Once
+	joined        atomic.Bool // the last attempt to join the room succeeded
 }
 
 // roomDrainMax: how long a node room session of a past epoch lasts while
@@ -66,6 +67,13 @@ func (current *network) betweenEpochsLocked() bool {
 // a member, by the entries it has as well as the saved ones.
 func (current *network) drainsLocked() bool {
 	return current.wantedEnabled && current.rangeConflict == "" && !current.membershipSaveFailed && current.staysLocked(current.device)
+}
+
+// serves: the session already runs in the room target names, by its path. The
+// target's latency is no part of it: measured anew every few seconds, it would
+// end the session each time.
+func (session *roomSession) serves(target RoomTarget) bool {
+	return session.target.NodeID == target.NodeID && session.target.Path == target.Path && session.target.DERP == target.DERP
 }
 
 type rendezvousRoute struct {
@@ -121,12 +129,18 @@ func (manager *Manager) runRooms(current *network) {
 		if (enabled || len(scopes) != 0) && realRooms {
 			visible := provider.Targets()
 			for _, scope := range scopes {
-				lobbyTargets := ChooseRoomTargets(scope.Room, visible, nil, nil)
+				open := make(map[string]string) // this scope's lobbies keep the paths they work on
+				for id, session := range lobbies {
+					if id.room == scope.Room && session.joined.Load() {
+						open[id.node] = session.target.Path
+					}
+				}
+				lobbyTargets := ChooseRoomTargets(scope.Room, visible, nil, open)
 				for _, paths := range [][]string{pins, hints} {
 					if len(paths) == 0 {
 						continue
 					}
-					for _, target := range ChooseRoomTargets(scope.Room, visible, paths, nil) {
+					for _, target := range ChooseRoomTargets(scope.Room, visible, paths, open) {
 						if !containsRoom(lobbyTargets, target.NodeID) {
 							lobbyTargets = append(lobbyTargets, target)
 						}
@@ -199,7 +213,7 @@ func (manager *Manager) runRooms(current *network) {
 			targets = nil
 		}
 		for id, session := range lobbies {
-			if wanted := wantedLobby[id]; wanted == nil || wanted.target != session.target || wanted.rendezvous != session.rendezvous {
+			if wanted := wantedLobby[id]; wanted == nil || !session.serves(wanted.target) || wanted.rendezvous != session.rendezvous {
 				session.stop()
 				delete(lobbies, id)
 			}
@@ -221,7 +235,7 @@ func (manager *Manager) runRooms(current *network) {
 			if between {
 				session.retire(current)
 				delete(sessions, id)
-			} else if target, ok := wanted[id]; !ok || target.Path != session.target.Path || target.DERP != session.target.DERP {
+			} else if target, ok := wanted[id]; !ok || !session.serves(target) {
 				session.stop()
 				delete(sessions, id)
 			} else if wireID.RoomID != session.wireID.RoomID {
@@ -301,6 +315,7 @@ func (manager *Manager) runRoom(ctx context.Context, current *network, session *
 		cancel()
 		current.mu.Lock()
 		session.state, session.reason = RoomFailure(err)
+		session.joined.Store(err == nil)
 		current.mu.Unlock()
 		if err == nil {
 			delay = time.Second
