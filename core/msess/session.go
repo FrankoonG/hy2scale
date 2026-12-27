@@ -52,6 +52,18 @@ var (
 	StreamIdle = 10 * time.Minute
 )
 
+// What a peer may make this end hold beside the bytes counted above. An
+// honest peer stays far below them.
+const (
+	// maxSegments: separate pieces of data waiting for what comes before
+	// them (small ones in a row are joined). Each new one may move them all.
+	maxSegments = 16 << 10
+	// maxCtrl: control frames waiting to be written to one subflow.
+	maxCtrl = 4 << 10
+	// dgramCost: what a waiting datagram counts beside its bytes.
+	dgramCost = 32
+)
+
 // ErrAborted is returned after the session was reset by either side.
 var ErrAborted = errors.New("msess: session aborted")
 
@@ -77,6 +89,7 @@ type subflow struct {
 	conn  net.Conn
 	br    *bufio.Reader
 	ctrl  [][]byte // queued control frames (guarded by s.mu)
+	ackAt int      // where in ctrl the queued ACK is, plus 1 (0 = none)
 	infl  []span   // DATA spans written here and not yet acked
 	txSeq uint32
 	rxSeq uint32
@@ -384,9 +397,9 @@ func (s *session) writeDgramLocked(p []byte) (int, error) {
 		return 0, errors.New("msess: datagram too large")
 	}
 	s.dgOut = append(s.dgOut, append([]byte(nil), p...))
-	s.dgOutBytes += len(p)
+	s.dgOutBytes += len(p) + dgramCost
 	for lim := s.packetLimitLocked(s.heldOut); s.dgOutBytes > lim && len(s.dgOut) > 1; { // no path yet: keep the newest
-		s.dgOutBytes -= len(s.dgOut[0])
+		s.dgOutBytes -= len(s.dgOut[0]) + dgramCost
 		s.dgOut = s.dgOut[1:]
 	}
 	s.accountLocked()
@@ -407,7 +420,7 @@ func (s *session) readDgramLocked(p []byte) (int, error) {
 	}
 	d := s.dgIn[0]
 	s.dgIn = s.dgIn[1:]
-	s.dgInBytes -= len(d)
+	s.dgInBytes -= len(d) + dgramCost
 	s.accountLocked()
 	return copy(p, d), nil
 }
@@ -578,6 +591,20 @@ func (s *session) attach(conn net.Conn, br *bufio.Reader, id uint32, path string
 func (sf *subflow) queueCtrl(typ byte, payload []byte) {
 	b := appendHdr(make([]byte, 0, hdrLen+len(payload)), typ, 0, len(payload))
 	sf.ctrl = append(sf.ctrl, append(b, payload...))
+}
+
+// queueAckLocked queues an ACK in place of one still waiting: the newest
+// says all the older ones do.
+func (sf *subflow) queueAckLocked(p []byte) {
+	if i := sf.ackAt; i > 0 {
+		sf.queueCtrl(fAck, p)
+		last := len(sf.ctrl) - 1
+		sf.ctrl[i-1], sf.ctrl[last] = sf.ctrl[last], nil
+		sf.ctrl = sf.ctrl[:last]
+		return
+	}
+	sf.queueCtrl(fAck, p)
+	sf.ackAt = len(sf.ctrl)
 }
 
 func (sf *subflow) queuePingLocked(now time.Time) {
@@ -847,7 +874,7 @@ func (sf *subflow) writeLoop() {
 					binary.BigEndian.PutUint32(c[2:6], sf.txSeq)
 					out = append(out, c...)
 				}
-				sf.ctrl = sf.ctrl[:0]
+				sf.ctrl, sf.ackAt = sf.ctrl[:0], 0
 				break
 			}
 			if s.dead {
@@ -858,7 +885,7 @@ func (sf *subflow) writeLoop() {
 				if len(s.dgOut) > 0 && s.eligibleLocked(sf) {
 					d := s.dgOut[0]
 					s.dgOut = s.dgOut[1:]
-					s.dgOutBytes -= len(d)
+					s.dgOutBytes -= len(d) + dgramCost
 					s.accountLocked()
 					sf.txSeq++
 					buf = appendHdr(buf[:0], fDgram, sf.txSeq, 4+len(d))
@@ -968,6 +995,9 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		if s.oooBytes > Window+SegmentSize || s.rq.Len() > Window+SegmentSize {
 			return errors.New("receive window exceeded")
 		}
+		if len(s.ooo) > maxSegments {
+			return errors.New("too many pieces out of order")
+		}
 	case fAck:
 		if len(p) < 9 {
 			return errBadFrame
@@ -979,6 +1009,9 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 	case fPing:
 		if len(p) < 12 {
 			return errBadFrame
+		}
+		if len(sf.ctrl) >= maxCtrl {
+			return errors.New("PINGs without reading the answers")
 		}
 		sf.queueCtrl(fPong, append([]byte(nil), p[:12]...))
 		s.cond.Broadcast()
@@ -1013,9 +1046,9 @@ func (s *session) handleFrameLocked(sf *subflow, f frame) error {
 		}
 		s.pathBytes[sf.path] += uint64(len(d))
 		s.dgIn = append(s.dgIn, append([]byte(nil), d...))
-		s.dgInBytes += len(d)
+		s.dgInBytes += len(d) + dgramCost
 		for lim := s.packetLimitLocked(s.heldIn); s.dgInBytes > lim && len(s.dgIn) > 1; {
-			s.dgInBytes -= len(s.dgIn[0])
+			s.dgInBytes -= len(s.dgIn[0]) + dgramCost
 			s.dgIn = s.dgIn[1:]
 		}
 		s.accountLocked()
@@ -1141,6 +1174,20 @@ func (s *session) onDataLocked(off uint64, data []byte) {
 	if i < len(s.ooo) && s.ooo[i].off == off && len(s.ooo[i].data) >= len(data) {
 		return // duplicate
 	}
+	if i > 0 {
+		p := &s.ooo[i-1]
+		pe := p.off + uint64(len(p.data))
+		if pe >= end {
+			return // duplicate
+		}
+		// small pieces in a row become one, so that a sender of small
+		// frames is not taken for one that scatters them (maxSegments)
+		if pe >= off && len(p.data)+int(end-pe) <= SegmentSize {
+			p.data = append(p.data, data[pe-off:]...)
+			s.oooBytes += int(end - pe)
+			return
+		}
+	}
 	seg := oooSeg{off, append([]byte(nil), data...)}
 	if i < len(s.ooo) && s.ooo[i].off == off {
 		s.oooBytes += len(data) - len(s.ooo[i].data)
@@ -1265,12 +1312,12 @@ func (s *session) maybeAckLocked(force bool) {
 	p := binary.BigEndian.AppendUint64(make([]byte, 0, ackExtLen), s.rRead)
 	p = append(p, flags)
 	p = s.appendWindowLocked(p)
-	sf.queueCtrl(fAck, p)
+	sf.queueAckLocked(p)
 	// multi-carrier: the same ACK on a second subflow too, so one path going
 	// silent never holds the sender's window until its death is noticed
 	if s.mode == ModeBond || s.mode == ModeAdaptive {
 		if sf2 := s.ackCarrierLocked(sf); sf2 != nil {
-			sf2.queueCtrl(fAck, p)
+			sf2.queueAckLocked(p)
 		}
 	}
 	s.ackSent, s.ackFlags, s.ackDue, s.reAck = s.rRead, flags, time.Time{}, false
