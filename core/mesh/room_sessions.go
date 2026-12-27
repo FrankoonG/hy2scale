@@ -17,7 +17,20 @@ type roomSession struct {
 	state, reason string
 	plane         atomic.Pointer[relay] // the session's current plane (node rooms)
 	retiring      sync.Once
-	joined        atomic.Bool // the last attempt to join the room succeeded
+	attempt       atomic.Pointer[roomAttempt] // the last one to join the room
+}
+
+// roomAttempt: when a room was last joined, or not for want of a way to it (a
+// refusal came from the room itself: the path to it works).
+type roomAttempt struct {
+	at     time.Time
+	failed bool
+}
+
+// onDeadPath: the session's room cannot be reached by its path.
+func (session *roomSession) onDeadPath() bool {
+	attempt := session.attempt.Load()
+	return attempt != nil && attempt.failed
 }
 
 // roomDrainMax: how long a node room session of a past epoch lasts while
@@ -87,6 +100,7 @@ func (manager *Manager) runRooms(current *network) {
 	sessions := make(map[string]*roomSession)
 	lobbies := make(map[rendezvousRoute]*roomSession)
 	publicRooms := make(map[publicRoute]publicRoom)
+	failures := make(roomPathFailures)
 	var extra string
 	var probe RoomTarget
 	provider, realRooms := coreRoomOf(manager.room)
@@ -128,19 +142,26 @@ func (manager *Manager) runRooms(current *network) {
 		var hasRoomCandidate bool
 		if (enabled || len(scopes) != 0) && realRooms {
 			visible := provider.Targets()
+			failures.forget(now)
+			for _, session := range sessions {
+				failures.note(session, now)
+			}
+			for _, session := range lobbies {
+				failures.note(session, now)
+			}
 			for _, scope := range scopes {
 				open := make(map[string]string) // this scope's lobbies keep the paths they work on
 				for id, session := range lobbies {
-					if id.room == scope.Room && session.joined.Load() {
+					if id.room == scope.Room && !session.onDeadPath() {
 						open[id.node] = session.target.Path
 					}
 				}
-				lobbyTargets := ChooseRoomTargets(scope.Room, visible, nil, open)
+				lobbyTargets := chooseRoomTargets(scope.Room, visible, nil, open, failures.held(now))
 				for _, paths := range [][]string{pins, hints} {
 					if len(paths) == 0 {
 						continue
 					}
-					for _, target := range ChooseRoomTargets(scope.Room, visible, paths, open) {
+					for _, target := range chooseRoomTargets(scope.Room, visible, paths, open, failures.held(now)) {
 						if !containsRoom(lobbyTargets, target.NodeID) {
 							lobbyTargets = append(lobbyTargets, target)
 						}
@@ -153,9 +174,11 @@ func (manager *Manager) runRooms(current *network) {
 			hasRoomCandidate = slices.ContainsFunc(visible, func(target RoomTarget) bool { return target.Gateway || target.DERP })
 			active := make(map[string]string)
 			for id, session := range sessions {
-				active[id] = session.target.Path
+				if !session.onDeadPath() {
+					active[id] = session.target.Path
+				}
 			}
-			targets = ChooseRoomTargets(wireID.RoomID, visible, pins, active)
+			targets = chooseRoomTargets(wireID.RoomID, visible, pins, active, failures.held(now))
 			if len(pins) == 0 {
 				eligible := slices.DeleteFunc(slices.Clone(visible), func(target RoomTarget) bool { return !target.Gateway && !target.DERP })
 				var paths []string
@@ -163,7 +186,7 @@ func (manager *Manager) runRooms(current *network) {
 					paths = append(paths, target.Path)
 				}
 				if len(paths) != 0 {
-					all := ChooseRoomTargets(wireID.RoomID, eligible, paths, active)
+					all := chooseRoomTargets(wireID.RoomID, eligible, paths, active, failures.held(now))
 					current.mu.Lock()
 					for _, candidate := range all {
 						if containsRoom(targets, candidate.NodeID) {
@@ -315,7 +338,7 @@ func (manager *Manager) runRoom(ctx context.Context, current *network, session *
 		cancel()
 		current.mu.Lock()
 		session.state, session.reason = RoomFailure(err)
-		session.joined.Store(err == nil)
+		session.attempt.Store(&roomAttempt{at: time.Now(), failed: err != nil && session.reason == ""})
 		current.mu.Unlock()
 		if err == nil {
 			delay = time.Second

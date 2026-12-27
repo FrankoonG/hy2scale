@@ -60,6 +60,12 @@ func (provider *CoreRoom) join(ctx context.Context, id RoomID, path string) (Mem
 // ChooseRoomTargets ranks NodeIDs independently of latency and aliases. It
 // retains the current path at equal hop count to avoid resetting a live room.
 func ChooseRoomTargets(id RoomID, targets []RoomTarget, pins []string, active map[string]string) []RoomTarget {
+	return chooseRoomTargets(id, targets, pins, active, func(string) bool { return false })
+}
+
+// chooseRoomTargets: a held path (one that failed lately) is taken only when
+// the node has no other; one in use is never held.
+func chooseRoomTargets(id RoomID, targets []RoomTarget, pins []string, active map[string]string, held func(string) bool) []RoomTarget {
 	best := make(map[string]RoomTarget)
 	for _, target := range targets {
 		pinned := slices.Contains(pins, target.Path)
@@ -67,7 +73,9 @@ func ChooseRoomTargets(id RoomID, targets []RoomTarget, pins []string, active ma
 			continue
 		}
 		old, exists := best[target.NodeID]
-		if !exists || betterRoomPath(target, old, active[target.NodeID]) {
+		current := active[target.NodeID]
+		aside, oldAside := target.Path != current && held(target.Path), old.Path != current && held(old.Path)
+		if !exists || aside != oldAside && oldAside || aside == oldAside && betterRoomPath(target, old, current) {
 			best[target.NodeID] = target
 		}
 	}
@@ -85,6 +93,54 @@ func ChooseRoomTargets(id RoomID, targets []RoomTarget, pins []string, active ma
 		result = result[:3]
 	}
 	return result
+}
+
+// How long a path that failed is held: longer each time it fails again at the
+// end of it (going back to it leaves a path that works), afresh once it was
+// good for as long as the longest.
+const (
+	pathHoldMin = 30 * time.Second
+	pathHoldMax = 10 * time.Minute
+)
+
+type roomPathFailure struct {
+	at, until time.Time
+	hold      time.Duration
+}
+
+// roomPathFailures: the paths by which a room could not be reached.
+type roomPathFailures map[string]roomPathFailure
+
+// note takes in the session's last attempt to join its room.
+func (failures roomPathFailures) note(session *roomSession, now time.Time) {
+	attempt := session.attempt.Load()
+	path := session.target.Path
+	known, exists := failures[path]
+	if attempt == nil || exists && !attempt.at.After(known.at) {
+		return
+	}
+	if !attempt.failed {
+		delete(failures, path)
+		return
+	}
+	known.at = attempt.at
+	if !now.Before(known.until) {
+		known.hold = min(max(2*known.hold, pathHoldMin), pathHoldMax)
+		known.until = now.Add(known.hold)
+	}
+	failures[path] = known
+}
+
+func (failures roomPathFailures) forget(now time.Time) {
+	for path, known := range failures {
+		if now.Sub(known.until) > pathHoldMax {
+			delete(failures, path)
+		}
+	}
+}
+
+func (failures roomPathFailures) held(now time.Time) func(string) bool {
+	return func(path string) bool { return now.Before(failures[path].until) }
 }
 
 func roomRank(id RoomID, nodeID string) []byte {
