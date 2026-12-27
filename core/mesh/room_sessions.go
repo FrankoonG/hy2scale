@@ -149,6 +149,7 @@ func (manager *Manager) runRooms(current *network) {
 			for _, session := range lobbies {
 				failures.note(session, now)
 			}
+			failures.outage(visible, now)
 			for _, scope := range scopes {
 				open := make(map[string]string) // this scope's lobbies keep the paths they work on
 				for id, session := range lobbies {
@@ -156,12 +157,12 @@ func (manager *Manager) runRooms(current *network) {
 						open[id.node] = session.target.Path
 					}
 				}
-				lobbyTargets := chooseRoomTargets(scope.Room, visible, nil, open, failures.held(now))
+				lobbyTargets := chooseRoomTargets(scope.Room, visible, nil, open, failures.forLobby(now))
 				for _, paths := range [][]string{pins, hints} {
 					if len(paths) == 0 {
 						continue
 					}
-					for _, target := range chooseRoomTargets(scope.Room, visible, paths, open, failures.held(now)) {
+					for _, target := range chooseRoomTargets(scope.Room, visible, paths, open, failures.forLobby(now)) {
 						if !containsRoom(lobbyTargets, target.NodeID) {
 							lobbyTargets = append(lobbyTargets, target)
 						}
@@ -178,7 +179,7 @@ func (manager *Manager) runRooms(current *network) {
 					active[id] = session.target.Path
 				}
 			}
-			targets = chooseRoomTargets(wireID.RoomID, visible, pins, active, failures.held(now))
+			targets = chooseRoomTargets(wireID.RoomID, visible, pins, active, failures.forData(now))
 			if len(pins) == 0 {
 				eligible := slices.DeleteFunc(slices.Clone(visible), func(target RoomTarget) bool { return !target.Gateway && !target.DERP })
 				var paths []string
@@ -186,7 +187,7 @@ func (manager *Manager) runRooms(current *network) {
 					paths = append(paths, target.Path)
 				}
 				if len(paths) != 0 {
-					all := chooseRoomTargets(wireID.RoomID, eligible, paths, active, failures.held(now))
+					all := chooseRoomTargets(wireID.RoomID, eligible, paths, active, failures.forData(now))
 					current.mu.Lock()
 					for _, candidate := range all {
 						if containsRoom(targets, candidate.NodeID) {
