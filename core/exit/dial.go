@@ -114,7 +114,7 @@ func (e *Engine) dialExitWithMode(ctx context.Context, exitVia, exitMode, addr s
 	if exitVia != "" && e.isExitPathDisabled(exitVia) {
 		return nil, fmt.Errorf("exit path %q is disabled", exitVia)
 	}
-	if exitMode != "" && exitVia != "" && !strings.Contains(exitVia, "/") && expands(expandOf(ctx), nil) {
+	if exitMode != "" && exitVia != "" && !strings.Contains(exitVia, "/") && expands(expandOf(ctx), nil) && !e.tagged(ctx, exitVia) {
 		var conn net.Conn
 		var err error
 		switch exitMode {
@@ -131,6 +131,20 @@ func (e *Engine) dialExitWithMode(ctx context.Context, exitVia, exitMode, addr s
 		}
 	}
 	return e.dialExit(ctx, exitVia, addr)
+}
+
+// tagged: the flow carries what only a tag on its target tells the exit: the
+// exit interface, or restrictions the exit applies. The dials over several
+// paths from before sessions send no tags, so such a flow takes one path.
+func (e *Engine) tagged(ctx context.Context, exitVia string) bool {
+	if egressOf(ctx) != "" {
+		return true
+	}
+	if RestrictOf(ctx) == 0 {
+		return false
+	}
+	info, _ := e.exitInfoOf([]string{exitVia})
+	return info.RestrictTags
 }
 
 // dialExitWithPaths races exit_paths concurrently with staggered start (quality failover).
@@ -538,10 +552,12 @@ func splitOn(s string, sep byte) []string {
 	return result
 }
 
-// chainTags: every node of parts applies restriction tags.
+// chainTags: every node of parts applies restriction tags. A node this one
+// knows nothing of counts as one that does: were it too old, the flow would
+// fail, and without the tag its restrictions would be lost.
 func (e *Engine) chainTags(parts []string) bool {
 	for i := range parts {
-		if p, ok := e.nodeInfoAt(parts[:i+1]); !ok || p.Native || !p.RestrictTags {
+		if p, ok := e.nodeInfoAt(parts[:i+1]); ok && (p.Native || !p.RestrictTags) {
 			return false
 		}
 	}
@@ -572,7 +588,7 @@ func (e *Engine) egressTarget(ctx context.Context, parts []string, addr string) 
 		return addr, nil
 	}
 	exit := parts[len(parts)-1]
-	info, ok := e.nodeInfoAt(parts)
+	info, ok := e.exitInfoOf(parts)
 	if !ok {
 		return "", notOffered(fmt.Sprintf("exit interface %s: %s is not reachable", sel, exit))
 	}
@@ -591,7 +607,7 @@ func (e *Engine) egressTarget(ctx context.Context, parts []string, addr string) 
 // older exit would never send the pings: the flow fails instead).
 func (e *Engine) echoAnswered(parts []string) error {
 	exit := parts[len(parts)-1]
-	info, ok := e.nodeInfoAt(parts)
+	info, ok := e.exitInfoOf(parts)
 	if !ok {
 		return notOffered(fmt.Sprintf("icmp echo: %s is not reachable", exit))
 	}

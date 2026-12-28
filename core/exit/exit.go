@@ -126,7 +126,7 @@ func (e *Engine) FindPaths(target string) []string { return e.findPathsTo(target
 // NodeInfoAt: what this node knows of the last hop of parts.
 func (e *Engine) NodeInfoAt(parts []string) (relay.PeerInfo, bool) { return e.nodeInfoAt(parts) }
 
-// ChainTags: every node of parts applies restriction tags.
+// ChainTags: every node of parts applies restriction tags, as far as known.
 func (e *Engine) ChainTags(parts []string) bool { return e.chainTags(parts) }
 
 // ActivePath: the path the last quality connection to exit took.

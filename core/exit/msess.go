@@ -524,21 +524,47 @@ func (e *Engine) nodeVersionAt(parts []string) (string, bool) {
 }
 
 // nodeInfoAt: what this node knows of the last hop of parts (a direct
-// peer's own report, or the parent's cached peer list).
+// peer's own report, or the parent's cached peer list). A parent reached
+// over several paths has its list under some of them only, and under its
+// own name.
 func (e *Engine) nodeInfoAt(parts []string) (relay.PeerInfo, bool) {
-	last := parts[len(parts)-1]
-	var infos []relay.PeerInfo
-	if len(parts) == 1 {
-		infos = e.node.Peers()
-	} else if kids, ok := e.node.PeersOfCached(strings.Join(parts[:len(parts)-1], "/")); ok {
-		infos = kids
+	last := len(parts) - 1
+	find := func(infos []relay.PeerInfo) (relay.PeerInfo, bool) {
+		for _, p := range infos {
+			if p.Name == parts[last] {
+				return p, true
+			}
+		}
+		return relay.PeerInfo{}, false
 	}
-	for _, p := range infos {
-		if p.Name == last {
-			return p, true
+	if last == 0 {
+		return find(e.node.Peers())
+	}
+	kids, _ := e.node.PeersOfCached(strings.Join(parts[:last], "/"))
+	if p, ok := find(kids); ok || last == 1 {
+		return p, ok
+	}
+	kids, _ = e.node.PeersOfCached(parts[last-1])
+	return find(kids)
+}
+
+// exitInfoOf: what this node knows of the exit of parts. A node named alone
+// that is no direct peer is known from the nodes it is reached through.
+func (e *Engine) exitInfoOf(parts []string) (relay.PeerInfo, bool) {
+	info, ok := e.nodeInfoAt(parts)
+	if ok || len(parts) != 1 {
+		return info, ok
+	}
+	for _, p := range e.barePaths(parts[0]) {
+		i, found := e.nodeInfoAt(p.parts)
+		if found && i.Attrs != nil {
+			return i, true
+		}
+		if found && !ok {
+			info, ok = i, true
 		}
 	}
-	return relay.PeerInfo{}, false
+	return info, ok
 }
 
 // PathLossGrace is the effective no-path grace for new sessions.

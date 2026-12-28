@@ -209,11 +209,12 @@ func dial(ctx context.Context, cfg DialConfig, packet bool) (*Conn, error) {
 					unsupported++
 					unsupErr = err
 				}
+				lastErr = err
 				if errors.Is(err, ErrBusy) {
-					busy++
+					busy++ // the exit answered: the path works
+					continue
 				}
 				pr.Fail(p.Name)
-				lastErr = err
 				continue
 			}
 			s := newSession(sid, cfg.Mode, false, cfg.Logf)
