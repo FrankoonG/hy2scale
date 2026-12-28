@@ -155,7 +155,7 @@ func (room *publicLobby) answeredSince(tag Tag, since time.Time) bool {
 // follows the clock; any other lane gets one session on that period's topic.
 func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now time.Time) (MemberStream, error) {
 	if _, ok := lane.(LaneConnector); ok {
-		hub := newLaneHub(context.Background(), nil, PublicEndpoint{}, lane)
+		hub := newLaneHub(context.Background(), nil, standaloneEndpoint(lane), lane)
 		room, err := openPublicRoom(ctx, hub, scope, now, false)
 		if err != nil {
 			hub.cancel()
@@ -164,6 +164,7 @@ func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now 
 		return room, nil
 	}
 	room := newPublicRoom(nil, scope, false)
+	room.relay = roomRelay(standaloneEndpoint(lane))
 	room.directPeriod = publicPeriodAt(scope, now)
 	key, err := room.key(room.directPeriod)
 	if err != nil {
@@ -177,13 +178,29 @@ func OpenPublicLobby(ctx context.Context, lane Lane, scope RendezvousScope, now 
 	return room, nil
 }
 
+// standaloneEndpoint: the relay a lane opened outside a Manager is on, when it
+// says so (a test's lane, to meet a Manager's rooms on that relay).
+func standaloneEndpoint(lane Lane) PublicEndpoint {
+	if named, ok := lane.(interface{ RelayForTest() PublicEndpoint }); ok {
+		return named.RelayForTest()
+	}
+	return PublicEndpoint{}
+}
+
+func roomRelay(endpoint PublicEndpoint) string {
+	if endpoint.Address == "" {
+		return ""
+	}
+	return laneToken(endpoint)
+}
+
 // PublicDeviceForTest is one device's public rooms on one connection of a
 // lane (sharing the device's replay sets; a scope with Historical set is a
 // retained lobby). Test only.
 type PublicDeviceForTest struct{ hub *laneHub }
 
 func NewPublicDeviceForTest(lane Lane) *PublicDeviceForTest {
-	hub := newLaneHub(context.Background(), nil, PublicEndpoint{}, lane)
+	hub := newLaneHub(context.Background(), nil, standaloneEndpoint(lane), lane)
 	hub.replays = &publicReplays{}
 	return &PublicDeviceForTest{hub: hub}
 }
@@ -225,8 +242,8 @@ func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobb
 	if hub != nil && hub.replays != nil {
 		room.replay = hub.replays.forScope(scope)
 	}
-	if hub != nil && hub.endpoint.Address != "" {
-		room.relay = laneToken(hub.endpoint)
+	if hub != nil {
+		room.relay = roomRelay(hub.endpoint)
 	}
 	rand.Read(room.tag[:])
 	return room
