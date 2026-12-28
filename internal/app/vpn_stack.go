@@ -38,6 +38,7 @@ type vpnRoute struct {
 	user      string // device-row name; "" when the client has no user
 	row       string // the password row it signed in with ("" = the main password)
 	userID    string // the user's internal id ("" = none)
+	shared    bool   // it signed in with the IKEv2 shared key alone: no user
 	policy    string // a policy set selection (overrides the exit fields)
 	exitVia   string
 	exitPaths []string
@@ -45,6 +46,14 @@ type vpnRoute struct {
 	quality   *policy.Quality
 	iface     string
 	expand    *bool
+}
+
+// account: the user whose restrictions apply ("" = none).
+func (r vpnRoute) account() string {
+	if r.shared {
+		return ""
+	}
+	return r.user
 }
 
 func (r vpnRoute) sel() exitSel {
@@ -381,7 +390,7 @@ func (a *App) installVPNForwarders(n *vpnNet, resolve func(srcIP string) (vpnRou
 				af.End(errors.New("connection not accepted"))
 				return
 			}
-			dctx := audit.NewContext(withRestrict(n.ctx, a.userRestrict(route.user)), af)
+			dctx := audit.NewContext(withRestrict(n.ctx, a.userRestrict(route.account())), af)
 			rt := a.route(route.sel(), route.src(n.proto, net.JoinHostPort(srcIP, strconv.Itoa(int(id.RemotePort)))), "tcp", dst)
 			remote, ok := a.dialAccepted(dctx, conn, ep, rt, dst)
 			if !ok {
@@ -450,7 +459,7 @@ func (a *App) installVPNForwarders(n *vpnNet, resolve func(srcIP string) (vpnRou
 // dialVPNTCP dials dst for a client: through its own exit, or (a direct
 // client) through the routing rule matching dst, else directly.
 func (a *App) dialVPNTCP(ctx context.Context, kind string, route vpnRoute, src, dst string) (net.Conn, error) {
-	return a.dialRoutedTCP(withRestrict(ctx, a.userRestrict(route.user)), route.sel(), route.src(kind, src), dst)
+	return a.dialRoutedTCP(withRestrict(ctx, a.userRestrict(route.account())), route.sel(), route.src(kind, src), dst)
 }
 
 // relayVPNUDP carries one client UDP flow. The netstack has no conntrack, so
@@ -463,7 +472,7 @@ func (a *App) relayVPNUDP(n *vpnNet, conn *gonet.UDPConn, route vpnRoute, srcIP 
 	af := beginUserFlowStr(n.proto, "udp", Ident(route.user, route.row), net.JoinHostPort(srcIP, strconv.Itoa(srcPort)), dst)
 	af.SetSrcPeer(n.clientPeer(srcIP))
 	ctx, cancel := context.WithTimeout(audit.NewContext(n.ctx, af), 15*time.Second)
-	remote, err := a.dialRoutedUDP(withRestrict(ctx, a.userRestrict(route.user)), route.sel(),
+	remote, err := a.dialRoutedUDP(withRestrict(ctx, a.userRestrict(route.account())), route.sel(),
 		route.src(n.proto, net.JoinHostPort(srcIP, strconv.Itoa(srcPort))), dst)
 	cancel()
 	if err != nil {

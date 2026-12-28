@@ -259,7 +259,7 @@ func (a *App) startVPN(proto string, gateways []netip.Addr, mtu int,
 			return echoClient{}, false
 		}
 		return echoClient{sel: r.sel(), src: r.src(proto, net.JoinHostPort(src.String(), "0")),
-			ident: Ident(r.user, r.row), user: r.user, peer: n.clientPeer(src.String())}, true
+			ident: Ident(r.user, r.row), user: r.account(), peer: n.clientPeer(src.String())}, true
 	}, func(dst netip.Addr) bool { return slices.Contains(gateways, dst) })
 	srv, err := build(n)
 	if err != nil {
@@ -341,17 +341,26 @@ func (a *App) vpnUser(name, proto string) *UserConfig {
 	return u
 }
 
-// userRoute is the route of an authenticated user: their own exit, or direct
-// when the account is gone.
-func (a *App) userRoute(id, proto string) vpnRoute {
+// userRoute is the route of an authenticated user: their own exit. A user
+// that may not sign in any more (removed, renamed, disabled, expired, over
+// its traffic limit) has none, though its tunnel is still up: ok=false.
+func (a *App) userRoute(id, proto string) (r vpnRoute, ok bool) {
 	name, row := SplitIdent(id)
-	r := vpnRoute{user: name, row: row}
-	if u := a.vpnUser(name, proto); u != nil {
-		s := userSelRow(u, row)
-		r.userID, r.policy = u.ID, s.policy
-		r.exitVia, r.exitPaths, r.exitMode, r.quality, r.iface, r.expand = s.via, s.paths, s.mode, s.quality, s.iface, s.expand
+	u := a.vpnUser(name, proto)
+	if u == nil {
+		return vpnRoute{}, false
 	}
-	return r
+	s := userSelRow(u, row)
+	return vpnRoute{user: name, row: row, userID: u.ID, policy: s.policy, exitVia: s.via, exitPaths: s.paths,
+		exitMode: s.mode, quality: s.quality, iface: s.iface, expand: s.expand}, true
+}
+
+// knownUser: name is a user's (name may carry the row it signed in with).
+func (a *App) knownUser(name string) bool {
+	name, _ = SplitIdent(name)
+	a.usersMu.RLock()
+	defer a.usersMu.RUnlock()
+	return a.userIndex[name] != nil
 }
 
 // vpnPool turns the configured "gateway/prefix" form into the network CIDR
@@ -623,9 +632,14 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 		}
 		c := a.store.Get().IKEv2
 		if c != nil && c.Mode == "psk" && !c.PSKUserMode {
-			return vpnRoute{user: "__psk__", policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode, quality: c.DefaultExitQuality, iface: c.DefaultExitIface, expand: c.DefaultExitExpand}, true
+			return vpnRoute{user: "__psk__", shared: true, policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode, quality: c.DefaultExitQuality, iface: c.DefaultExitIface, expand: c.DefaultExitExpand}, true
 		}
-		return a.userRoute(id, "ikev2"), true
+		if c != nil && c.Mode == "psk" && !a.knownUser(id) {
+			// the shared key alone signs in: an identity that is no user's
+			// goes out directly
+			return vpnRoute{user: id, shared: true}, true
+		}
+		return a.userRoute(id, "ikev2")
 	}
 	err = a.startVPN("ikev2", []netip.Addr{gw, gw6}, cfg.mtuVal(), resolve, func(n *vpnNet) (vpnServer, error) {
 		sc.Device = n.device()
@@ -679,7 +693,7 @@ func (a *App) StartL2TP(cfg L2TPConfig) error {
 		if !ok {
 			return vpnRoute{}, false
 		}
-		return a.userRoute(user, "l2tp"), true
+		return a.userRoute(user, "l2tp")
 	}
 	err = a.startVPN("l2tp", []netip.Addr{gw}, cfg.mtuVal(), resolve, func(n *vpnNet) (vpnServer, error) {
 		return l2tp.NewServer(l2tp.ServerConfig{
@@ -764,7 +778,7 @@ func (a *App) StartOpenVPN(cfg OpenVPNConfig) error {
 		if !ok {
 			return vpnRoute{}, false
 		}
-		return a.userRoute(user, "openvpn"), true
+		return a.userRoute(user, "openvpn")
 	}
 	dns := a.vpnDNS()
 	if len(cfg.DNS) > 0 {

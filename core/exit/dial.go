@@ -143,8 +143,7 @@ func (e *Engine) tagged(ctx context.Context, exitVia string) bool {
 	if RestrictOf(ctx) == 0 {
 		return false
 	}
-	info, _ := e.exitInfoOf([]string{exitVia})
-	return info.RestrictTags
+	return !tooOld(e.exitInfoOf([]string{exitVia}))
 }
 
 // dialExitWithPaths races exit_paths concurrently with staggered start (quality failover).
@@ -552,12 +551,18 @@ func splitOn(s string, sep byte) []string {
 	return result
 }
 
+// tooOld: the node is known to apply no restriction tags. One listed as
+// offline is a name without a version: nothing is known of it.
+func tooOld(p relay.PeerInfo, known bool) bool {
+	return known && (p.Native || !p.RestrictTags && p.Version != "")
+}
+
 // chainTags: every node of parts applies restriction tags. A node this one
 // knows nothing of counts as one that does: were it too old, the flow would
 // fail, and without the tag its restrictions would be lost.
 func (e *Engine) chainTags(parts []string) bool {
 	for i := range parts {
-		if p, ok := e.nodeInfoAt(parts[:i+1]); ok && (p.Native || !p.RestrictTags) {
+		if tooOld(e.nodeInfoAt(parts[:i+1])) {
 			return false
 		}
 	}
