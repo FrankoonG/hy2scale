@@ -122,6 +122,7 @@ func newPublicKey(scope RendezvousScope, period int64) (publicPeriodKey, error) 
 
 type publicLobby struct {
 	hub    *laneHub
+	relay  string // the relay the room is on (laneToken); empty on a standalone lane
 	scope  RendezvousScope
 	tag    Tag
 	member bool
@@ -224,13 +225,16 @@ func newPublicRoom(hub *laneHub, scope RendezvousScope, member bool) *publicLobb
 	if hub != nil && hub.replays != nil {
 		room.replay = hub.replays.forScope(scope)
 	}
+	if hub != nil && hub.endpoint.Address != "" {
+		room.relay = laneToken(hub.endpoint)
+	}
 	rand.Read(room.tag[:])
 	return room
 }
 
 // publicReplay: the frames of one scope a device accepted lately (by nonce,
-// until they are stale), across its rooms of that scope on every lane: a
-// member's frame copied from one lane to another is a replay too. One set
+// until they are stale), across its rooms of that scope on every lane (a
+// frame opens only on the relay it was sent on, see publicAssociated). One set
 // per scope: whoever holds one scope's key (a removed member, an old
 // epoch's) can fill only that scope's set.
 type publicReplay struct {
@@ -656,7 +660,7 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 	copy(plain[publicHeader:], body)
 	rand.Read(plain[publicHeader+len(body):])
 	seal := func(binding string) ([]byte, error) {
-		return key.aead.Seal(nil, nil, plain, publicAssociated(key.topic, binding)), nil
+		return key.aead.Seal(nil, nil, plain, publicAssociated(key.topic, binding, room.relay)), nil
 	}
 	if room.direct != nil {
 		sealed, _ := seal("")
@@ -693,15 +697,21 @@ func (room *publicLobby) priority() int {
 	}
 }
 
-// publicAssociated: a frame's associated data: its topic and, on a lane
-// that binds frames to their author (LaneSealer), that author's key. A frame
-// copied onto another lane, or published again under another key, does not
-// open.
-func publicAssociated(topic, binding string) []byte {
-	if binding == "" {
-		return []byte(topic)
+// publicAssociated: a frame's associated data: its topic, on a lane that
+// binds frames to their author (LaneSealer) that author's key, and the relay
+// it is sent on. A frame copied to another relay, or published again under
+// another key, does not open: a copy that came first would be taken instead
+// of the original (one replay set per device), under the sender's tag of the
+// other relay's room, and punching with that member would stop.
+func publicAssociated(topic, binding, relay string) []byte {
+	associated := topic
+	if binding != "" || relay != "" {
+		associated += "/" + binding
 	}
-	return []byte(topic + "/" + binding)
+	if relay != "" {
+		associated += "/" + relay
+	}
+	return []byte(associated)
 }
 
 // open authenticates wire against the keys of the periods watched now,
@@ -717,7 +727,7 @@ func (room *publicLobby) open(topic, binding string, wire []byte, now time.Time)
 			if err != nil || (key.topic == topic) != (pass == 0) {
 				continue
 			}
-			if plain, err := key.aead.Open(nil, nil, wire, publicAssociated(key.topic, binding)); err == nil {
+			if plain, err := key.aead.Open(nil, nil, wire, publicAssociated(key.topic, binding, room.relay)); err == nil {
 				return plain, period, true
 			}
 		}
