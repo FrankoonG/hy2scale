@@ -235,7 +235,9 @@ func (e *Engine) bareCarriers(exit string, ls *liveSession) ([]msess.Path, strin
 				cands = append(cands, name)
 			}
 		}
-		cands = append(cands, e.findPathsTo(exit)...)
+		for _, p := range e.barePaths(exit) {
+			cands = append(cands, p.name)
+		}
 	}
 	for _, path := range cands {
 		if parts := usable(path); parts != nil {

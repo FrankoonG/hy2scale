@@ -2,10 +2,8 @@ package exit
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	mrand "math/rand/v2"
 	"net"
 	"os"
 	"slices"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/audit"
-	"github.com/FrankoonG/hy2scale/core/msess"
 	relay "github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/pathorder"
 	"github.com/FrankoonG/hy2scale/core/policy"
@@ -292,6 +289,8 @@ func (e *Engine) exitChain(exitVia string) ([]string, error) {
 }
 
 // dialExit routes traffic through an exit path (direct mode, no adaptive/LB).
+// An exit named alone that is no direct peer is reached over the path
+// dialBare keeps for it.
 func (e *Engine) dialExit(ctx context.Context, exitVia, addr string) (net.Conn, error) {
 	parts, err := e.exitChain(exitVia)
 	if err != nil {
@@ -300,27 +299,18 @@ func (e *Engine) dialExit(ctx context.Context, exitVia, addr string) (net.Conn, 
 	if len(parts) == 0 {
 		return e.dialLocal(ctx, "tcp", RewriteLocalAddr(addr))
 	}
-	if len(parts) == 1 {
-		// If target is not a direct peer, find a path through intermediates
-		if !e.node.HasPeer(parts[0]) {
-			paths := e.findPathsTo(parts[0])
-			if len(paths) > 0 {
-				pick := paths[mrand.IntN(len(paths))]
-				log.Printf("[exit] %s not direct peer, using path: %s", parts[0], pick)
-				return e.dialExit(withBare(ctx, parts[0]), pick, addr)
-			}
-		}
+	dial := func(ctx context.Context, parts []string) (net.Conn, error) {
+		return e.dialExitChain(ctx, parts, addr)
 	}
 	// A first hop that is down right now may come back: keep trying for the
 	// no-path grace, like an established connection would.
 	deadline := time.Now().Add(e.PathLossGrace())
 	for {
-		conn, err := e.dialExitChain(ctx, parts, addr)
+		conn, err := e.dialBareOr(ctx, parts, false, dial)
 		if err == nil {
 			return conn, nil
 		}
-		var de *msess.DialError
-		if errors.Is(err, relay.ErrRemoteDial) || errors.As(err, &de) {
+		if exitAnswered(err) {
 			return nil, err // the exit answered: the target itself is unreachable
 		}
 		if time.Now().After(deadline) {
@@ -332,6 +322,21 @@ func (e *Engine) dialExit(ctx context.Context, exitVia, addr string) (net.Conn, 
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// dialBareOr makes one attempt over parts, or over the paths to a lone node
+// that is no direct peer now (dialBare).
+func (e *Engine) dialBareOr(ctx context.Context, parts []string, datagram bool, dial func(ctx context.Context, parts []string) (net.Conn, error)) (net.Conn, error) {
+	if len(parts) == 1 && !e.node.HasPeer(parts[0]) {
+		if conn, ok, err := e.dialBare(ctx, parts[0], datagram, dial); ok {
+			return conn, err
+		}
+	}
+	conn, err := dial(ctx, parts)
+	if pathFault(err) {
+		e.bare.note(strings.Join(parts, "/"), err)
+	}
+	return conn, err
 }
 
 // dialExitChain makes one attempt over an explicit chain: a lossless
@@ -363,20 +368,20 @@ func (e *Engine) dialExitChain(ctx context.Context, parts []string, addr string)
 // TCP's DialVia) — each intermediate hop's nodeOutbound.UDP parses the
 // via-encoded target address and forwards along the chain.
 func (e *Engine) dialExitUDP(ctx context.Context, exitVia, addr string) (net.Conn, error) {
-	parts := splitPath(exitVia)
-	if len(parts) > 0 && (parts[0] == e.node.Name() || parts[0] == e.host.SelfID()) {
-		parts = parts[1:]
+	parts, err := e.exitChain(exitVia) // the nested gate holds for UDP too
+	if err != nil {
+		return nil, err
 	}
 	if len(parts) == 0 {
 		return e.dialLocal(ctx, "udp", RewriteLocalAddr(addr))
 	}
-	// Indirect single-hop: target peer is reachable only through a known
-	// path. Re-enter via the resolved path.
-	if len(parts) == 1 && !e.node.HasPeer(parts[0]) {
-		paths := e.findPathsTo(parts[0])
-		if len(paths) > 0 {
-			return e.dialExitUDP(ctx, paths[mrand.IntN(len(paths))], addr)
+	// a lone node that is no direct peer: over the path its TCP flows take
+	dial := func(ctx context.Context, parts []string) (net.Conn, error) {
+		addr, err := e.egressTarget(ctx, parts, addr)
+		if err != nil {
+			return nil, err
 		}
+		return e.node.DialUDPVia(ctx, parts, e.tagTarget(ctx, parts, addr))
 	}
 	// Retry-with-backoff: when the first hop is an INBOUND peer, its
 	// reverse-control stream (p.ctrlW) is populated asynchronously
@@ -384,14 +389,10 @@ func (e *Engine) dialExitUDP(ctx context.Context, exitVia, addr string) (net.Con
 	// "peer X control not ready" during the convergence window
 	// (typically <5s in production, longer after a fresh compose
 	// recreate). 30s/2s retry.
-	addr, err := e.egressTarget(ctx, parts, addr)
-	if err != nil {
-		return nil, err
-	}
 	deadline := time.Now().Add(30 * time.Second)
 	var lastErr error
 	for {
-		conn, err := e.node.DialUDPVia(ctx, parts, e.tagTarget(ctx, parts, addr))
+		conn, err := e.dialBareOr(ctx, parts, true, dial)
 		if err == nil {
 			return conn, nil
 		}
@@ -547,6 +548,11 @@ func (e *Engine) chainTags(parts []string) bool {
 	return true
 }
 
+// notOffered: the exit does not offer what the flow asks for.
+type notOffered string
+
+func (s notOffered) Error() string { return string(s) }
+
 // egressTarget tags addr with the exit interface the flow's route names,
 // for an exit that offers it; an exit that cannot take it (too old, the
 // interface not offered there) fails the flow — it never leaves through
@@ -568,15 +574,15 @@ func (e *Engine) egressTarget(ctx context.Context, parts []string, addr string) 
 	exit := parts[len(parts)-1]
 	info, ok := e.nodeInfoAt(parts)
 	if !ok {
-		return "", fmt.Errorf("exit interface %s: %s is not reachable", sel, exit)
+		return "", notOffered(fmt.Sprintf("exit interface %s: %s is not reachable", sel, exit))
 	}
 	offered, ok := proto.ExitIfacesOf(info.Attrs)
 	if !ok {
-		return "", fmt.Errorf("exit interface %s: %s does not support choosing its interface (needs an update)", sel, exit)
+		return "", notOffered(fmt.Sprintf("exit interface %s: %s does not support choosing its interface (needs an update)", sel, exit))
 	}
 	name, _ := proto.SplitEgress(sel)
 	if !slices.ContainsFunc(offered, func(f proto.ExitIface) bool { return f.Name == name }) {
-		return "", fmt.Errorf("exit interface %s: not offered by %s", sel, exit)
+		return "", notOffered(fmt.Sprintf("exit interface %s: not offered by %s", sel, exit))
 	}
 	return proto.WithEgress(addr, sel), nil
 }
@@ -587,10 +593,10 @@ func (e *Engine) echoAnswered(parts []string) error {
 	exit := parts[len(parts)-1]
 	info, ok := e.nodeInfoAt(parts)
 	if !ok {
-		return fmt.Errorf("icmp echo: %s is not reachable", exit)
+		return notOffered(fmt.Sprintf("icmp echo: %s is not reachable", exit))
 	}
 	if !proto.EchoOf(info.Attrs) {
-		return fmt.Errorf("icmp echo: %s does not answer pings (needs an update)", exit)
+		return notOffered(fmt.Sprintf("icmp echo: %s does not answer pings (needs an update)", exit))
 	}
 	return nil
 }

@@ -400,6 +400,16 @@ func probeHandshake(ctx context.Context, p Path, timeout time.Duration) (net.Con
 	return c, br, time.Since(t0), nil
 }
 
+// ProbePath asks the exit over p for an answer once, outside the prober's
+// own probing; nil: it answered.
+func ProbePath(ctx context.Context, p Path, timeout time.Duration) error {
+	c, _, _, err := probeHandshake(ctx, p, timeout)
+	if err == nil {
+		c.Close()
+	}
+	return err
+}
+
 func (pr *Prober) loop(st *probeState) {
 	backoff := time.Second
 	for {

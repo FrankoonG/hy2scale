@@ -1,14 +1,18 @@
 package exit
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	relay "github.com/FrankoonG/hy2scale/core/node"
 )
 
 // adaptiveDialer implements Happy Eyeballs-style multi-path dialing.
@@ -82,11 +86,7 @@ func (ps *pathScore) isHealthy() bool {
 	return ps.emaOK > 0.3 // consider healthy if >30% success rate
 }
 
-var (
-	adaptiveScores   sync.Map // "target:path" → *pathScore
-	adaptivePathsMu  sync.Mutex
-	adaptivePathsAge sync.Map // "target" → int64 (unix ms of last path discovery)
-)
+var adaptiveScores sync.Map // "target:path" → *pathScore
 
 func getPathScore(target, path string) *pathScore {
 	key := target + ":" + path
@@ -233,30 +233,104 @@ func (e *Engine) authorised(parts []string) bool {
 	return true
 }
 
-// findPathsTo discovers all available paths to a target node.
-var findPathsLogged sync.Map // target → last logged path set
+// pathCache keeps the paths found to each target.
+type pathCache struct {
+	find   sync.Mutex // one search at a time
+	mu     sync.Mutex
+	paths  map[string]foundPaths
+	logged map[string]string // target → last logged path set
+}
 
-func (e *Engine) findPathsTo(target string) []string {
-	// Cache path discovery for 5 seconds
-	if ts, ok := adaptivePathsAge.Load(target); ok {
-		if time.Now().UnixMilli()-ts.(int64) < 5000 {
-			var cached []string
-			adaptiveScores.Range(func(k, v any) bool {
-				key := k.(string)
-				if strings.HasPrefix(key, target+":") {
-					cached = append(cached, strings.TrimPrefix(key, target+":"))
-				}
-				return true
-			})
-			if len(cached) > 0 {
-				return cached
-			}
-		}
+type foundPaths struct {
+	at   time.Time
+	list []string
+}
+
+// A list older than pathsFresh is searched again; one not older than
+// pathsKept is still used meanwhile: a search asks every direct peer, and
+// one that went silent would hold up each new connection for seconds.
+const (
+	pathsFresh = 5 * time.Second
+	pathsKept  = time.Minute
+)
+
+// get returns the paths kept for target and whether they are fresh.
+func (c *pathCache) get(target string) (list []string, fresh bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f, ok := c.paths[target]
+	if !ok || time.Since(f.at) >= pathsKept {
+		return nil, false
 	}
+	return slices.Clone(f.list), time.Since(f.at) < pathsFresh // callers sort it
+}
 
-	adaptivePathsMu.Lock()
-	defer adaptivePathsMu.Unlock()
+// put keeps what a search found (nothing: the next call searches again)
+// and logs it when it is another set than before.
+func (c *pathCache) put(target string, list []string) {
+	set := slices.Clone(list)
+	slices.SortFunc(set, func(a, b string) int {
+		if n := cmp.Compare(strings.Count(a, "/"), strings.Count(b, "/")); n != 0 {
+			return n
+		}
+		return strings.Compare(a, b)
+	})
+	set = slices.Compact(set)
+	all := strings.Join(set, " ")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.paths == nil {
+		c.paths, c.logged = map[string]foundPaths{}, map[string]string{}
+	}
+	if len(list) == 0 {
+		delete(c.paths, target)
+	} else {
+		c.paths[target] = foundPaths{time.Now(), slices.Clone(list)}
+	}
+	if prev, ok := c.logged[target]; ok && prev == all {
+		return
+	}
+	c.logged[target] = all
+	more := ""
+	if len(set) > 5 {
+		set, more = set[:5], " …"
+	}
+	log.Printf("[findPathsTo] %s: found %d paths: %s%s", target, strings.Count(all, " ")+min(len(all), 1), strings.Join(set, " "), more)
+}
 
+// findPathsTo discovers all available paths to a target node; one whose
+// first node has several connections is listed once for each.
+func (e *Engine) findPathsTo(target string) []string {
+	paths, fresh := e.keptPaths(target)
+	if len(paths) > 0 {
+		if !fresh && e.found.find.TryLock() {
+			go func() {
+				defer e.found.find.Unlock()
+				e.searchPaths(target)
+			}()
+		}
+		return paths
+	}
+	e.found.find.Lock()
+	defer e.found.find.Unlock()
+	if paths, fresh := e.keptPaths(target); fresh && len(paths) > 0 {
+		return paths // found while this call waited
+	}
+	return e.searchPaths(target)
+}
+
+// keptPaths: the kept paths to target that may still be used (the first
+// node connected, every node before the last nested-enabled).
+func (e *Engine) keptPaths(target string) ([]string, bool) {
+	paths, fresh := e.found.get(target)
+	return slices.DeleteFunc(paths, func(p string) bool {
+		parts := splitPath(p)
+		return !e.node.HasPeer(parts[0]) || !e.authorised(parts)
+	}), fresh
+}
+
+// searchPaths looks for the paths to target (found.find held).
+func (e *Engine) searchPaths(target string) []string {
 	var paths []string
 	peers := e.node.Peers()
 	seen := make(map[string]bool) // avoid duplicate paths
@@ -278,18 +352,21 @@ func (e *Engine) findPathsTo(target string) []string {
 
 	// Via intermediate peers (depth 1): check direct peers' sub-peers.
 	// Rule 2: intermediate must have nested=true on our side.
-	for _, p := range peers {
-		if p.Name == target || p.Native {
+	subs := make([][]relay.PeerInfo, len(peers))
+	var asked sync.WaitGroup
+	for i, p := range peers {
+		if p.Name == target || p.Native || !e.authorised([]string{p.Name, target}) {
 			continue
 		}
-		if !e.authorised([]string{p.Name, target}) {
-			continue
-		}
-		subPeers, err := e.node.PeersOf(p.Name)
-		if err != nil {
-			continue
-		}
-		for _, sp := range subPeers {
+		asked.Add(1)
+		go func() {
+			defer asked.Done()
+			subs[i], _ = e.node.PeersOf(p.Name)
+		}()
+	}
+	asked.Wait()
+	for i, p := range peers {
+		for _, sp := range subs[i] {
 			if sp.Name == target {
 				pathStr := p.Name + "/" + target
 				if !seen[pathStr] {
@@ -391,27 +468,7 @@ func (e *Engine) findPathsTo(target string) []string {
 		}
 	}
 
-	// Log only when the result changes: every dial to a non-direct target
-	// lands here, and the unconditional line flooded production logs.
-	if summary := fmt.Sprint(paths); func() bool {
-		prev, ok := findPathsLogged.Load(target)
-		return !ok || prev.(string) != summary
-	}() {
-		findPathsLogged.Store(target, summary)
-		log.Printf("[findPathsTo] %s: found %d paths: %v (cache keys: %v)", target, len(paths), paths, func() []string {
-			var keys []string
-			for _, p := range peers {
-				if _, ok := e.node.PeersOfCached(p.Name); ok {
-					keys = append(keys, p.Name)
-				}
-			}
-			return keys
-		}())
-	}
-	adaptivePathsAge.Store(target, time.Now().UnixMilli())
-	for _, p := range paths {
-		getPathScore(target, p)
-	}
+	e.found.put(target, paths)
 	return paths
 }
 

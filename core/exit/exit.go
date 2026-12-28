@@ -74,6 +74,9 @@ type Engine struct {
 
 	activePathMu sync.RWMutex
 	activePaths  map[string]string // exit → last winning path
+
+	found pathCache // findPathsTo
+	bare  bareState // the paths to exits named alone (bare.go)
 }
 
 // New installs the exit side on n (sessions, bonded streams) and returns
