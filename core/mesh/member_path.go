@@ -215,5 +215,6 @@ func (manager *Manager) DialMemberPath(ctx context.Context, path, protocol strin
 	if len(devices) == 1 {
 		return dialMemberExit(ctx, current, devices[0], plane.roomID, protocol, sourcePort, target)
 	}
-	return plane.openMemberExit(ctx, devices, protocol, sourcePort, target)
+	// written through a node (g1/d/@a/@b), not a member alone (@a/@b)
+	return plane.openMemberExit(ctx, devices, !strings.HasPrefix(path, proto.ClientSegmentPrefix), protocol, sourcePort, target)
 }

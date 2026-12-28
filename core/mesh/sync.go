@@ -364,7 +364,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 			case 0:
 				frame.Body = frame.Body[1:]
 				plane.receiveMember(aead, frame, time.Now())
-			case relayPacket:
+			case relayPacket, roomOnlyPacket:
 				if !public {
 					plane.packets.receive(frame)
 				}
@@ -476,7 +476,7 @@ func (manager *Manager) syncMemberPlane(ctx context.Context, current *network, w
 		lanes := slices.Clone(current.lanesInUse)
 		current.mu.Unlock()
 		addrs := publicList(plane.manager.publicAddrsSelf())
-		caps := []string{capRelayTerminate, CapExitDNS}
+		caps := []string{capRelayTerminate, CapExitDNS, capRoomOnly}
 		var punchingHere, busy bool
 		if public {
 			punchingHere, busy = plane.publicPunching(punching, time.Now())

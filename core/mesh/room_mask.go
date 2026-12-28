@@ -52,6 +52,18 @@ func roomPadded(kind byte, n int) int {
 	return (total+roomBucketStep-1)/roomBucketStep*roomBucketStep - total
 }
 
+// roomFramePads: whether a frame is padded to a bucket's length (all but a
+// member-link envelope and a room QUIC packet at full size).
+func roomFramePads(body []byte) bool {
+	switch body[0] {
+	case linkFrame:
+		return false
+	case relayPacket, roomOnlyPacket:
+		return len(body) < roomPadBelow
+	}
+	return true
+}
+
 type maskedRoomStream struct {
 	MemberStream
 	mask   cipher.Block
@@ -80,7 +92,7 @@ func (stream *maskedRoomStream) Send(ctx context.Context, to Tag, body []byte) e
 	if len(body) <= roomMaskSample {
 		return stream.MemberStream.Send(ctx, to, body)
 	}
-	padded := body[0] != linkFrame && !(body[0] == relayPacket && len(body) >= roomPadBelow)
+	padded := roomFramePads(body)
 	if !padded || len(body)+2 <= roomFrameMax {
 		return stream.sendOne(ctx, to, body)
 	}
@@ -112,7 +124,7 @@ func (stream *maskedRoomStream) Send(ctx context.Context, to Tag, body []byte) e
 // sendOne masks and pads one frame (a fragment's header masked too).
 func (stream *maskedRoomStream) sendOne(ctx context.Context, to Tag, body []byte) error {
 	pad := 0
-	if body[0] != linkFrame && !(body[0] == relayPacket && len(body) >= roomPadBelow) {
+	if roomFramePads(body) {
 		// a room QUIC packet at full size keeps its one length; presences
 		// and the other control frames take a bucket's length
 		pad = roomPadded(body[0], len(body))

@@ -60,7 +60,7 @@ type relay struct {
 	// announce asks the presence loop to send now (a peer was first seen).
 	announce chan struct{}
 	mu       sync.Mutex
-	clients  map[Tag]*quic.Conn
+	clients  map[clientKey]*quic.Conn
 	accepted map[*quic.Conn]DeviceID // connections being served, by member
 	punch    punchState
 
@@ -68,6 +68,13 @@ type relay struct {
 	// flows: flows this device opened over the plane and still open (with
 	// active, the ones it serves: idle)
 	flows atomic.Int32
+}
+
+// clientKey names a dialed room connection: the member, and whether it keeps
+// to the room (a path written through its node).
+type clientKey struct {
+	tag      Tag
+	roomOnly bool
 }
 
 // rides counts a stream this device opened over plane until it ends (idle).
@@ -99,7 +106,7 @@ func newRelay(ctx context.Context, manager *Manager, current *network, wireID Id
 		transport.Close()
 		return nil, err
 	}
-	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[Tag]*quic.Conn), accepted: make(map[*quic.Conn]DeviceID)}
+	plane := &relay{current: current, wireID: wireID, manager: manager, packets: packets, transport: transport, listener: listener, cert: cert, active: make(chan struct{}, memberFlowLimit), waiting: make(chan struct{}, 16), announce: make(chan struct{}, 1), clients: make(map[clientKey]*quic.Conn), accepted: make(map[*quic.Conn]DeviceID)}
 	packets.plane = plane
 	return plane, nil
 }
@@ -144,13 +151,13 @@ func (plane *relay) serve() {
 			return
 		}
 		congestion.UseBBR(connection, plane.manager.bbrProfile())
-		remote, ok := connection.RemoteAddr().(relayAddr)
+		tag, ok := addrTag(connection.RemoteAddr())
 		public := peerPublic(connection.ConnectionState().TLS)
 		if !ok || len(public) == 0 {
 			connection.CloseWithError(1, "unknown member")
 			continue
 		}
-		device, tag := hex.EncodeToString(public), Tag(remote)
+		device := hex.EncodeToString(public)
 		if plane.validPeer(device, tag) {
 			go plane.serveConnection(ctx, connection, device, tag)
 			continue
@@ -472,9 +479,12 @@ func writeEndpoint(data []byte, address netip.AddrPort) {
 	binary.BigEndian.PutUint16(data[16:], address.Port())
 }
 
-func (plane *relay) connect(ctx context.Context, device DeviceID, tag Tag) (*quic.Conn, error) {
+// connect is this device's room connection to device, dialed when there is
+// none. roomOnly: both ways through the room's node, never over a direct path.
+func (plane *relay) connect(ctx context.Context, device DeviceID, tag Tag, roomOnly bool) (*quic.Conn, error) {
+	key := clientKey{tag, roomOnly}
 	plane.mu.Lock()
-	connection := plane.clients[tag]
+	connection := plane.clients[key]
 	plane.mu.Unlock()
 	if connection != nil && connection.Context().Err() == nil {
 		return connection, nil
@@ -483,7 +493,13 @@ func (plane *relay) connect(ctx context.Context, device DeviceID, tag Tag) (*qui
 	if !ok {
 		return nil, ErrUnreachable
 	}
-	connection, err := plane.transport.Dial(ctx, relayAddr(tag), &tls.Config{
+	var addr net.Addr = relayAddr(tag)
+	if roomOnly {
+		plane.current.mu.Lock()
+		addr = roomOnlyAddr{tag: tag, plain: !plane.current.capableLocked(device, capRoomOnly)}
+		plane.current.mu.Unlock()
+	}
+	connection, err := plane.transport.Dial(ctx, addr, &tls.Config{
 		Certificates: []tls.Certificate{plane.cert}, NextProtos: []string{relayALPN}, InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if !bytes.Equal(public, peerPublic(state)) {
@@ -497,25 +513,26 @@ func (plane *relay) connect(ctx context.Context, device DeviceID, tag Tag) (*qui
 	}
 	congestion.UseBBR(connection, plane.manager.bbrProfile())
 	plane.mu.Lock()
-	for previousTag, previous := range plane.clients {
+	for previousKey, previous := range plane.clients {
 		if previous.Context().Err() != nil {
-			delete(plane.clients, previousTag)
+			delete(plane.clients, previousKey)
 		}
 	}
-	if previous := plane.clients[tag]; previous != nil && previous.Context().Err() == nil {
+	if previous := plane.clients[key]; previous != nil && previous.Context().Err() == nil {
 		plane.mu.Unlock()
 		connection.CloseWithError(0, "")
 		return previous, nil
 	}
-	plane.clients[tag] = connection
+	plane.clients[key] = connection
 	plane.mu.Unlock()
 	return connection, nil
 }
 
+// open starts one flow to device over a connection that keeps to this room.
 func (plane *relay) open(ctx context.Context, device DeviceID, tag Tag, kind byte, source, target netip.AddrPort) (*relayFlow, error) {
 	ctx, cancel := context.WithTimeout(ctx, flowSetupTimeout)
 	defer cancel()
-	connection, err := plane.connect(ctx, device, tag)
+	connection, err := plane.connect(ctx, device, tag, true)
 	if err != nil {
 		return nil, err
 	}

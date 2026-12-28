@@ -462,7 +462,7 @@ func (path *directPath) readLoop() {
 			}
 		case directRoom:
 			if plane != nil && plane.packets.ctx.Err() == nil {
-				plane.packets.enqueue(roomTag, body)
+				plane.packets.enqueue(relayAddr(roomTag), body)
 			}
 		case directRetire, directRetireAck:
 			path.receiveRetire(kind)

@@ -18,7 +18,9 @@ import (
 const memberRelayALPN = "hy2scale-overlay-member-relay/1"
 const maxMemberRelayRoute = 8
 
-func (plane *relay) openMemberExit(ctx context.Context, route []DeviceID, protocol string, sourcePort uint16, target netip.AddrPort) (net.Conn, error) {
+// openMemberExit opens an exit flow over route's members. roomOnly: the path
+// names this room's node, so the first hop goes through it.
+func (plane *relay) openMemberExit(ctx context.Context, route []DeviceID, roomOnly bool, protocol string, sourcePort uint16, target netip.AddrPort) (net.Conn, error) {
 	var kind byte
 	switch protocol {
 	case "tcp":
@@ -55,7 +57,7 @@ func (plane *relay) openMemberExit(ctx context.Context, route []DeviceID, protoc
 
 	ctx, cancel := context.WithTimeout(ctx, flowSetupTimeout)
 	defer cancel()
-	root, err := plane.beginMemberRelay(ctx, route[0], first)
+	root, err := plane.beginMemberRelay(ctx, route[0], first, roomOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +221,7 @@ func (plane *relay) serveMemberRelay(ctx context.Context, root *memberRelayStrea
 	// the relayed stream ends when the origin, the previous or the next member leaves
 	current.whileMembers(flowCtx, func() { cancelFlow(); root.abort() }, origin, sender, next)
 	setup, cancelSetup := context.WithTimeout(flowCtx, flowSetupTimeout)
-	downstream, err := plane.beginMemberRelay(setup, next, nextTag)
+	downstream, err := plane.beginMemberRelay(setup, next, nextTag, false)
 	cancelSetup()
 	if err != nil {
 		return
@@ -238,11 +240,11 @@ func (plane *relay) serveMemberRelay(ctx context.Context, root *memberRelayStrea
 	Bridge(flowCtx, wire, downstream, false)
 }
 
-func (plane *relay) beginMemberRelay(ctx context.Context, device DeviceID, tag Tag) (*memberRelayStream, error) {
+func (plane *relay) beginMemberRelay(ctx context.Context, device DeviceID, tag Tag, roomOnly bool) (*memberRelayStream, error) {
 	if !plane.validPeer(device, tag) {
 		return nil, ErrUnreachable
 	}
-	connection, err := plane.connect(ctx, device, tag)
+	connection, err := plane.connect(ctx, device, tag, roomOnly)
 	if err != nil {
 		return nil, err
 	}
