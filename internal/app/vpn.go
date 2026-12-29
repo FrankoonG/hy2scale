@@ -355,14 +355,6 @@ func (a *App) userRoute(id, proto string) (r vpnRoute, ok bool) {
 		exitMode: s.mode, quality: s.quality, iface: s.iface, expand: s.expand}, true
 }
 
-// knownUser: name is a user's (name may carry the row it signed in with).
-func (a *App) knownUser(name string) bool {
-	name, _ = SplitIdent(name)
-	a.usersMu.RLock()
-	defer a.usersMu.RUnlock()
-	return a.userIndex[name] != nil
-}
-
 // vpnPool turns the configured "gateway/prefix" form into the network CIDR
 // the servers take (they hand out the network's first host as gateway).
 func vpnPool(pool, def string) (cidr string, gateway netip.Addr, err error) {
@@ -605,6 +597,10 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 			return vpnErr("ikev2", errors.New("psk mode needs a PSK"))
 		}
 		sc.PSK = cfg.PSK
+		sc.PSKUser = func(id string) bool {
+			c := a.store.Get().IKEv2
+			return c == nil || !c.PSKUserMode || a.vpnUser(id, "ikev2") != nil
+		}
 	case "mschapv2":
 		if a.ikev2Leaf(cfg.CertID) != nil {
 			if err := a.CheckIKEv2Cert(cfg); err != nil {
@@ -633,11 +629,6 @@ func (a *App) StartIKEv2(cfg IKEv2Config) error {
 		c := a.store.Get().IKEv2
 		if c != nil && c.Mode == "psk" && !c.PSKUserMode {
 			return vpnRoute{user: "__psk__", shared: true, policy: c.DefaultExitPolicy, exitVia: c.DefaultExit, exitPaths: c.DefaultExitPaths, exitMode: c.DefaultExitMode, quality: c.DefaultExitQuality, iface: c.DefaultExitIface, expand: c.DefaultExitExpand}, true
-		}
-		if c != nil && c.Mode == "psk" && !a.knownUser(id) {
-			// the shared key alone signs in: an identity that is no user's
-			// goes out directly
-			return vpnRoute{user: id, shared: true}, true
 		}
 		return a.userRoute(id, "ikev2")
 	}

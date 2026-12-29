@@ -111,6 +111,9 @@ type ServerConfig struct {
 	// OnSession reports a client's tunnel address coming up / going away and
 	// the identity it authenticated as. (hy2scale P3)
 	OnSession func(up bool, user string, addr netip.Addr, peer netip.AddrPort) // peer: the client's own address (hy2scale P16)
+	// PSKUser, if set, says whether a client that proved the PSK may sign in
+	// under the identity it gives. (hy2scale P21)
+	PSKUser func(id string) bool
 
 	// PostQuantumOnly requires a post-quantum key exchange (ML-KEM-768 over
 	// RFC 9370) AND post-quantum authentication, refusing anything less rather
@@ -249,6 +252,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		TCP:                    cfg.TCP,
 		ListenPacket:           cfg.ListenPacket,
 		OnSession:              cfg.OnSession,
+		PSKUser:                cfg.PSKUser,
 		Logger:                 logger,
 		AssignAddr: func(want ike.AddressRequest) (ike.Assignment, error) {
 			var a ike.Assignment

@@ -126,6 +126,9 @@ Every change is marked `hy2scale P<n>` in the source.
 - **P20 — renewed server certificate.** `GetCertificate` on the IKEv2 server
   config gives the certificate for each authentication, so a renewed one is
   used without restarting the server; established sessions stay.
+- **P21 — identities behind a PSK.** `PSKUser` on the IKEv2 server config is
+  asked about the identity of a client that proved the PSK; one it refuses is
+  answered with AUTHENTICATION_FAILED.
 
 ## Updating
 

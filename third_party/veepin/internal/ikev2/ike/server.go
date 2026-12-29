@@ -118,6 +118,9 @@ type Config struct {
 	// goes away, with the identity it authenticated as (the EAP username when
 	// EAP was used). (hy2scale P3)
 	OnSession func(up bool, user string, addr netip.Addr, peer netip.AddrPort) // peer: the client's own address (hy2scale P16)
+	// PSKUser, if set, says whether a client that proved the PSK may sign in
+	// under the identity it gives. (hy2scale P21)
+	PSKUser func(id string) bool
 
 	// IPTFSRate, when positive, makes every AGGFRAG Child SA transmit at that
 	// many bytes per second regardless of load. It is the traffic-flow

@@ -107,6 +107,11 @@ func (s *Server) handleIKEAuth(sa *IKESA, hdr payload.Header, inners []payload.R
 		s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
 		return
 	}
+	if id := sa.sessionUser(); s.cfg.PSKUser != nil && !s.cfg.PSKUser(id) { // hy2scale P21
+		s.log.Warnf("ikev2: IKE_AUTH (PSK) from %s refused: identity %q may not sign in", remote, id)
+		s.respondEncryptedNotify(sa, payload.IKE_AUTH, hdr.MessageID, payload.AuthenticationFailed, remote)
+		return
+	}
 
 	// Build our AUTH (PSK) and finish with the Child SA in one response.
 	localIDBody := idPayloadBody(s.cfg.LocalID)
