@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, ExpandButton, Badge, Table, Tooltip, IconCircleAlert, useToast, useSelection, useModalState, type Column,
+  Card, Button, Badge, IconPlus, Table, Tooltip, IconCircleAlert, useToast, useSelection, useModalState, type Column,
 } from '@hy2scale/ui';
 import type { UserConfig, Session, PasswordConflicts } from '@/api';
 import * as api from '@/api';
@@ -18,7 +18,10 @@ import UserModal from '@/components/UserModal';
 import UserInfoModal, { type UserInfoTab } from '@/components/UserInfoModal';
 import ShareUserModal from '@/components/ShareUserModal';
 import { useImportExport } from '@/components/ImportExport';
-import ResponsiveActions from '@/components/ResponsiveActions';
+import { AreaList, Dot } from '@/shell/area';
+import { ObjectView, useShownObject } from '@/shell/ObjectView';
+import SelectionBar from '@/shell/SelectionBar';
+import { usePageActions } from '@/store/barActions';
 import UsageMeter from '@/components/UsageMeter';
 import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
 import { boldMarkup } from '@/utils/richText';
@@ -187,32 +190,74 @@ export default function UsersPage() {
     },
   ];
 
+  usePageActions('users', [
+    { key: 'add', icon: <IconPlus />, label: t('users.addUser'), testId: 'user-add', onClick: (e) => edit.show(null, e) },
+    ...ie.actions,
+  ]);
+  const view = useShownObject<string>();
+  const shown = users.find((u) => u.id === view.shown) ?? null;
+  const directory = (
+    <AreaList count={users.length} groups={[
+      { key: 'all', items: [{ key: 'all', label: t('app.all'), active: !shown, testId: 'item-all', onClick: () => view.show(null) }] },
+      { key: 'users', items: users.map((u) => {
+        const n = sessionsByUser.get(u.username)?.length ?? 0;
+        return {
+          key: u.id, label: u.username, muted: !u.enabled, active: u === shown, meta: n || undefined,
+          lead: <Dot tone={!u.enabled ? 'gray' : isPast(u.expiry_date) ? 'red' : n ? 'green' : 'blue'} />,
+          onClick: () => view.show(u.id),
+          onOpen: (el: HTMLElement) => { const r = el.getBoundingClientRect(); edit.show(u.id, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
+        };
+      }) },
+    ]} />
+  );
+  const dialogs = (
+    <>
+      <UserModal
+        {...edit.modalProps}
+        editing={edit.data ? users.find((u) => u.id === edit.data) || null : null}
+      />
+      {ie.modal}
+      <ShareUserModal
+        {...share.modalProps}
+        user={share.data ? users.find((u) => u.id === share.data) || null : null}
+      />
+    </>
+  );
+  if (shown) {
+    return (
+      <div className="hy-page">
+        {directory}
+        <ObjectView key={shown.id}>
+          <UserInfoModal open onClose={() => view.set(null)} user={shown} tab="details"
+            sessions={sessionsByUser.get(shown.username) || noSessions}
+            conflicts={conflicts[shown.username]}
+            onKick={handleKick}
+            onEdit={(u, from) => edit.show(u.id, from)}
+            onShare={(u, from) => share.show(u.id, from)} />
+        </ObjectView>
+        {dialogs}
+      </div>
+    );
+  }
+
   return (
     <div className="hy-page">
-      <Card
-        fill={1}
-        title={t('users.title')}
-        count={users.length}
-        actions={
-          <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear}>
-            <BulkButtons selected={selected} isEnabled={(u) => u.enabled}
-              onToggle={(enabled) => actions.toggle(selected, enabled)} onDelete={() => actions.remove(selected)}
-              deleteLabel={leaving ? t('users.leave') : undefined}>
-              <Button size="sm" onClick={() => actions.reset(selected)}>{t('users.bulkResetTraffic')}</Button>
-              {one && <Button size="sm" data-testid="user-share" onClick={(e) => share.show(one.id, e)}>{t('users.share')}</Button>}
-              {one?.shared && (
-                <Button size="sm" variant="danger" data-testid="user-delete-everywhere" onClick={() => actions.deleteEverywhere(one)}>
-                  {t('users.deleteEverywhere')}
-                </Button>
-              )}
-            </BulkButtons>
-            <EditSelectedButton selected={selected} onEdit={(u, e) => edit.show(u.id, e)} />
-            <ExpandButton variant="primary" label={t('users.addUser')} moreLabel={t('app.moreActions')}
-              onClick={(e) => edit.show(null, e)} actions={ie.actions} />
-          </ResponsiveActions>
-        }
-        noPadding
-      >
+      {directory}
+      <SelectionBar count={selection.count} onClear={selection.clear}>
+        <BulkButtons selected={selected} isEnabled={(u) => u.enabled}
+          onToggle={(enabled) => actions.toggle(selected, enabled)} onDelete={() => actions.remove(selected)}
+          deleteLabel={leaving ? t('users.leave') : undefined}>
+          <Button size="sm" onClick={() => actions.reset(selected)}>{t('users.bulkResetTraffic')}</Button>
+          {one && <Button size="sm" data-testid="user-share" onClick={(e) => share.show(one.id, e)}>{t('users.share')}</Button>}
+          {one?.shared && (
+            <Button size="sm" variant="danger" data-testid="user-delete-everywhere" onClick={() => actions.deleteEverywhere(one)}>
+              {t('users.deleteEverywhere')}
+            </Button>
+          )}
+        </BulkButtons>
+        <EditSelectedButton selected={selected} onEdit={(u, e) => edit.show(u.id, e)} />
+      </SelectionBar>
+      <Card fill={1} noPadding>
         <ListScope selection={selection}>
           <Table
             id="users"
@@ -227,17 +272,7 @@ export default function UsersPage() {
         </ListScope>
       </Card>
 
-      <UserModal
-        {...edit.modalProps}
-        editing={edit.data ? users.find((u) => u.id === edit.data) || null : null}
-      />
-
-      {ie.modal}
-
-      <ShareUserModal
-        {...share.modalProps}
-        user={share.data ? users.find((u) => u.id === share.data) || null : null}
-      />
+      {dialogs}
 
       <UserInfoModal
         {...info.modalProps}

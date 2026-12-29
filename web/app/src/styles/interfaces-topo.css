@@ -3,7 +3,7 @@
    Nodes are HTML in a transformed stage; edges are SVG. SVG paints use a
    literal `color` + `stroke: currentColor` (see docs/dark-reader-testing.md).
    Card row heights must match the constants in InterfacesTopoView.tsx. */
-.iface-topo{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--bg);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.iface-topo{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--surface);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .iface-topo:active{cursor:grabbing}
 .iface-topo-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text-muted);font-size:13px}
 .iface-topo-stage{position:absolute;left:0;top:0;transform-origin:0 0}

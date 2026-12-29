@@ -17,6 +17,7 @@ import '@/styles/index.css';
 import { setTokenGetter } from '@/api/client';
 import { getToken } from '@/hooks/useAuth';
 import '@/i18n';
+import { LeaveGuard } from '@/store/unsaved';
 import App from './App';
 
 // Wire up token getter for API client
@@ -94,6 +95,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <ToastProvider>
           <ConfirmProvider>
             <ToastBridge />
+            <LeaveGuard />
             <UiLabels>
               <App />
             </UiLabels>

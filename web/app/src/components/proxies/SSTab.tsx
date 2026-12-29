@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Button, Input, Select, Toggle, FormGroup, FormStack, FormRow, Hint, useToast } from '@hy2scale/ui';
+import { Card, Input, Select, Toggle, FormGroup, FormStack, FormRow, Hint, useToast } from '@hy2scale/ui';
 import * as api from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 
 export default function SSTab() {
   const { t } = useTranslation();
@@ -21,21 +22,21 @@ export default function SSTab() {
   const [loading, setLoading] = useState(false);
 
   // Seed once from the first fetch; refetches must not revert unsaved edits.
-  const resync = useServerFormInit(ssQ, (d) => {
+  const form = useServerForm(ssQ, (d) => {
     const ss = d;
     if (ss) {
       setEnabled(ss.enabled);
       setListen(ss.listen || '0.0.0.0:8388');
       setMethod(ss.method || 'aes-256-gcm');
     }
-  });
+  }, { enabled, listen, method });
 
   const handleSave = async () => {
     setLoading(true);
     try {
       await api.updateSS({ listen, enabled, method });
       toast.success(t('ss.saved'));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['ss'] });
     } catch (e: any) {
       toast.error(String(e.message || e));
@@ -46,6 +47,7 @@ export default function SSTab() {
 
   return (
     <Card fill={1} title={t('ss.title')}>
+      <SaveActions dirty={form.dirty} saving={loading} onSave={handleSave} onRevert={form.revert} />
       <FormStack maxWidth={400}>
         <FormRow>
           <FormGroup label={t('app.enabled')}>
@@ -70,7 +72,6 @@ export default function SSTab() {
           />
         </FormGroup>
         <Hint>{t('ss.desc')}</Hint>
-        <Button variant="primary" className="align-start" onClick={handleSave} loading={loading}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

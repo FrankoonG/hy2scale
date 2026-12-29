@@ -8,9 +8,11 @@ export interface TabPanelProps {
   keys?: string[];
   /** When true, the active child's panels stack with the page gap. */
   fill?: boolean;
+  /** Slide sideways (tabs in a row) or up and down (tabs in a column). */
+  axis?: 'x' | 'y';
 }
 
-export function TabPanel({ activeKey, children, keys, fill }: TabPanelProps) {
+export function TabPanel({ activeKey, children, keys, fill, axis = 'x' }: TabPanelProps) {
   const prevKey = useRef(activeKey);
   const dirRef = useRef(1);
 
@@ -49,9 +51,9 @@ export function TabPanel({ activeKey, children, keys, fill }: TabPanelProps) {
           exit="exit"
           style={motionStyle}
           variants={{
-            enter: (d: number) => ({ opacity: 0, x: 20 * d }),
-            center: { opacity: 1, x: 0, transition: { duration: 0.35, ease: 'easeOut' } },
-            exit: (d: number) => ({ opacity: 0, x: -20 * d, transition: { duration: 0.2 } }),
+            enter: (d: number) => ({ opacity: 0, x: axis === 'x' ? 20 * d : 0, y: axis === 'y' ? 20 * d : 0 }),
+            center: { opacity: 1, x: 0, y: 0, transition: { duration: 0.35, ease: 'easeOut' } },
+            exit: (d: number) => ({ opacity: 0, x: axis === 'x' ? -20 * d : 0, y: axis === 'y' ? -20 * d : 0, transition: { duration: 0.2 } }),
           }}
         >
           {children}

@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useUiLabels } from './UiLabels';
-import { useDismiss } from '../hooks/useDismiss';
-import { popMotion } from './Menu';
+import { HoverCard } from './HoverTip';
 import { Select } from './Select';
 import { readStored, writeStored } from '../hooks/useStoredState';
 import { IconChevronLeft, IconChevronRight, IconColumns3, IconGripVertical } from '../icons';
@@ -130,73 +127,38 @@ export function usePager(total: number, size: number, resetKey: string) {
 /** The column button at the right end of a table's header row. */
 export function ColumnMenu<C extends ColumnPrefsSpec>({ prefs }: { prefs: ReturnType<typeof useColumnPrefs<C>> }) {
   const L = useUiLabels();
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const [drag, setDrag] = useState<string | null>(null);
-  const btn = useRef<HTMLButtonElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const place = () => {
-      const r = btn.current?.getBoundingClientRect();
-      if (r) setPos({ top: r.bottom + 4, right: window.innerWidth - r.right });
-    };
-    place();
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [open]);
-  useDismiss([pop, btn], () => setOpen(false), { enabled: open });
 
   if (prefs.menuItems.length === 0) return null;
   const label = (c: C) => c.menuTitle ?? (typeof c.title === 'string' ? c.title : c.key);
   return (
-    <>
-      <button
-        ref={btn}
-        type="button"
-        className={clsx('hy-col-btn', (open || prefs.customized) && 'active')}
-        title={L.columns}
-        aria-label={L.columns}
-        onClick={() => setOpen((o) => !o)}
-      >
+    <HoverCard menu className="hy-col-menu" content={<>
+      <div className="hy-col-menu-head">
+        <span>{L.columns}</span>
+        {prefs.customized && (
+          <button type="button" className="hy-col-menu-reset" onClick={prefs.reset}>{L.reset}</button>
+        )}
+      </div>
+      {prefs.menuItems.map((c) => (
+        <label
+          key={c.key}
+          className={clsx('hy-col-menu-item', drag === c.key && 'dragging')}
+          draggable
+          onDragStart={(e) => { setDrag(c.key); e.dataTransfer.effectAllowed = 'move'; }}
+          onDragEnter={() => { if (drag && drag !== c.key) prefs.move(drag, c.key); }}
+          onDragOver={(e) => e.preventDefault()}
+          onDragEnd={() => setDrag(null)}
+        >
+          <span className="hy-col-menu-grip" aria-hidden="true"><IconGripVertical size={12} /></span>
+          <input type="checkbox" checked={!prefs.hidden.has(c.key)} onChange={() => prefs.toggle(c.key)} />
+          <span className="hy-col-menu-label">{label(c)}</span>
+        </label>
+      ))}
+    </>}>
+      <button type="button" className={clsx('hy-col-btn', prefs.customized && 'active')} aria-label={L.columns}>
         <IconColumns3 size={15} />
       </button>
-      {createPortal(
-        <AnimatePresence>
-          {open && pos && (
-            <motion.div ref={pop} className="hy-col-menu" style={{ top: pos.top, right: pos.right, transformOrigin: 'top right' }} role="menu" {...popMotion}>
-              <div className="hy-col-menu-head">
-                <span>{L.columns}</span>
-                {prefs.customized && (
-                  <button type="button" className="hy-col-menu-reset" onClick={prefs.reset}>{L.reset}</button>
-                )}
-              </div>
-              {prefs.menuItems.map((c) => (
-                <label
-                  key={c.key}
-                  className={clsx('hy-col-menu-item', drag === c.key && 'dragging')}
-                  draggable
-                  onDragStart={(e) => { setDrag(c.key); e.dataTransfer.effectAllowed = 'move'; }}
-                  onDragEnter={() => { if (drag && drag !== c.key) prefs.move(drag, c.key); }}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDragEnd={() => setDrag(null)}
-                >
-                  <span className="hy-col-menu-grip" aria-hidden="true"><IconGripVertical size={12} /></span>
-                  <input type="checkbox" checked={!prefs.hidden.has(c.key)} onChange={() => prefs.toggle(c.key)} />
-                  <span className="hy-col-menu-label">{label(c)}</span>
-                </label>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body,
-      )}
-    </>
+    </HoverCard>
   );
 }
 

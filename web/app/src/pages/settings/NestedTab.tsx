@@ -20,10 +20,7 @@ export default function NestedTab({ sys }: { sys: SystemForm }) {
         <FormGroup label={t('settings.maxCacheEntries')}>{num('max_cache_entries', 1, 100000)}</FormGroup>
         <FormGroup label={t('settings.maxResponseBytes')}>{num('max_response_bytes', 1024, 16777216, 'B')}</FormGroup>
         <FormGroup label={t('settings.maxFetchFanOut')}>{num('max_fetch_fan_out', 1, 64)}</FormGroup>
-        <div className="button-row">
-          <Button variant="primary" onClick={() => sys.save('nested')} loading={sys.saving === 'nested'}>{t('app.save')}</Button>
-          <Button variant="ghost" onClick={sys.restoreNestedDefaults}>{t('settings.restoreDefaults')}</Button>
-        </div>
+        <Button className="align-start" onClick={sys.restoreNestedDefaults}>{t('settings.restoreDefaults')}</Button>
       </FormStack>
     </Card>
   );

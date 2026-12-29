@@ -2,11 +2,13 @@ import { useCallback, useRef, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Card, ExpandButton, Table, Tooltip, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
+import { Card, IconPlus, Table, Tooltip, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
 import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
 import { LiveExitPopover } from '@/components/LiveExitPopover';
 import { usePolicySets } from '@/components/users/userKind';
-import ResponsiveActions from '@/components/ResponsiveActions';
+import { AreaList } from '@/shell/area';
+import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import { usePageActions } from '@/store/barActions';
 import { useImportExport } from '@/components/ImportExport';
 import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
 import { useBulkAction } from '@/hooks/useBulkAction';
@@ -92,24 +94,28 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
     { key: 'ka', title: t('wg.ka'), width: '50px', sortValue: (p) => p.keepalive || null, render: (p) => <>{p.keepalive || '—'}</> },
   ];
 
+  usePageActions('endpoints', [
+    { key: 'add', icon: <IconPlus />, label: t('wg.addPeer'), testId: 'wg-add-peer', onClick: (e) => edit.show(null, e) },
+    ...ie.actions,
+  ]);
+
   return (
     <div className="wg-panels">
-      <WgServerCard wgQ={wgQ} onAddress={onAddress} />
+      <AreaList count={peers.length} groups={[
+        { key: 'server', items: [{ key: 'server', label: t('wg.title'), active: selection.count === 0, testId: 'item-server', onClick: selection.clear }] },
+        { key: 'peers', label: t('wg.peers'), items: peers.map((p) => ({
+          key: p.name, label: p.name, active: selection.count === 1 && selection.selected.has(p.name),
+          onClick: () => pickRow(selection, p.name),
+          onOpen: (el: HTMLElement) => { const r = el.getBoundingClientRect(); showConfig(p.name, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
+        })) },
+      ]} />
+      <WgServerCard wgQ={wgQ} onAddress={onAddress} noActions={selection.count > 0} />
+      <SelectionBar count={selection.count} onClear={selection.clear}>
+        <BulkButtons selected={selected} onDelete={bulkDelete} />
+        <EditSelectedButton selected={selected} onEdit={(p, e) => edit.show(p, e)} />
+      </SelectionBar>
 
-      <Card
-        fill={1}
-        title={t('wg.peers')}
-        count={peers.length}
-        actions={
-          <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear}>
-            <BulkButtons selected={selected} onDelete={bulkDelete} />
-            <EditSelectedButton selected={selected} onEdit={(p, e) => edit.show(p, e)} />
-            <ExpandButton variant="primary" label={t('wg.addPeer')} moreLabel={t('app.moreActions')}
-              onClick={(e) => edit.show(null, e)} actions={ie.actions} />
-          </ResponsiveActions>
-        }
-        noPadding
-      >
+      <Card fill={1} title={t('wg.peers')} count={peers.length} noPadding>
         <ListScope selection={selection}>
           <Table
             id="wg.peers"

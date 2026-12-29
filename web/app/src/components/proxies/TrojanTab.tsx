@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Button, Input, Select, Toggle, FormGroup, FormStack, FormRow, Hint, useToast } from '@hy2scale/ui';
+import { Card, Input, Select, Toggle, FormGroup, FormStack, FormRow, Hint, useToast } from '@hy2scale/ui';
 import * as api from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 
 const DEFAULT_LISTEN = '0.0.0.0:443';
 
@@ -24,14 +25,14 @@ export default function TrojanTab() {
   const [loading, setLoading] = useState(false);
 
   // Seed once from the first fetch; refetches must not revert unsaved edits.
-  const resync = useServerFormInit(trojanQ, (d) => {
+  const form = useServerForm(trojanQ, (d) => {
     if (d) {
       setEnabled(d.enabled);
       setListen(d.listen || DEFAULT_LISTEN);
       setCertId(d.cert_id || 'default');
       setFallback(d.fallback || '');
     }
-  });
+  }, { enabled, listen, certId, fallback });
 
   const handleSave = async () => {
     if (!certs.some((c) => c.id === certId && !!c.key_file)) { toast.error(t('trojan.certRequired')); return; }
@@ -39,7 +40,7 @@ export default function TrojanTab() {
     try {
       await api.updateTrojan({ listen: listen.trim(), enabled, cert_id: certId, fallback: fallback.trim() });
       toast.success(t('trojan.saved'));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['trojan'] });
     } catch (e: any) {
       toast.error(String(e.message || e));
@@ -53,6 +54,7 @@ export default function TrojanTab() {
 
   return (
     <Card fill={1} title={t('trojan.title')}>
+      <SaveActions dirty={form.dirty} saving={loading} onSave={handleSave} onRevert={form.revert} testId="trojan-save" />
       <FormStack maxWidth={400}>
         <FormRow>
           <FormGroup label={t('app.enabled')}>
@@ -69,7 +71,6 @@ export default function TrojanTab() {
           <Input value={fallback} onChange={(e) => setFallback(e.target.value)} placeholder="127.0.0.1:80" data-testid="trojan-fallback" />
         </FormGroup>
         <Hint>{t('trojan.desc')}</Hint>
-        <Button variant="primary" className="align-start" onClick={handleSave} loading={loading} data-testid="trojan-save">{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

@@ -37,6 +37,9 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           ref={ref}
           type={visible ? 'text' : 'password'}
           className={clsx('hy-input', error && 'error', className)}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
           {...props}
         />
         {hasGenerate && (

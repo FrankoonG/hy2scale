@@ -1,8 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { BarAction } from '@/store/barActions';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Button, Modal, Toggle, FormStack, Hint, IconDownload, IconUpload, useToast, useModalState, type ExpandAction,
+  Button, Modal, Toggle, FormStack, Hint, IconDownload, IconUpload, useToast, useModalState,
 } from '@hy2scale/ui';
 import * as api from '@/api';
 import {
@@ -15,9 +16,9 @@ const loadFile = () => import('./rulesFile');
 
 /**
  * Export / import of every set as one YAML file (sets referenced by name).
- * Actions for the new-set button's menu, plus the import dialog.
+ * Page actions, plus the import dialog.
  */
-export function useRulesImportExport(cfg: PolicyConfig | undefined): { actions: ExpandAction[]; modal: ReactNode } {
+export function useRulesImportExport(cfg: PolicyConfig | undefined): { actions: BarAction[]; modal: ReactNode } {
   const { t } = useTranslation();
   const toast = useToast();
   const qc = useQueryClient();
@@ -108,9 +109,9 @@ export function useRulesImportExport(cfg: PolicyConfig | undefined): { actions: 
   };
 
   const close = () => { dlg.close(); setResult(null); };
-  const actions: ExpandAction[] = [
-    { key: 'import', label: t('import.import'), icon: IconUpload, onClick: (e) => dlg.show(undefined, e), testId: 'import-rules' },
-    { key: 'export', label: t('import.export'), icon: IconDownload, onClick: doExport, testId: 'export-rules' },
+  const actions: BarAction[] = [
+    { key: 'import', label: t('import.import'), icon: <IconUpload />, onClick: (e) => dlg.show(undefined, e), testId: 'import-rules' },
+    { key: 'export', label: t('import.export'), icon: <IconDownload />, onClick: doExport, testId: 'export-rules' },
   ];
   const modal = (
     <Modal open={dlg.open} onClose={close} title={t('import.importRules')} animateFrom={dlg.origin}

@@ -6,7 +6,8 @@ import {
 } from '@hy2scale/ui';
 import { downloadBlob } from '@/utils/download';
 import * as api from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 import VPNStatus from './VPNStatus';
 import { useShareHost } from '@/hooks/useShareHost';
 
@@ -50,7 +51,7 @@ export default function OpenVPNTab() {
   const [loading, setLoading] = useState(false);
 
   // Seed once from the first fetch; refetches must not revert unsaved edits.
-  const resync = useServerFormInit(ovpnQ, (d) => {
+  const form = useServerForm(ovpnQ, (d) => {
     if (d) {
       setEnabled(d.enabled);
       setPort(String(d.port || 1194));
@@ -69,7 +70,7 @@ export default function OpenVPNTab() {
       setRoutes((d.routes || []).join('\n'));
       setExtra(d.profile_extra || '');
     }
-  });
+  }, { enabled, port, proto, listenIP, pool, pool6, certId, mtu, dns, control, digest, shape, fullTunnel, tunnelIPv6, routes, extra });
 
   const save = async (rotateKey = false) => {
     if (!pool) { toast.error(t('openvpn.poolRequired')); return; }
@@ -83,7 +84,7 @@ export default function OpenVPNTab() {
         ...(rotateKey ? { rotate_key: true } : {}),
       });
       toast.success(t(rotateKey ? 'openvpn.keyRotated' : 'openvpn.saved'));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['openvpn'] });
     } catch (e: any) {
       toast.error(String(e.message || e));
@@ -116,7 +117,8 @@ export default function OpenVPNTab() {
   return (
     <>
       <Card fill={1} title={<>{t('openvpn.title')} <VPNStatus running={ovpn?.running} connected={ovpn?.connected} /></>}>
-        <FormStack maxWidth={560}>
+        <SaveActions dirty={form.dirty} saving={loading} onSave={() => save()} onRevert={form.revert} testId="ovpn-save" />
+      <FormStack maxWidth={560}>
           <FormGroup label={t('app.enabled')}>
             <Toggle checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           </FormGroup>
@@ -187,7 +189,6 @@ export default function OpenVPNTab() {
             <Textarea rows={3} value={extra} onChange={(e) => setExtra(e.target.value)} placeholder={'sndbuf 0\nrcvbuf 0'} className="mono" data-testid="ovpn-extra" />
           </FormGroup>
           <Hint>{t('openvpn.desc')}</Hint>
-          <Button variant="primary" className="align-start" onClick={() => save()} loading={loading} data-testid="ovpn-save">{t('app.save')}</Button>
         </FormStack>
       </Card>
       <Card title={t('openvpn.profile')}>

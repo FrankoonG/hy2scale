@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  Card, Button, Badge, Tooltip, TreeTable, TreeCell, MenuCheck, useToast, useConfirm, useSelection,
+  Card, Button, Badge, Tooltip, TreeTable, TreeCell, IconEye, IconEyeOff, IconPlus, useToast, useConfirm, useSelection,
   type TreeNode, type TreeColumn, type TreeRowMeta,
 } from '@hy2scale/ui';
 import { ipSortKey } from '@/utils/ipaddr';
@@ -16,11 +16,14 @@ import InterfaceModal, { childToBody } from '@/components/InterfaceModal';
 import InterfaceDeleteModal from '@/components/InterfaceDeleteModal';
 import InterfaceDetailModal from '@/components/InterfaceDetailModal';
 import InterfaceParentModal from '@/components/InterfaceParentModal';
-import ResponsiveActions from '@/components/ResponsiveActions';
 import IfaceTypeBadge, { isHiddenIface } from '@/components/IfaceTypeBadge';
 import InterfacesTopoView from '@/components/InterfacesTopoView';
 import { usePageView, useIfaceOpts } from '@/store/pageView';
 import { useNodeStore } from '@/store/node';
+import { usePageActions } from '@/store/barActions';
+import { useViewSwitch } from '@/shell/useViewSwitch';
+import { AreaList, Dot, type AreaItem } from '@/shell/area';
+import SelectionBar, { pickRow } from '@/shell/SelectionBar';
 import { PublicIP } from '@/components/CountryFlag';
 
 type Row = { type: 'iface'; iface: IfaceEntry };
@@ -49,6 +52,7 @@ export default function InterfacesPage() {
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const [view] = usePageView('interfaces');
+  const viewSwitch = useViewSwitch('interfaces');
   const hostName = useNodeStore((s) => s.node?.name);
 
   const { data, isError, error } = useQuery({
@@ -429,33 +433,38 @@ export default function InterfacesPage() {
     .sort(byName)
     .map((x) => x.name);
 
-  // Shared by the list (card header) and the topology (top-right overlay).
-  const actionBar = (
-    <ResponsiveActions
-      selectedCount={selection.count}
-      onClearSelection={selection.clear}
-      // In the topology this lives in the style menu.
-      more={view === 'topo' ? undefined : (
-        <MenuCheck checked={showHidden} onChange={setShowHidden} testId="show-hidden"
-          count={hiddenCount > 0 ? hiddenCount : undefined}>
-          {t('iface.showHidden')}
-        </MenuCheck>
-      )}
-    >
-      {selActions()}
-      <span title={capReason || undefined} className="inline-flex" data-testid="add-child-wrap">
-        <Button size="sm" variant="primary" disabled={!!capReason || parents.length === 0} data-testid="add-child"
-          onClick={(e) => {
-            setClickPos(anchorOf(e));
-            // One selected NIC that takes children: skip the picker.
-            if (selParent) setModal({ parent: selParent, editing: null });
-            else setPicking(true);
-          }}>
-          {t('iface.addChild')}
-        </Button>
-      </span>
-    </ResponsiveActions>
-  );
+  // Actions of the selected interfaces, in the content bar.
+  const actionBar = <SelectionBar count={selection.count} onClear={selection.clear}>{selActions()}</SelectionBar>;
+  usePageActions('interfaces', [
+    {
+      key: 'add', icon: <IconPlus />, label: t('iface.addChild'), testId: 'add-child', hover: capReason || undefined,
+      disabled: !!capReason || parents.length === 0,
+      onClick: (e) => {
+        setClickPos(anchorOf(e));
+        // One selected NIC that takes children: skip the picker.
+        if (selParent) setModal({ parent: selParent, editing: null });
+        else setPicking(true);
+      },
+    },
+    // the topology has it in its style menu
+    view !== 'topo' && hiddenCount > 0 && {
+      key: 'hidden', icon: showHidden ? <IconEye /> : <IconEyeOff />, label: t('iface.showHidden'), active: showHidden, testId: 'show-hidden',
+      onClick: () => setShowHidden(!showHidden),
+    },
+    viewSwitch,
+  ]);
+  // The directory: the interfaces, sub-interfaces under their parent.
+  const items: AreaItem[] = nodes.flatMap((n) => [n, ...(n.children || []).map((c) => ({ ...c, sub: true }))]).map((n) => {
+    const x = n.data.iface;
+    return {
+      key: n.key, label: x.name, depth: 'sub' in n ? 1 : 0, muted: x.enabled === false,
+      lead: <Dot tone={x.enabled === false ? 'gray' : x.up ? 'green' : 'red'} />,
+      active: selection.count === 1 && selection.selected.has(n.key),
+      onClick: () => pickRow(selection, n.key),
+      onOpen: (el) => { const r = el.getBoundingClientRect(); setDetailFrom({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); setDetail(x.name); },
+    };
+  });
+  const directory = <AreaList count={list.length} groups={[{ key: 'ifaces', items }]} />;
   const emptyText = <span>{isError ? `${t('iface.loadFailed')}: ${String((error as any)?.message || error)}` : data ? t('iface.empty') : t('app.loading')}</span>;
 
   const modals = (
@@ -509,6 +518,7 @@ export default function InterfacesPage() {
   if (view === 'topo') {
     return (
       <div className="hy-topo-full">
+        {directory}
         <InterfacesTopoView
           list={list}
           egress={egress}
@@ -532,12 +542,9 @@ export default function InterfacesPage() {
 
   return (
     <div className="hy-page">
-      <Card
-        title={t('iface.title')}
-        count={list.length}
-        noPadding
-        actions={actionBar}
-      >
+      {directory}
+      {actionBar}
+      <Card noPadding>
         <TreeTable
           id="interfaces"
           columns={columns}

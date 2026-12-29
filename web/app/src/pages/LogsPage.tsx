@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Card, Button, Input, Select, SegmentedControl, MenuCheck, Pager, useStoredState, boolCodec, type SegmentedItem } from '@hy2scale/ui';
+import { IconDownload, IconRotateCw, IconWrapText, Input, Pager, useStoredState, boolCodec } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { LogEntry } from '@/api';
 import { useNodeStore } from '@/store/node';
-import ResponsiveActions from '@/components/ResponsiveActions';
-import { StorageButton } from '@/components/StorageCard';
+import { AreaList } from '@/shell/area';
+import { ContentActions } from '@/shell/ContentActions';
+import { usePageActions } from '@/store/barActions';
+import { useStorageDialog } from '@/components/StorageCard';
 import { downloadBlob } from '@/utils/download';
 
 const MAX = 5000;
@@ -175,11 +177,29 @@ export default function LogsPage() {
     downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), `${nodeName}-${stamp}.log`);
   };
 
-  const levelTabs: SegmentedItem<Level>[] = [
-    { key: 'all', label: t('logs.all'), count: counts.all, testId: 'logs-level-all' },
-    { key: 'warn', label: t('logs.warn'), count: counts.warn, tone: 'warn', testId: 'logs-level-warn' },
-    { key: 'error', label: t('logs.error'), count: counts.error, tone: 'danger', testId: 'logs-level-error' },
+  const storage = useStorageDialog('logs');
+  usePageActions('logs', [
+    { key: 'refresh', icon: <IconRotateCw />, label: t('logs.refresh'), testId: 'logs-refresh', disabled: refreshing, onClick: refresh },
+    { key: 'download', icon: <IconDownload />, label: t('logs.download'), testId: 'logs-download', disabled: !shown.length, onClick: download },
+    { key: 'wrap', icon: <IconWrapText />, label: t('logs.wrap'), testId: 'logs-wrap', active: wrap, onClick: () => setWrap(!wrap) },
+    storage.action,
+  ]);
+  const levels: { key: Level; label: string; count: number }[] = [
+    { key: 'all', label: t('logs.all'), count: counts.all },
+    { key: 'warn', label: t('logs.warn'), count: counts.warn },
+    { key: 'error', label: t('logs.error'), count: counts.error },
   ];
+  const directory = (
+    <AreaList count={shown.length} groups={[
+      { key: 'levels', items: levels.map((l) => ({
+        key: l.key, label: l.label, meta: l.count, active: level === l.key, testId: `logs-level-${l.key}`, onClick: () => setLevel(l.key),
+      })) },
+      // pressing the source shown shows every source again
+      { key: 'sources', label: t('logs.sources'), items: sources.map((x) => ({
+        key: `src:${x}`, label: x, active: src === x, testId: `logs-src-${x}`, onClick: () => setSrc(src === x ? '' : x),
+      })) },
+    ]} />
+  );
 
   const truncatedHead = live.length > 0 && live[0].seq > 1;
 
@@ -203,31 +223,11 @@ export default function LogsPage() {
 
   return (
     <div className="hy-page logs-page">
-      <Card
-        className="logs-card"
-        title={t('logs.title')}
-        count={shown.length}
-        noPadding
-        actions={
-          <ResponsiveActions
-            more={
-              <MenuCheck checked={wrap} onChange={setWrap} testId="logs-wrap">{t('logs.wrap')}</MenuCheck>
-            }
-          >
-            <SegmentedControl items={levelTabs} value={level} onChange={setLevel} />
-            <Select
-              className="logs-src-select"
-              value={src}
-              onChange={(e) => setSrc(e.target.value)}
-              options={[{ value: '', label: t('logs.allSources') }, ...sources.map((s) => ({ value: s, label: s }))]}
-            />
-            <Input className="logs-search" value={query} placeholder={t('logs.search')} onChange={(e) => setQuery(e.target.value)} data-testid="logs-search" />
-            <StorageButton kind="logs" />
-            <Button size="sm" onClick={refresh} loading={refreshing} data-testid="logs-refresh">{t('logs.refresh')}</Button>
-            <Button size="sm" onClick={download} disabled={!shown.length} data-testid="logs-download">{t('logs.download')}</Button>
-          </ResponsiveActions>
-        }
-      >
+      {directory}
+      <ContentActions>
+        <Input className="logs-search" value={query} placeholder={t('logs.search')} onChange={(e) => setQuery(e.target.value)} data-testid="logs-search" />
+      </ContentActions>
+      <div className="logs-card">
         <div className="logs-body">
           <div ref={viewRef} className={clsx('logs-view', wrap && 'wrap')} onScroll={onScroll} data-testid="logs-view">
             {truncatedHead && curPage === 1 && <div className="log-note">{t('logs.olderDropped')}</div>}
@@ -244,7 +244,8 @@ export default function LogsPage() {
         </div>
         <Pager total={shown.length} size={size} onSize={setPageSize} sizes={PAGE_SIZES}
           pager={{ page: curPage, pages, setPage: goPage }} />
-      </Card>
+      </div>
+      {storage.dialog}
     </div>
   );
 }

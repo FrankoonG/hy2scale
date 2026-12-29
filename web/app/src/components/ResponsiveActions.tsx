@@ -12,16 +12,19 @@ interface Props {
   children?: ReactNode;
   /** View options (behind a trailing button when wide). */
   more?: ReactNode;
+  /** Window width at or below which everything folds into one menu. */
+  narrowAt?: number;
 }
 
 /** The framework ActionBar with this app's translated labels. */
-export default function ResponsiveActions({ selectedCount = 0, onClearSelection, selectedLabel, children, more }: Props) {
+export default function ResponsiveActions({ selectedCount = 0, onClearSelection, selectedLabel, children, more, narrowAt }: Props) {
   const { t } = useTranslation();
   return (
     <ActionBar
       selectedCount={selectedCount}
       onClearSelection={onClearSelection}
       more={more}
+      narrowAt={narrowAt}
       labels={{
         selected: selectedLabel ?? t('app.selected', { count: selectedCount }),
         clear: t('app.clearSelection'),

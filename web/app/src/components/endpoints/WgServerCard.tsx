@@ -2,17 +2,20 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import {
-  Card, Button, Input, Toggle, FormGroup, FormGrid, FormStack, Badge, IconButton, IconWandSparkles, useToast,
+  Card, Input, Toggle, FormGroup, FormGrid, FormStack, Badge, IconButton, IconWandSparkles, useToast,
 } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { WireGuardConfig } from '@/api';
-import { useServerFormInit } from '@/hooks/useFormInit';
+import { useServerForm } from '@/hooks/useFormInit';
+import { SaveActions } from '@/shell/ContentActions';
 
 /** WireGuard server: listen port, addresses, key pair, MTU. */
-export default function WgServerCard({ wgQ, onAddress }: {
+export default function WgServerCard({ wgQ, onAddress, noActions }: {
   wgQ: UseQueryResult<WireGuardConfig>;
   /** Current (possibly unsaved) server addresses, for new-peer suggestions. */
   onAddress: (v4: string, v6: string) => void;
+  /** The content bar holds other actions now (those of the selected peers); edits not yet saved keep theirs beside them. */
+  noActions?: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -32,7 +35,7 @@ export default function WgServerCard({ wgQ, onAddress }: {
 
   // Server fields seed once and after their own save; peer add/edit/delete
   // also refetches ['wireguard'] and must not revert unsaved server edits.
-  const resync = useServerFormInit(wgQ, (d) => {
+  const form = useServerForm(wgQ, (d) => {
     setEnabled(d.enabled);
     setListenPort(String(d.listen_port || ''));
     setAddressRaw(d.address || '');
@@ -41,7 +44,7 @@ export default function WgServerCard({ wgQ, onAddress }: {
     setPrivKey(d.private_key || '');
     setPubKey(d.public_key || '');
     setMtu(String(d.mtu || 1420));
-  });
+  }, { enabled, listenPort, address, address6, privKey, mtu });
 
   const handleSave = async () => {
     setSaving(true);
@@ -51,7 +54,7 @@ export default function WgServerCard({ wgQ, onAddress }: {
         address, address6: address6.trim(), private_key: privKey, mtu: parseInt(mtu) || 1420,
       } as any);
       toast.success(t('wg.saved'));
-      resync();
+      form.resync();
       queryClient.invalidateQueries({ queryKey: ['wireguard'] });
     } catch (e: any) { toast.error(String(e.message || e)); }
     finally { setSaving(false); }
@@ -70,6 +73,7 @@ export default function WgServerCard({ wgQ, onAddress }: {
       {t('wg.title')}
       {wg?.running && <> <span className="status-dot-text">●</span> <Badge variant="green">{wg.connected ? t('wg.connectedStatus', { count: wg.connected }) : t('wg.runningStatus')}</Badge></>}
     </>}>
+      {(!noActions || form.dirty) && <SaveActions dirty={form.dirty} saving={saving} onSave={handleSave} onRevert={form.revert} testId="wg-save" />}
       <FormStack maxWidth={500}>
         <FormGrid>
           <FormGroup label={t('wg.port')}>
@@ -99,7 +103,6 @@ export default function WgServerCard({ wgQ, onAddress }: {
         <FormGroup label={t('wg.mtu')}>
           <Input type="number" value={mtu} onChange={(e) => setMtu(e.target.value)} />
         </FormGroup>
-        <Button variant="primary" className="align-start" onClick={handleSave} loading={saving}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

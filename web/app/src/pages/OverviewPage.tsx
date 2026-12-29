@@ -12,8 +12,6 @@ import type { IfaceEntry, IfaceFamilyKey } from '@/api/types';
 import { useNodeStore } from '@/store/node';
 import { fmtBytes, fmtRate, fmtDuration } from '@/hooks/useFormat';
 import { useTheme } from '@/theme';
-import VersionBadge from '@/components/VersionBadge';
-import { hasUpdate, useUpgradeStore } from '@/components/upgrade';
 import { PublicIP } from '@/components/CountryFlag';
 
 // ---------------------------------------------------------------------------
@@ -427,7 +425,6 @@ export default function OverviewPage() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const node = useNodeStore((s) => s.node);
-  const update = hasUpdate(useUpgradeStore((s) => s.status));
   const topology = useNodeStore((s) => s.topology);
   const [range, setRange] = useState<Range>('live');
   const dark = useTheme().theme === 'dark';
@@ -600,12 +597,11 @@ export default function OverviewPage() {
 
   return (
     <div className="hy-page ov-page">
-      <div className="ov-grid">
+      <div className="ov-grid ov-top">
         {/* This node */}
         <Card className="ov-span-5" title={t('overview.thisNode')}>
           <div className="ov-node-head">
             <span className="ov-node-name">{node?.node_id || '—'}</span>
-            {node?.version && <VersionBadge version={node.version} update={update} />}
             {node?.exit_node && <Badge variant="blue">{t('overview.exitNode')}</Badge>}
             <span className="ov-health">
               {issues.length === 0
@@ -713,29 +709,36 @@ export default function OverviewPage() {
             </div>
           </div>
           <div className="ov-list">
-            <div className="ov-svc ov-peer-head">
+            {servicesOn > 0 && <div className="ov-svc ov-peer-head">
               <span />
               <span>{t('overview.col.service')}</span>
               <span className="ov-r">{t('overview.col.port')}</span>
               <span className="ov-r">{t('overview.col.devices')}</span>
-            </div>
-            {services.map((s) => {
-              const dot = !s.on ? 'off' : s.running === false ? 'bad' : 'ok';
+            </div>}
+            {services.filter((s) => s.on).map((s) => {
+              const dot = s.running === false ? 'bad' : 'ok';
               return (
-                <div key={s.key} className={clsx('ov-svc', !s.on && 'ov-dim')} {...linkProps(() => navigate(svcPage(s.key), { state: { tab: s.key } }))}>
+                <div key={s.key} className="ov-svc" {...linkProps(() => navigate(svcPage(s.key), { state: { tab: s.key } }))}>
                   <i className={clsx('ov-dot', dot)} />
                   <span className="ov-svc-name">
-                    {s.label}{s.on && <i className="ov-legend-sq" style={{ color: SVC_COLORS[s.key] }} />}
+                    {s.label}<i className="ov-legend-sq" style={{ color: SVC_COLORS[s.key] }} />
                   </span>
-                  <span className="ov-r ov-mono ov-muted">{s.on ? s.port || '—' : ''}</span>
+                  <span className="ov-r ov-mono ov-muted">{s.port || '—'}</span>
                   <span className="ov-r ov-mono">
-                    {!s.on ? <span className="ov-muted">{t('overview.off')}</span>
-                      : s.running === false ? <span className="ov-bad-text">{t('overview.stopped')}</span>
+                    {s.running === false ? <span className="ov-bad-text">{t('overview.stopped')}</span>
                       : s.devices}
                   </span>
                 </div>
               );
             })}
+            {servicesOn < services.length && (
+              <div className="ov-svc-off">
+                <span className="ov-muted">{t('overview.off')}</span>
+                {services.filter((s) => !s.on).map((s) => (
+                  <span key={s.key} className="ov-svc-name" {...linkProps(() => navigate(svcPage(s.key), { state: { tab: s.key } }))}>{s.label}</span>
+                ))}
+              </div>
+            )}
           </div>
         </Card>
 
@@ -744,7 +747,7 @@ export default function OverviewPage() {
           className="ov-span-7"
           title={t('overview.traffic')}
           actions={
-            <SegmentedControl items={rangeTabs} value={range} onChange={setRange} />
+            <SegmentedControl size="sm" items={rangeTabs} value={range} onChange={setRange} />
           }
         >
           <TrafficChart data={chartData} range={range} />
@@ -761,10 +764,10 @@ export default function OverviewPage() {
             )}
           </div>
         </Card>
-
+      </div>
+      <div className="ov-grid ov-tiles">
         {/* Users */}
         <Card
-          className="ov-span-4"
           title={<TitleLink label={t('nav.users')} onClick={() => navigate('/users')} />}
         >
           {(() => {
@@ -806,7 +809,6 @@ export default function OverviewPage() {
 
         {/* Network */}
         <Card
-          className="ov-span-4"
           title={<TitleLink label={t('overview.network')} onClick={() => navigate('/interfaces')} />}
         >
           {ifaces && (
@@ -829,7 +831,6 @@ export default function OverviewPage() {
 
         {/* Certificates */}
         <Card
-          className="ov-span-4"
           title={<TitleLink label={t('overview.certs')} onClick={() => navigate('/tls')} />}
           actions={certs.length ? <span className="ov-head-meta">{t('overview.totalOf', { count: certs.length })}</span> : undefined}
         >

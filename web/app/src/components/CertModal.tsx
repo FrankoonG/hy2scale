@@ -1,8 +1,9 @@
-import { useCallback, useState, type DragEvent } from 'react';
+import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useUnsaved } from '@/store/unsaved';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Modal, Button, Input, Textarea, Select, Tabs, TabPanel, FormGroup, FormGrid, FormStack, IconButton,
+  Modal, useInlineDialog, Button, Input, Textarea, Select, Tabs, TabPanel, FormGroup, FormGrid, FormStack, IconButton,
   IconWandSparkles, useToast,
 } from '@hy2scale/ui';
 import { useDialogInit } from '@/hooks/useFormInit';
@@ -30,11 +31,14 @@ interface Props {
   animateFrom?: { x: number; y: number };
   /** null = new certificate. */
   editing: CertInfo | null;
+  /** shown in place: the deletion */
+  onDelete?: () => void;
 }
 
 /** New / edit certificate: paste PEM or file paths, generate, or sign with a CA. */
-export default function CertModal({ open, onClose, animateFrom, editing }: Props) {
+export default function CertModal({ open, onClose, animateFrom, editing, onDelete }: Props) {
   const { t } = useTranslation();
+  const inline = useInlineDialog();
   const toast = useToast();
   const queryClient = useQueryClient();
   const { data: certs = [] } = useQuery({ queryKey: ['certs'], queryFn: api.getCerts });
@@ -51,6 +55,9 @@ export default function CertModal({ open, onClose, animateFrom, editing }: Props
   const [certPath, setCertPath] = useState('');
   const [keyPath, setKeyPath] = useState('');
   const editMode = !!editing;
+  const base = useRef({ certPem: '', keyPem: '' });
+  const dirty = certName !== (editing?.name || '') || certPem !== base.current.certPem || keyPem !== base.current.keyPem || !!certPath || !!keyPath;
+  useUnsaved(inline && dirty);
 
   useDialogInit(open, editing?.id ?? null, () => {
     setCertId(editing?.id ?? ''); setCertName(editing?.name || '');
@@ -61,6 +68,7 @@ export default function CertModal({ open, onClose, animateFrom, editing }: Props
       api.getCertPem(editing.id).then((pem) => {
         if (pem.cert) setCertPem(pem.cert);
         if (pem.key) setKeyPem(pem.key);
+        base.current = { certPem: pem.cert || '', keyPem: pem.key || '' };
       }).catch(() => { /* ignore */ });
     }
   });
@@ -123,8 +131,9 @@ export default function CertModal({ open, onClose, animateFrom, editing }: Props
       animateFrom={animateFrom}
       footer={
         <>
-          <Button onClick={onClose}>{t('app.cancel')}</Button>
-          <Button variant="primary" onClick={handleSave} loading={saving}>
+          {inline && onDelete && <Button variant="danger" onClick={onDelete}>{t('app.delete')}</Button>}
+          <Button onClick={onClose} disabled={inline && !dirty}>{t(inline ? 'app.revert' : 'app.cancel')}</Button>
+          <Button variant="primary" onClick={handleSave} loading={saving} disabled={inline && !dirty}>
             {editMode ? t('app.save') : t('tls.new')}
           </Button>
         </>

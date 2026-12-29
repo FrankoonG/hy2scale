@@ -49,7 +49,8 @@ export function useDeselectOnBlankClick(
       // Modal overlay / content shouldn't deselect either: a click that
       // closed a modal should leave the underlying row selected so the
       // user can re-open Edit without re-selecting.
-      if (target.closest('.hy-modal-overlay, .hy-modal')) return;
+      // Nor does the page's directory: it picks the row itself.
+      if (target.closest('.hy-modal-overlay, .hy-modal, .con-col')) return;
       sel.clear();
     };
     document.addEventListener('mousedown', handler);

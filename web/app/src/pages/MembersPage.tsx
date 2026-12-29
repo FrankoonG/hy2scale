@@ -1,12 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Badge, Button, ExpandButton, Table, Toggle, useConfirm, useModalState, useSelection, useToast, type Column } from '@hy2scale/ui';
+import { Card, Badge, Button, IconLink, IconPlus, Table, Toggle, useConfirm, useModalState, useSelection, useToast, type Column } from '@hy2scale/ui';
 import {
   getMeshNetworks, setMeshEnabled, leaveMeshNetwork, setMeshMemberRole, removeMeshMember, forgetMeshMember, transferMeshNetwork,
   getMeshAdmissions, resolveMeshAdmission, type MeshMember, type MeshNetwork,
 } from '@/api/mesh';
 import ResponsiveActions from '@/components/ResponsiveActions';
+import { AreaList, Dot } from '@/shell/area';
+import { ContentActions } from '@/shell/ContentActions';
+import { pickRow } from '@/shell/SelectionBar';
+import { usePageActions } from '@/store/barActions';
 import { ListScope } from '@/hooks/useDeselectOnBlankClick';
 import { pickSelected } from '@/components/SelectionActions';
 import MeshAddModal from '@/components/mesh/MeshAddModal';
@@ -51,7 +55,10 @@ function Admissions({ net }: { net: MeshNetwork }) {
   );
 }
 
-function NetworkCard({ net, onInvite }: { net: MeshNetwork; onInvite: (id: string, e: React.MouseEvent) => void }) {
+/** One network: its state, joins waiting, and its members. `pick`: a member chosen in the directory. */
+function NetworkView({ net, pick, onPicked, onInvite }: {
+  net: MeshNetwork; pick?: { device: string; turn: number }; onPicked: (device?: string) => void; onInvite: (id: string, e: React.MouseEvent) => void;
+}) {
   const { t } = useTranslation();
   const toast = useToast();
   const confirm = useConfirm();
@@ -63,6 +70,8 @@ function NetworkCard({ net, onInvite }: { net: MeshNetwork; onInvite: (id: strin
   const selected = pickSelected(members, selection.selected, (m) => m.device);
   const one = selected.length === 1 ? selected[0] : null;
   const removable = selected.filter((m) => canRemove(net, m));
+  useEffect(() => { if (pick?.device) pickRow(selection, pick.device); else if (pick) selection.clear(); }, [pick?.turn]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onPicked(one?.device); }, [one?.device]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (op: () => Promise<unknown>) => {
     try { await op(); selection.clear(); queryClient.invalidateQueries({ queryKey: ['mesh'] }); }
@@ -97,10 +106,9 @@ function NetworkCard({ net, onInvite }: { net: MeshNetwork; onInvite: (id: strin
     };
     const author = net.departure && (members.find((m) => m.device === net.departure!.author)?.name || net.departure.author.slice(0, 12));
     return (
-      <Card
-        title={<>{net.name} <Badge variant="warn">{t(`mesh.state.${net.state}`)}</Badge></>}
-        actions={<Button size="sm" variant="danger" onClick={drop} data-testid={`mesh-delete-${net.id}`}>{t('mesh.deleteLocal')}</Button>}
-      >
+      <Card>
+        <ContentActions><Button size="sm" variant="danger" onClick={drop} data-testid={`mesh-delete-${net.id}`}>{t('mesh.deleteLocal')}</Button></ContentActions>
+        <Badge variant="warn">{t(`mesh.state.${net.state}`)}</Badge>
         {net.departure && <p>{t(net.state === 'removed' ? 'mesh.removedDetails' : 'mesh.leftDetails', {
           author, time: new Date(net.departure.at).toLocaleString(),
         })}</p>}
@@ -131,41 +139,33 @@ function NetworkCard({ net, onInvite }: { net: MeshNetwork; onInvite: (id: strin
   ];
 
   return (
-    <Card
-      title={<>{net.name} {net.role && <Badge variant={roleVariant(net.role)}>{t(`mesh.roles.${net.role}`)}</Badge>}</>}
-      noPadding
-      actions={
-        <>
-          <span className="hy-card-count" title={t('mesh.onlineCount')}>{online}/{members.length}</span>
-          <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear}
-            selectedLabel={one ? label(one) : undefined}>
-            {selection.count === 0 ? <>
-              <Toggle size="sm" checked={net.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} data-testid={`mesh-enable-${net.id}`} />
-              {can(net, 'invite') && <Button size="sm" onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
-              <Button size="sm" variant="danger" disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
-                onClick={leave} data-testid={`mesh-leave-${net.id}`}>{t('mesh.leave')}</Button>
-            </> : <>
-              {one && can(net, 'role') && one.role !== 'creator' && one.device !== net.device && (
-                <Button size="sm" data-testid="mesh-member-role"
-                  onClick={() => run(() => setMeshMemberRole(net.id, one.device, one.role === 'admin' ? 'member' : 'admin'))}>
-                  {t(one.role === 'admin' ? 'mesh.unmakeAdmin' : 'mesh.makeAdmin')}
-                </Button>
-              )}
-              {one && can(net, 'transfer') && one.role !== 'creator' && one.device !== net.device && (
-                <Button size="sm" data-testid="mesh-member-transfer" onClick={() => transfer(one)}>{t('mesh.transfer')}</Button>
-              )}
-              {one && !one.online && one.device !== net.device && (
-                <Button size="sm" data-testid="mesh-member-forget" onClick={() => run(() => forgetMeshMember(net.id, one.device))}>{t('mesh.forget')}</Button>
-              )}
-              {removable.length > 0 && (
-                <Button size="sm" variant="danger" data-testid="mesh-member-remove" onClick={remove}>{t('mesh.remove')}</Button>
-              )}
-            </>}
-          </ResponsiveActions>
-        </>
-      }
-    >
+    <Card noPadding>
+      <ContentActions>
+        <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear} narrowAt={selection.count ? 1100 : 640}>
+          {one && can(net, 'role') && one.role !== 'creator' && one.device !== net.device && (
+            <Button size="sm" data-testid="mesh-member-role"
+              onClick={() => run(() => setMeshMemberRole(net.id, one.device, one.role === 'admin' ? 'member' : 'admin'))}>
+              {t(one.role === 'admin' ? 'mesh.unmakeAdmin' : 'mesh.makeAdmin')}
+            </Button>
+          )}
+          {one && can(net, 'transfer') && one.role !== 'creator' && one.device !== net.device && (
+            <Button size="sm" data-testid="mesh-member-transfer" onClick={() => transfer(one)}>{t('mesh.transfer')}</Button>
+          )}
+          {one && !one.online && one.device !== net.device && (
+            <Button size="sm" data-testid="mesh-member-forget" onClick={() => run(() => forgetMeshMember(net.id, one.device))}>{t('mesh.forget')}</Button>
+          )}
+          {removable.length > 0 && (
+            <Button size="sm" variant="danger" data-testid="mesh-member-remove" onClick={remove}>{t('mesh.remove')}</Button>
+          )}
+          <Toggle size="sm" checked={net.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} data-testid={`mesh-enable-${net.id}`} />
+          {can(net, 'invite') && <Button size="sm" onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
+          <Button size="sm" variant="danger" disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
+            onClick={leave} data-testid={`mesh-leave-${net.id}`}>{t('mesh.leave')}</Button>
+      </ResponsiveActions>
+      </ContentActions>
       <div className="mesh-net-meta">
+        {net.role && <Badge variant={roleVariant(net.role)}>{t(`mesh.roles.${net.role}`)}</Badge>}
+        <span className="mono" title={t('mesh.onlineCount')}>{online}/{members.length}</span>
         <span>{t('mesh.myAddress')}: <span className="mono">{[net.ipv4, net.ipv6].filter(Boolean).join(' · ')}</span></span>
         <span>{t('mesh.ranges')}: <span className="mono">{[net.ipv4_prefix, net.ipv6_prefix].filter(Boolean).join(' · ')}</span></span>
         {net.state && net.state !== 'online' && <Badge variant="warn">{t(`mesh.state.${net.state}`, { defaultValue: t('mesh.state.other') })}</Badge>}
@@ -184,24 +184,37 @@ export default function MembersPage() {
   const add = useModalState<'create' | 'join'>();
   const invite = useModalState<string>();
 
-  const addButton = (
-    <ExpandButton variant="primary" label={t('mesh.new')} moreLabel={t('app.moreActions')} testId="mesh-new"
-      onClick={(e) => add.show('create', e)}
-      actions={[{ key: 'join', label: t('mesh.joinTitle'), testId: 'mesh-join', onClick: (e) => add.show('join', e) }]} />
-  );
+  usePageActions('members', [
+    { key: 'new', icon: <IconPlus />, label: t('mesh.new'), testId: 'mesh-new', onClick: (e) => add.show('create', e) },
+    { key: 'join', icon: <IconLink />, label: t('mesh.joinTitle'), testId: 'mesh-join', onClick: (e) => add.show('join', e) },
+  ]);
+
+  // one network at a time: the one chosen in the directory, else the first
+  const [chosen, setChosen] = useState('');
+  const net = nets.find((n) => n.id === chosen) || nets[0];
+  const [pick, setPick] = useState<{ net: string; device: string; turn: number }>();
+  const [member, setMember] = useState<string>();
+  const gone = (n: MeshNetwork) => n.state === 'removed' || n.state === 'left';
+  const items = nets.flatMap((n) => [
+    {
+      key: n.id, label: n.name, muted: !n.enabled || gone(n), active: n === net && !member, testId: `mesh-item-${n.id}`,
+      lead: <Dot tone={gone(n) || !n.enabled ? 'gray' : n.state === 'online' ? 'green' : 'orange'} />,
+      meta: gone(n) ? undefined : `${(n.members || []).filter((m) => m.online).length}/${(n.members || []).length}`,
+      onClick: () => { setChosen(n.id); setMember(undefined); setPick({ net: n.id, device: '', turn: (pick?.turn ?? 0) + 1 }); },
+    },
+    ...(n === net && !gone(n) ? n.members || [] : []).map((m) => ({
+      key: `${n.id}/${m.device}`, label: m.name || m.device.slice(0, 12), parent: n.name, depth: 1, muted: !m.online, active: member === m.device,
+      lead: <Dot tone={m.online ? 'green' : 'gray'} />, meta: m.online && m.latency_ms != null ? `${m.latency_ms}ms` : undefined,
+      onClick: () => setPick({ net: n.id, device: m.device, turn: (pick?.turn ?? 0) + 1 }),
+    })),
+  ]);
 
   return (
     <div className="hy-page">
-      {nets.length === 0 ? (
-        <Card title={t('nav.members')} actions={addButton}>
-          <div className="hy-empty">{boldMarkup(t('mesh.empty'))}</div>
-        </Card>
-      ) : (
-        <>
-          <div className="mesh-page-actions">{addButton}</div>
-          {nets.map((n) => <NetworkCard key={n.id} net={n} onInvite={(id, e) => invite.show(id, e)} />)}
-        </>
-      )}
+      <AreaList count={nets.length} groups={[{ key: 'networks', items }]} />
+      {net
+        ? <NetworkView key={net.id} net={net} pick={pick?.net === net.id ? pick : undefined} onPicked={setMember} onInvite={(id, e) => invite.show(id, e)} />
+        : <div className="hy-empty">{boldMarkup(t('mesh.empty'))}</div>}
       <MeshAddModal {...add.modalProps} mode={add.data ?? 'create'} />
       <MeshInviteModal {...invite.modalProps} network={invite.data ?? ''} />
     </div>

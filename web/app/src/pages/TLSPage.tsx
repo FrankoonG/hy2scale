@@ -1,8 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useQuery } from '@tanstack/react-query';
-import { Card, Badge, ExpandButton, Table, useSelection, useModalState, type Column } from '@hy2scale/ui';
-import ResponsiveActions from '@/components/ResponsiveActions';
+import { Card, Badge, IconPlus, IconShieldCheck, Table, useSelection, useModalState, type Column } from '@hy2scale/ui';
+import { AreaList } from '@/shell/area';
+import { ObjectView, useShownObject } from '@/shell/ObjectView';
+import SelectionBar from '@/shell/SelectionBar';
+import { usePageActions } from '@/store/barActions';
 import CertModal from '@/components/CertModal';
 import CaModal from '@/components/CaModal';
 import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
@@ -48,23 +51,54 @@ export default function TLSPage() {
     { key: 'key', title: t('tls.hasKey'), sortValue: (cert) => cert.key_file ? 1 : 0, render: (cert) => cert.key_file ? <Badge variant="green">{t('app.yes')}</Badge> : <Badge variant="muted">{t('app.no')}</Badge> },
   ];
 
+  usePageActions('tls', [
+    { key: 'new', icon: <IconPlus />, label: t('tls.new'), testId: 'tls-new', onClick: (e) => edit.show(null, e) },
+    { key: 'ca', icon: <IconShieldCheck />, label: t('tls.newCa'), testId: 'tls-new-ca', onClick: (e) => newCa.show(null, e) },
+  ]);
+  const view = useShownObject<string>();
+  const cert = certs.find((c) => c.id === view.shown) ?? null;
+  const removeShown = async () => {
+    if (!cert) return;
+    await bulk(new Set([cert.id]), (id) => api.deleteCert(id), {
+      label: t('app.delete'),
+      confirm: { title: t('app.delete'), message: t('app.bulkDeleteConfirm', { count: 1 }), confirmText: t('app.delete'), danger: true },
+    });
+  };
+  const directory = (
+    <AreaList count={certs.length} groups={[
+      { key: 'all', items: [{ key: 'all', label: t('app.all'), active: !cert, testId: 'item-all', onClick: () => view.show(null) }] },
+      { key: 'certs', items: certs.map((c) => ({
+        key: c.id, label: c.name || c.id, muted: isPast(c.not_after), active: c === cert, meta: c.is_ca ? 'CA' : undefined,
+        onClick: () => view.show(c.id),
+      })) },
+    ]} />
+  );
+  const dialogs = (
+    <>
+      <CertModal {...edit.modalProps} editing={edit.data ?? null} />
+      <CaModal {...newCa.modalProps} />
+    </>
+  );
+  if (cert) {
+    return (
+      <div className="hy-page">
+        {directory}
+        <ObjectView key={`${cert.id}:${view.turn}`}>
+          <CertModal open onClose={() => view.set(cert.id)} editing={cert} onDelete={removeShown} />
+        </ObjectView>
+        {dialogs}
+      </div>
+    );
+  }
+
   return (
     <div className="hy-page">
-      <Card
-        fill={1}
-        title={t('tls.title')}
-        count={certs.length}
-        actions={
-          <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear}>
-            <BulkButtons selected={selected} onDelete={bulkDelete} />
-            <EditSelectedButton selected={selected} onEdit={(c, e) => edit.show(c, e)} />
-            <ExpandButton variant="primary" label={t('tls.new')} moreLabel={t('app.moreActions')} testId="tls-new"
-              onClick={(e) => edit.show(null, e)}
-              actions={[{ key: 'ca', label: t('tls.newCa'), testId: 'tls-new-ca', onClick: (e) => newCa.show(null, e) }]} />
-          </ResponsiveActions>
-        }
-        noPadding
-      >
+      {directory}
+      <SelectionBar count={selection.count} onClear={selection.clear}>
+        <BulkButtons selected={selected} onDelete={bulkDelete} />
+        <EditSelectedButton selected={selected} onEdit={(c, e) => edit.show(c, e)} />
+      </SelectionBar>
+      <Card fill={1} noPadding>
         <ListScope selection={selection}>
           <Table
             id="tls"
@@ -79,8 +113,7 @@ export default function TLSPage() {
         </ListScope>
       </Card>
 
-      <CertModal {...edit.modalProps} editing={edit.data ?? null} />
-      <CaModal {...newCa.modalProps} />
+      {dialogs}
     </div>
   );
 }

@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { recentPress } from '../utils/lastPress';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 
@@ -26,6 +27,7 @@ export interface ModalProps {
  */
 
 interface Rect { left: number; top: number; width: number; height: number }
+
 
 const EASE_OUT = 'cubic-bezier(0.16, 1, 0.3, 1)';
 const EASE_MORPH = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
@@ -222,12 +224,44 @@ function zOf(m: ModalMotion): number {
   return el && el.parentNode ? Array.prototype.indexOf.call(el.parentNode.children, el) : -1;
 }
 
-export function Modal({ open, onClose, title, footer, wide, animateFrom, children }: ModalProps) {
+/**
+ * Where the dialogs below it show in place, as part of the page, instead
+ * of over it: the content, with the footer's buttons in `footer`. Dialogs
+ * opened from inside one are ordinary dialogs again.
+ */
+export interface DialogPlace { footer: HTMLElement | null }
+const Place = createContext<DialogPlace | null>(null);
+
+export function InlineDialogs({ footer, children }: { footer: HTMLElement | null; children: ReactNode }) {
+  const value = useMemo(() => ({ footer }), [footer]);
+  return <Place.Provider value={value}>{children}</Place.Provider>;
+}
+
+/** Whether a dialog rendered here shows in place. */
+export const useInlineDialog = () => useContext(Place) !== null;
+
+export function Modal(props: ModalProps) {
+  const place = useContext(Place);
+  if (!place) return <Dialog {...props} />;
+  if (!props.open) return null;
+  return (
+    <Place.Provider value={null}>
+      <div className="hy-inline-dialog">{props.children}</div>
+      {place.footer && props.footer && createPortal(props.footer, place.footer)}
+    </Place.Provider>
+  );
+}
+
+function Dialog({ open, onClose, title, footer, wide, animateFrom, children }: ModalProps) {
   const ref = useRef<ModalMotion | null>(null);
   if (!ref.current) ref.current = new ModalMotion();
   const m = ref.current;
-  // Origin stored at open time, so closing goes back to the same point.
-  if (open && animateFrom) m.origin = animateFrom;
+  // Origin stored at open time, so closing goes back to the same point:
+  // the one given, else where the user just pressed, else the middle.
+  const originSet = useRef(false);
+  if (!open) originSet.current = false;
+  else if (!originSet.current) { originSet.current = true; m.origin = animateFrom ?? recentPress(); }
+  else if (animateFrom) m.origin = animateFrom;
 
   // Mounted while open and while the close animation runs.
   const [present, setPresent] = useState(open);
@@ -243,6 +277,8 @@ export function Modal({ open, onClose, title, footer, wide, animateFrom, childre
     if (!present) return;
     if (open && !wasOpen.current) {
       wasOpen.current = true;
+      // hover labels and menus under the dialog go at once
+      window.dispatchEvent(new Event('hy-overlay-open'));
       setInteractive(false);
       m.hide();
       queueMotion('open', m);
@@ -322,6 +358,16 @@ export function Modal({ open, onClose, title, footer, wide, animateFrom, childre
  */
 function SmoothBody({ children }: { children: ReactNode }) {
   const innerRef = useRef<HTMLDivElement>(null);
+  const outerRef = useRef<HTMLDivElement>(null);
+  // marks the edges with more to scroll to (data-more-above / -below), for
+  // a fade where the body meets a header or footer without a rule
+  const edges = () => {
+    const el = outerRef.current;
+    if (!el) return;
+    const more = el.scrollHeight - el.clientHeight > 1;
+    el.toggleAttribute('data-more-above', more && el.scrollTop > 1);
+    el.toggleAttribute('data-more-below', more && el.scrollTop + el.clientHeight < el.scrollHeight - 1);
+  };
   const [h, setH] = useState<number>(0);
   const count = useRef(0);
 
@@ -330,6 +376,7 @@ function SmoothBody({ children }: { children: ReactNode }) {
     if (!el) return;
     const ro = new ResizeObserver(() => {
       setH(el.offsetHeight);
+      requestAnimationFrame(edges);
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -346,7 +393,10 @@ function SmoothBody({ children }: { children: ReactNode }) {
 
   return (
     <motion.div
+      ref={outerRef}
       className="hy-modal-body"
+      onScroll={edges}
+      onAnimationComplete={edges}
       animate={{ height: cappedH || 'auto' }}
       initial={false}
       transition={shouldAnimate

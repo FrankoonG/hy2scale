@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Card, Button, Input, Toggle, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
+import { Card, Input, Toggle, FormGroup, FormStack, SectionDivider } from '@hy2scale/ui';
 import type { SystemForm } from './forms';
 
 type ResolverNum = 'dns_resolver_cache_ttl' | 'dns_resolver_negative_ttl' | 'dns_resolver_cache_size' | 'dns_resolver_query_timeout_ms';
@@ -27,7 +27,6 @@ export default function DnsTab({ sys }: { sys: SystemForm }) {
         <FormGroup label={t('settings.dnsResolverCacheSize')}>{num('dns_resolver_cache_size', 1, 65536)}</FormGroup>
         <FormGroup label={t('settings.dnsResolverQueryTimeout')}>{num('dns_resolver_query_timeout_ms', 100, 30000, 'ms')}</FormGroup>
 
-        <Button variant="primary" className="align-start" onClick={() => sys.save('dns')} loading={sys.saving === 'dns'}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

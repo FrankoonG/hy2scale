@@ -79,7 +79,7 @@ export function useToolHistory(kind: keyof ToolsHistory['items']): string[] {
 }
 const NONE: string[] = [];
 
-/** How many targets each tool keeps, and clearing them (tab bar addon). */
+/** How many targets each tool keeps, and clearing them (content bar). */
 export function HistoryLimit() {
   const { t } = useTranslation();
   const qc = useQueryClient();

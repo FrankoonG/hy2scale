@@ -9,7 +9,10 @@ export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ error, prefix, suffix, wrapClassName, className, ...props }, ref) => {
+  ({ error, prefix, suffix, wrapClassName, className, ...rest }, ref) => {
+    // names, addresses and credentials: typed as is (no automatic capitals
+    // or corrections from macOS), unless the caller asks otherwise
+    const props = { autoCapitalize: 'off', autoCorrect: 'off', ...rest };
     // If prefix/suffix, wrap in a flex container
     if (prefix || suffix) {
       return (

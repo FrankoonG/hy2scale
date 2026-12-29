@@ -45,7 +45,6 @@ function PublicIPCard({ sys }: { sys: SystemForm }) {
         <FormGroup label={t('settings.publicIpInterval')}>
           <Input type="number" min={60} value={v.public_interval} onChange={(e) => set('public_interval', e.target.value)} suffix="s" data-testid="public-ip-interval" />
         </FormGroup>
-        <Button variant="primary" className="align-start" onClick={() => sys.save('public')} loading={sys.saving === 'public'} data-testid="public-ip-save">{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

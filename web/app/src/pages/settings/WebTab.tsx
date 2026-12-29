@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Card, Button, Input, Toggle, Select, FormGroup, FormStack } from '@hy2scale/ui';
+import { Card, Input, Toggle, Select, FormGroup, FormStack } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { WebForm } from './forms';
 
@@ -40,7 +40,6 @@ export default function WebTab({ web }: { web: WebForm }) {
         <FormGroup label={t('settings.remoteAccessPorts')}>
           <Input className="mono" value={web.raPorts} onChange={(e) => web.setRaPorts(e.target.value)} placeholder={t('settings.remoteAccessPortsAny')} data-testid="web-ra-ports" />
         </FormGroup>
-        <Button variant="primary" className="align-start" onClick={web.save} loading={web.saving}>{t('app.save')}</Button>
       </FormStack>
     </Card>
   );

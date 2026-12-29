@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 // Form state is seeded from server data exactly when the operator starts
 // editing — never again because a query refetched. Polling (users list,
@@ -48,4 +48,22 @@ export function useServerFormInit<T>(q: ServerQuery<T>, init: (data: T) => void)
     }
   }, [data, isFetchedAfterMount, dataUpdatedAt]);
   return useCallback(() => { resyncAfter.current = Date.now(); }, []);
+}
+
+/**
+ * A page form saved as a whole: seeded like useServerFormInit, plus whether
+ * `values` differ from what the form was last seeded with, and `revert`,
+ * which seeds it again from that data.
+ */
+export function useServerForm<T>(q: ServerQuery<T>, init: (data: T) => void, values: unknown) {
+  // counts the seedings; the values of the render that follows one are the base
+  const [seeded, setSeeded] = useState(0);
+  const data = useRef<T | undefined>(undefined);
+  const seed = (d: T) => { data.current = d; init(d); setSeeded((n) => n + 1); };
+  const resync = useServerFormInit(q, seed);
+  const now = JSON.stringify(values);
+  const base = useRef({ seeded: 0, values: now });
+  if (base.current.seeded !== seeded) base.current = { seeded, values: now };
+  const revert = () => { if (data.current !== undefined) seed(data.current); };
+  return { resync, revert, dirty: seeded > 0 && now !== base.current.values };
 }

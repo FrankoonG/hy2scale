@@ -23,7 +23,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const add = useCallback((message: string, type: ToastItem['type']) => {
     const id = ++_nextId;
     setToasts((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3000);
+    // an error stays longer: it is read, not glanced at
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), type === 'error' ? 7000 : 3000);
   }, []);
 
   const ctx: ToastContextValue = {

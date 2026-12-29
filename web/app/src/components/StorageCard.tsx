@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, FormGrid, FormGroup, FormStack, Hint, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, Card, FormGrid, FormGroup, FormStack, Hint, IconSettings, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
 import { getStorageSettings, updateStorageSettings, wipeStorage, type StorageKind } from '@/api/storage';
 import { fmtBytes } from '@/hooks/useFormat';
+import { ContentActions, SaveActions } from '@/shell/ContentActions';
+import type { BarAction } from '@/store/barActions';
 import type { StoredFeature } from './FeatureGate';
 
 const useStorage = () => useQuery({ queryKey: ['storageSettings'], queryFn: getStorageSettings });
@@ -30,6 +32,14 @@ function useStorageForm(kind: StoredFeature, cur?: StorageKind) {
     setDays(String(cur.retention_days));
     setMb(String(cur.max_mb));
   }, [seed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dirty = !!cur && (enabled !== cur.enabled || days !== String(cur.retention_days) || mb !== String(cur.max_mb));
+  const revert = () => {
+    if (!cur) return;
+    setEnabled(cur.enabled);
+    setDays(String(cur.retention_days));
+    setMb(String(cur.max_mb));
+  };
 
   const save = async () => {
     setSaving(true);
@@ -69,9 +79,9 @@ function useStorageForm(kind: StoredFeature, cur?: StorageKind) {
       {kind === 'audit' && !!cur?.dropped && <div className="storage-warn">{t('storage.dropped', { n: cur.dropped })}</div>}
     </FormStack>
   );
-  const saveButton = <Button variant="primary" onClick={save} loading={saving} data-testid={`storage-${kind}-save`}>{t('app.save')}</Button>;
+  const saveButton = <Button variant="primary" onClick={save} loading={saving} disabled={!dirty} data-testid={`storage-${kind}-save`}>{t('app.save')}</Button>;
   const wipeButton = <Button variant="danger" onClick={wipe} disabled={!cur?.used_bytes} data-testid={`storage-${kind}-wipe`}>{t('storage.wipe')}</Button>;
-  return { fields, saveButton, wipeButton };
+  return { fields, saveButton, wipeButton, dirty, saving, save, revert };
 }
 
 function Used({ cur }: { cur?: StorageKind }) {
@@ -87,26 +97,25 @@ export function StorageCard({ kind }: { kind: StoredFeature }) {
   return (
     <Card title={t(`storage.${kind}`)} actions={<Used cur={cur} />}>
       {f.fields}
-      <div className="button-row storage-actions">
-        {f.saveButton}
-        {f.wipeButton}
-      </div>
+      <ContentActions>{f.wipeButton}</ContentActions>
+      <SaveActions dirty={f.dirty} saving={f.saving} onSave={f.save} onRevert={f.revert} testId={`storage-${kind}-save`} />
     </Card>
   );
 }
 
-/** A toolbar button opening the storage settings of logs or audit. */
-export function StorageButton({ kind }: { kind: StoredFeature }) {
+/** The storage settings of logs or audit as a page action, and their dialog. */
+export function useStorageDialog(kind: StoredFeature): { action: BarAction; dialog: ReactNode } {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   // a new form for every opening, seeded from the server (unsaved edits go)
   const [opening, setOpening] = useState(0);
-  return (
-    <>
-      <Button onClick={() => { setOpening((n) => n + 1); setOpen(true); }} data-testid={`storage-${kind}-open`}>{t('storage.openSettings')}</Button>
-      <StorageDialog key={opening} kind={kind} open={open} onClose={() => setOpen(false)} />
-    </>
-  );
+  return {
+    action: {
+      key: 'storage', icon: <IconSettings />, label: t('storage.openSettings'), testId: `storage-${kind}-open`,
+      onClick: () => { setOpening((n) => n + 1); setOpen(true); },
+    },
+    dialog: <StorageDialog key={opening} kind={kind} open={open} onClose={() => setOpen(false)} />,
+  };
 }
 
 /** The same settings in a dialog, the actions in its footer. */

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Autocomplete, Badge, Button, Card, CheckSelect, DetailGrid, Input, Modal, SegmentedControl, Select, Table, Toggle,
+  Autocomplete, Badge, Button, Card, CheckSelect, DetailGrid, IconDownload, IconRotateCw, Input, Modal, SegmentedControl, Select, Table, Toggle,
   useModalState, useStoredState, boolCodec, type Column, type DetailItem,
 } from '@hy2scale/ui';
 import { getUsers } from '@/api';
@@ -13,7 +13,8 @@ import {
 import { GeoDetails, IPFlag } from '@/components/CountryFlag';
 import { useGeo, hostOf, isIPLiteral } from '@/hooks/useGeo';
 import { fmtBytes } from '@/hooks/useFormat';
-import { StorageButton } from '@/components/StorageCard';
+import { useStorageDialog } from '@/components/StorageCard';
+import { usePageActions } from '@/store/barActions';
 
 /*
  * Audit: the flows this node handled, newest first. Filters run on the node;
@@ -196,6 +197,13 @@ export default function AuditPage() {
     }
   };
 
+  const storage = useStorageDialog('audit');
+  usePageActions('audit', [
+    { key: 'refresh', icon: <IconRotateCw />, label: t('audit.refresh'), testId: 'audit-refresh', disabled: loading && !records.length, onClick: refresh },
+    { key: 'export', icon: <IconDownload />, label: t('audit.exportCsv'), testId: 'audit-export', onClick: () => { window.location.href = auditExportUrl(filter, 'csv'); } },
+    storage.action,
+  ]);
+
   return (
     <div className="hy-page audit-page" data-testid="audit-page">
       <AuditSummary stats={stats} loading={statsLoading} />
@@ -210,9 +218,6 @@ export default function AuditPage() {
           <Input className="audit-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('audit.search')} data-testid="audit-q" />
           <span className="spacer" />
           <Toggle size="sm" className="audit-auto" checked={auto} onChange={(e) => setAuto(e.target.checked)} label={t('audit.autoRefresh')} />
-          <Button onClick={refresh} loading={loading && !records.length} data-testid="audit-refresh">{t('audit.refresh')}</Button>
-          <Button onClick={() => { window.location.href = auditExportUrl(filter, 'csv'); }} data-testid="audit-export">{t('audit.exportCsv')}</Button>
-          <StorageButton kind="audit" />
         </div>
         <div className="audit-filters">
           <div className="audit-user" data-testid="audit-user">
@@ -251,6 +256,7 @@ export default function AuditPage() {
       </Card>
 
       <AuditDetail {...detail.modalProps} record={detail.data} />
+      {storage.dialog}
     </div>
   );
 }

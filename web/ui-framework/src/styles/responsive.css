@@ -10,5 +10,6 @@
   .hy-main{margin-left:0}
   .hy-content{padding:16px}
   .hy-modal{max-width:95vw;margin:16px}
+  /* below 16px a phone's browser zooms in on a focused field */
   .hy-input,.hy-textarea,.hy-select{font-size:16px}
 }

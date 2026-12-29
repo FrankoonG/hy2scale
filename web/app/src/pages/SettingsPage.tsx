@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Tabs, TabPanel } from '@hy2scale/ui';
+import { TabPanel } from '@hy2scale/ui';
 import * as api from '@/api';
 import { useAuthStore } from '@/store/auth';
-import { useSystemForm, useWebForm, usePasswordForm } from './settings/forms';
+import { AreaList } from '@/shell/area';
+import { SaveActions } from '@/shell/ContentActions';
+import { useUnsaved } from '@/store/unsaved';
+import { useSystemForm, useWebForm, usePasswordForm, type SystemSection } from './settings/forms';
 import NetworkTab from './settings/NetworkTab';
 import DnsTab from './settings/DnsTab';
 import PublicTab from './settings/PublicTab';
@@ -35,7 +38,7 @@ export default function SettingsPage() {
   const web = useWebForm(settingsQ);
   const pw = usePasswordForm();
 
-  // One list for the tab bar and the panel: the slide direction follows it.
+  // One list for the directory and the panel: the slide direction follows it.
   const pages: [SettingsTab, string][] = [
     ['network', t('settings.network')],
     ['dns', t('settings.dnsTab')],
@@ -63,14 +66,28 @@ export default function SettingsPage() {
     }
   };
 
+  // Each sub-page is saved as a whole, from the content bar.
+  const section: Partial<Record<SettingsTab, SystemSection>> = { network: 'network', dns: 'dns', public: 'public', nested: 'nested', upgrade: 'update' };
+  const sec = section[activeTab];
+  useUnsaved(Object.values(section).some((s) => sys.dirty(s)) || web.dirty || pw.dirty);
+  const SAVE_ID: Partial<Record<SettingsTab, string>> = { public: 'public-ip-save', upgrade: 'auto-update-save' };
+  const actions = sec ? (
+    <SaveActions dirty={sys.dirty(sec)} saving={sys.saving === sec} onSave={() => sys.save(sec)} onRevert={() => sys.revert(sec)}
+      disabled={sec === 'update' && settingsQ.data?.auto_update_supported === false} testId={SAVE_ID[activeTab]} />
+  ) : activeTab === 'web' ? (
+    <SaveActions dirty={web.dirty} saving={web.saving} onSave={web.save} onRevert={web.revert} />
+  ) : activeTab === 'account' ? (
+    <SaveActions dirty={pw.dirty} saving={pw.saving} onSave={pw.save} onRevert={pw.revert} saveLabel={t('settings.update')} />
+  ) : null;
+
   return (
     <div className="hy-page">
-      <Tabs
-        items={tabs}
-        activeKey={activeTab}
-        onChange={(key) => { if (!forcePasswordChange) setTab(key as SettingsTab); }}
-      />
-      <TabPanel fill activeKey={activeTab} keys={tabs.map((tb) => tb.key)}>
+      <AreaList groups={[{ key: 'tabs', items: tabs.map((x) => ({
+        key: x.key, label: x.label, active: x.key === activeTab, disabled: x.disabled, testId: `settings-${x.key}`,
+        onClick: () => setTab(x.key),
+      })) }]} />
+      {actions}
+      <TabPanel fill axis="y" activeKey={activeTab} keys={tabs.map((tb) => tb.key)}>
         {panel()}
       </TabPanel>
     </div>

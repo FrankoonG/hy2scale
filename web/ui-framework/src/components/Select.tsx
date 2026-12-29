@@ -28,12 +28,18 @@ export interface SelectProps {
   disabled?: boolean;
   className?: string;
   style?: React.CSSProperties;
+  /** A search box at the top of a long list (filters by label, detail and value). */
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  testId?: string;
 }
 
 const MAX_HEIGHT = 240;
 
-export function Select({ options, value, onChange, placeholder, disabled, className, style }: SelectProps) {
-  const [open, setOpen] = useState(false);
+export function Select({ options, value, onChange, placeholder, disabled, className, style, searchable, searchPlaceholder, testId }: SelectProps) {
+  const [open, setOpenState] = useState(false);
+  const [query, setQuery] = useState('');
+  const setOpen = useCallback((v: boolean) => { setOpenState(v); if (!v) setQuery(''); }, []);
   const ref = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
@@ -48,7 +54,11 @@ export function Select({ options, value, onChange, placeholder, disabled, classN
   const handleSelect = useCallback((val: string) => {
     setOpen(false);
     if (onChange) onChange({ target: { value: val } });
-  }, [onChange]);
+  }, [onChange, setOpen]);
+  const q = query.trim().toLowerCase();
+  const shown = searchable && q
+    ? options.filter((o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q) || (o.detail || '').toLowerCase().includes(q))
+    : options;
 
   const dropdownStyle = pos ? {
     position: 'fixed' as const,
@@ -67,6 +77,7 @@ export function Select({ options, value, onChange, placeholder, disabled, classN
         className={clsx('hy-select', open && 'open')}
         onClick={() => !disabled && setOpen(!open)}
         disabled={disabled}
+        data-testid={testId}
       >
         <span className={clsx('hy-select-label', !selected && 'placeholder')}>{label}</span>
         <IconChevronDown className="hy-select-arrow" size={14} />
@@ -77,13 +88,21 @@ export function Select({ options, value, onChange, placeholder, disabled, classN
             <motion.div
               ref={dropRef}
               className="hy-dropdown hy-select-dropdown"
-              style={{ ...dropdownStyle, transformOrigin: pos.flip ? 'bottom' : 'top' }}
+              style={{ ...dropdownStyle, maxHeight: Math.min(MAX_HEIGHT, pos.room), transformOrigin: pos.flip ? 'bottom' : 'top' }}
               initial={{ opacity: 0, scaleY: 0.6 }}
               animate={{ opacity: 1, scaleY: 1 }}
               exit={{ opacity: 0, scaleY: 0.6 }}
               transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
             >
-              {options.map((opt) => (
+              {searchable && (
+                <div className="hy-select-search">
+                  <input autoFocus value={query} placeholder={searchPlaceholder} onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { e.preventDefault(); const first = shown.find((o) => !o.disabled); if (first) handleSelect(first.value); }
+                    }} />
+                </div>
+              )}
+              {shown.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"

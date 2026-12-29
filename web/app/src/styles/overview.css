@@ -5,7 +5,10 @@
 .ov-spark-pri{color:#4361ee}
 .ov-spark-area{fill:currentColor;fill-opacity:.1;stroke:none}
 .ov-spark-line{fill:none;stroke:currentColor;stroke-opacity:.55;stroke-width:1.2}
-.ov-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:stretch}
+.ov-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:24px;align-items:stretch}
+/* The first blocks fill the window; the tiles below take the width there is. */
+.ov-top{min-height:calc(100vh - 88px);min-height:calc(100dvh - 88px);grid-template-rows:auto 1fr}
+.ov-tiles{grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
 /* Cards in one row share the tallest card's height. */
 .ov-grid>.hy-card{margin-bottom:0;min-width:0;display:flex;flex-direction:column}
 .ov-grid>.hy-card>.hy-card-body{flex:1;display:flex;flex-direction:column;min-height:0}
@@ -23,11 +26,10 @@
 .ov-grid>.hy-card:nth-child(10){animation-delay:720ms}
 @keyframes ovCardIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){.ov-grid>.hy-card{animation:none}}
-.ov-span-4{grid-column:span 4}
 .ov-span-5{grid-column:span 5}
 .ov-span-7{grid-column:span 7}
-.ov-span-8{grid-column:span 8}
-@media(max-width:1200px){.ov-span-4{grid-column:span 6}.ov-span-5,.ov-span-7,.ov-span-8{grid-column:span 12}}
+@media(min-width:1001px){.ov-top>.ov-span-7{padding-left:24px;border-left:1px solid var(--border-light)}}
+@media(max-width:1000px){.ov-top{min-height:0;grid-template-rows:none}.ov-span-5,.ov-span-7{grid-column:span 12}}
 @media(max-width:768px){.ov-grid>.hy-card{grid-column:1/-1}}
 .ov-title-link{display:inline-flex;align-items:center;gap:4px;padding:0;border:none;background:none;font:inherit;color:inherit;text-transform:inherit;letter-spacing:inherit;cursor:pointer}
 .ov-title-link svg{width:12px;height:12px;opacity:.6;transition:transform .15s}
@@ -157,3 +159,7 @@
 :root[data-theme="dark"] .ov-spark-pri{color:#5a78f8}
 :root[data-theme="dark"] :is(.ov-chart-grid,.ov-chart-axis,.ov-chart-cross){color:#7d8597}
 :root[data-theme="dark"] .ov-chart-dot{stroke:#181b22}
+/* Services that are off: names only, in a line */
+.ov-svc-off{display:flex;flex-wrap:wrap;gap:4px 14px;padding:9px 0 2px;border-top:1px solid var(--border-light);font-size:12.5px;color:var(--text-muted)}
+.ov-svc-off .ov-svc-name{cursor:pointer;outline:none;color:var(--text-secondary)}
+.ov-svc-off .ov-svc-name:is(:hover,:focus-visible){color:var(--primary)}

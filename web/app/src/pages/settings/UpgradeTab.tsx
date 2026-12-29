@@ -98,10 +98,6 @@ function AutoUpdateCard({ sys, settings }: { sys: SystemForm; settings?: UISetti
             {last.result === 'failed' && last.error && <div className="upgrade-error">{last.error}</div>}
           </div>
         )}
-        <Button variant="primary" className="align-start" disabled={!supported}
-          onClick={() => sys.save('update')} loading={sys.saving === 'update'} data-testid="auto-update-save">
-          {t('app.save')}
-        </Button>
       </FormStack>
     </Card>
   );
