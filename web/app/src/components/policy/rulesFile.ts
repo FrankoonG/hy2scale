@@ -1,12 +1,16 @@
-// Rules as a file: condition sets, policy sets and the direct entry in one
-// YAML document. Sets reference each other by name and users by username,
-// so a file moves between nodes. Loaded on demand (with the YAML parser).
+// Rules as a file: every rule group's condition and policy sets in one YAML
+// document, the default group's at the top level. Sets reference each other
+// by name (within their group) and users by username, so a file moves
+// between nodes. Loaded on demand (with the YAML parser).
 import { parse, stringify } from 'yaml';
-import type { Action, Cond, End, PolicyConfig, PolicySet, Rule } from '@/api/policy';
+import { DEFAULT_GROUP, NO_GROUP, type Action, type Cond, type End, type PolicyConfig, type PolicySet, type Rule, type RuleGroup } from '@/api/policy';
 import { newId } from './shared';
 
 export interface FileSet { name: string; rules: Rule[]; default?: End }
-export interface RulesFile { version: 1; direct?: string; conditions: FileSet[]; policies: FileSet[] }
+/** A group's sets; `direct`: its primary set's name. */
+export interface FileRules { direct?: string; conditions: FileSet[]; policies: FileSet[] }
+/** `direct_group`: the group direct traffic enters, by name (NO_GROUP: none; left out: the default one). */
+export interface RulesFile extends FileRules { version: 1; direct_group?: string; groups: (FileRules & { name: string })[] }
 
 type Names = { cond: (v: string) => string | undefined; policy: (v: string) => string | undefined; user: (v: string) => string };
 
@@ -49,16 +53,21 @@ const lean = (rules: Rule[]): unknown[] => rules.map(({ id, name, enabled, when,
 
 /** The node's rules as file text. */
 export function exportRules(cfg: PolicyConfig, users: { id: string; username: string }[]): string {
-  const cond = new Map(cfg.conditions.map((s) => [s.id, s.name]));
-  const pol = new Map(cfg.policies.map((s) => [s.id, s.name]));
   const user = new Map(users.map((u) => [u.id, u.username]));
-  const n: Names = { cond: (v) => cond.get(v) ?? v, policy: (v) => pol.get(v) ?? v, user: (v) => user.get(v) ?? v };
-  const sets = (list: PolicySet[]) => list.map((s) => setOf(s, n)).map((s) => ({ ...s, rules: lean(s.rules) }));
-  const doc: Record<string, unknown> = { version: 1 };
-  if (cfg.direct && pol.has(cfg.direct)) doc.direct = pol.get(cfg.direct);
-  doc.conditions = sets(cfg.conditions);
-  doc.policies = sets(cfg.policies);
-  return stringify(doc, { lineWidth: 0 });
+  const rulesOf = (g: Pick<RuleGroup, 'direct' | 'conditions' | 'policies'>) => {
+    const cond = new Map(g.conditions.map((s) => [s.id, s.name]));
+    const pol = new Map(g.policies.map((s) => [s.id, s.name]));
+    const n: Names = { cond: (v) => cond.get(v) ?? v, policy: (v) => pol.get(v) ?? v, user: (v) => user.get(v) ?? v };
+    const sets = (list: PolicySet[]) => list.map((s) => setOf(s, n)).map((s) => ({ ...s, rules: lean(s.rules) }));
+    return { ...(pol.has(g.direct) ? { direct: pol.get(g.direct) } : {}), conditions: sets(g.conditions), policies: sets(g.policies) };
+  };
+  const into = cfg.direct_group;
+  return stringify({
+    version: 1,
+    ...(into === DEFAULT_GROUP ? {} : { direct_group: into === NO_GROUP ? NO_GROUP : cfg.groups.find((g) => g.id === into)?.name }),
+    ...rulesOf(cfg),
+    ...(cfg.groups.length ? { groups: cfg.groups.map((g) => ({ name: g.name, ...rulesOf(g) })) } : {}),
+  }, { lineWidth: 0 });
 }
 
 const asRules = (v: unknown): Rule[] => (Array.isArray(v) ? v : []).map((r: any) => ({
@@ -79,10 +88,17 @@ export function parseRules(text: string): RulesFile {
       return { name, rules: asRules(s.rules), ...(s.default ? { default: s.default as End } : {}) };
     });
   };
-  const conditions = sets(doc.conditions, 'conditions');
-  const policies = sets(doc.policies, 'policies');
-  if (!conditions.length && !policies.length) throw new Error('no sets');
-  return { version: 1, direct: typeof doc.direct === 'string' ? doc.direct : undefined, conditions, policies };
+  const word = (v: unknown) => (typeof v === 'string' ? v.trim() : '') || undefined;
+  const rulesOf = (d: any, at: string): FileRules => ({ direct: word(d.direct), conditions: sets(d.conditions, `${at}conditions`), policies: sets(d.policies, `${at}policies`) });
+  const top = rulesOf(doc, '');
+  if (doc.groups != null && !Array.isArray(doc.groups)) throw new Error('groups: expected a list');
+  const groups = ((doc.groups ?? []) as any[]).map((g, i) => {
+    const name = word(g?.name);
+    if (!name) throw new Error(`groups[${i}]: name required`);
+    return { name, ...rulesOf(g, `groups[${i}].`) };
+  });
+  if (!groups.length && !top.conditions.length && !top.policies.length) throw new Error('no sets');
+  return { version: 1, direct_group: word(doc.direct_group), ...top, groups };
 }
 
 /** A file set's body with names resolved to this node's ids; `missing` lists unknown set names. */

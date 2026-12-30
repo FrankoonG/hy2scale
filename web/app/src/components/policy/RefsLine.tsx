@@ -4,9 +4,13 @@ import type { SetRef } from '@/api/policy';
 
 const refText = (r: SetRef, t: (k: string) => string) => [t(`policy.refKind.${r.kind}`), r.kind !== 'direct' && r.name].filter(Boolean).join(' ');
 
-/** Who uses a set, in its directory entry: a link mark and a count, all of them on hover. */
-export function RefsBadge({ refs }: { refs: SetRef[] | undefined }) {
+/**
+ * Who uses a set or enters a group, in the directory: a link mark and a
+ * count, all of them on hover. (A set's being the primary one has its own mark.)
+ */
+export function RefsBadge({ refs: all, set }: { refs: SetRef[] | undefined; set?: boolean }) {
   const { t } = useTranslation();
+  const refs = set ? all?.filter((r) => r.kind !== 'direct') : all;
   if (!refs?.length) return null;
   return (
     <HoverTip side="right" label={<span className="pset-refs"><b>{t('policy.usedBy')}</b>{refs.map((r) => <span key={`${r.kind}:${r.id}`}>{refText(r, t)}</span>)}</span>}>

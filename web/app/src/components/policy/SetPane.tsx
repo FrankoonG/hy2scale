@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, EditableTitle, IconTrash, SegmentedControl, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, Card, EditableTitle, IconStar, IconTrash, SegmentedControl, useConfirm, useToast } from '@hy2scale/ui';
 import {
-  createCondition, createPolicySet, deleteCondition, deletePolicySet, updateCondition, updatePolicySet,
+  createCondition, createPolicySet, deleteCondition, deletePolicySet, updateCondition, updateGroup, updatePolicySet,
   getPolicyCapabilities, PolicyValidationError,
   type ConditionSet, type End, type PolicyConfig, type PolicySet, type Rule,
 } from '@/api/policy';
@@ -12,6 +12,7 @@ import { useNodeStore } from '@/store/node';
 import { useUnsaved } from '@/store/unsaved';
 import { ContentActions } from '@/shell/ContentActions';
 import FlowEditor from './FlowEditor';
+import { issueText } from './groups';
 import { refsList } from './RefsLine';
 import type { SetKind } from './shared';
 
@@ -31,8 +32,10 @@ interface Diag { from: number; to: number; message: string }
  * a flow (form), a graph (visual) or in config mode (YAML). Leaving config
  * mode and saving from it both require the text to parse.
  */
-export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
-  kind: SetKind; editing: ConditionSet | PolicySet | null; cfg?: PolicyConfig;
+export default function SetPane({ kind, group, editing, cfg, startTab, onDone }: {
+  kind: SetKind; editing: ConditionSet | PolicySet | null;
+  /** the rule group it belongs to, and the rules with that group's sets */
+  group: string; cfg?: PolicyConfig;
   /** the tab it opens with (the one it was saved from) */
   startTab?: SetTab;
   /** after a save (the set's id and the tab shown) or a delete (null) */
@@ -133,8 +136,8 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
     try {
       const full = { name: nm, ...body };
       const res = isPolicy
-        ? editing ? await updatePolicySet({ ...editing, ...full }) : await createPolicySet(full)
-        : editing ? await updateCondition({ ...editing, ...full }) : await createCondition(full);
+        ? editing ? await updatePolicySet(group, { ...editing, ...full }) : await createPolicySet(group, full)
+        : editing ? await updateCondition(group, { ...editing, ...full }) : await createCondition(group, full);
       if (res?.warnings?.length) toast.info(res.warnings.join('; '));
       await qc.invalidateQueries({ queryKey: ['policy'] });
       toast.success(t('policy.saved'));
@@ -159,12 +162,22 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
     if (!editing) return;
     if (!await confirm({ title: t('app.delete'), message: t('policy.deleteConfirm', { name: editing.name }), danger: true, confirmText: t('app.delete') })) return;
     try {
-      if (isPolicy) await deletePolicySet(editing.id); else await deleteCondition(editing.id);
+      if (isPolicy) await deletePolicySet(group, editing.id); else await deleteCondition(group, editing.id);
       await qc.invalidateQueries({ queryKey: ['policy'] });
       onDone(null);
     } catch (e: any) {
       const refs = e instanceof PolicyValidationError && e.refs?.length ? refsList(e.refs, t) : '';
       toast.error(refs ? t('policy.inUse', { refs }) : String(e?.message || e));
+    }
+  };
+
+  const setPrimary = async () => {
+    try {
+      await updateGroup(group, { direct: editing!.id });
+      await qc.invalidateQueries({ queryKey: ['policy'] });
+      toast.success(t('policy.saved'));
+    } catch (e: any) {
+      toast.error(String(e?.message || e));
     }
   };
 
@@ -183,6 +196,7 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
               { key: 'config', label: t('policy.tabConfig'), testId: 'set-tab-config' },
             ]} />
           </div>
+          {editing?.issue && cfg && <div className="pset-error" data-testid="set-issue">{t('policy.unusable.badge')} · {issueText(t, editing.issue, cfg)}</div>}
           {error && (
             <div className="pset-error" role="alert" data-testid="set-error">
               {error.msg}{error.path && <span className="mono"> · {error.path}</span>}
@@ -203,6 +217,7 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
         </div>
       </Card>
       <ContentActions>
+        {editing && isPolicy && cfg?.direct !== editing.id && <Button size="sm" icon={<IconStar size={14} />} onClick={setPrimary} data-testid="set-primary">{t('policy.group.setPrimary')}</Button>}
         {editing && <Button size="sm" variant="danger" icon={<IconTrash size={14} />} onClick={remove} data-testid="set-delete">{t('app.delete')}</Button>}
         <div className="con-save">
           <Button size="sm" onClick={revert} disabled={!dirty || saving} data-testid="set-revert">{t('app.revert')}</Button>

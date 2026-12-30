@@ -20,7 +20,8 @@ import { ExitViaCell } from '@/components/ExitViaCell';
 import UsageMeter from '@/components/UsageMeter';
 import { useUserActions, isLeaving } from '@/hooks/useUserActions';
 import { fmtRateLimit } from './RateInput';
-import { userKind, usePolicySets, rowSets, KIND_LABEL } from './users/userKind';
+import { userKind, rowGroups, KIND_LABEL } from './users/userKind';
+import { useRuleGroups } from './policy/groups';
 import { LinkBox } from './users/LinkBox';
 import UserSubscriptionTab from './users/UserSubscriptionTab';
 import { resetText, resetUnit, extendedExpiry, extendByText } from './users/trafficReset';
@@ -133,7 +134,7 @@ function DetailsTab({ user, sessions, conflicts, onKick }: {
   const toast = useToast();
   const queryClient = useQueryClient();
   const actions = useUserActions();
-  const sets = usePolicySets();
+  const groups = useRuleGroups();
   const kind = userKind(user);
   const navigate = useNavigate();
   const stored = useStoredFeatures();
@@ -199,7 +200,7 @@ function DetailsTab({ user, sessions, conflicts, onKick }: {
   } else if (kind === 'policy') {
     fields.push([t('users.passwordRows'), (
       <div className="cell-small" data-testid="user-rows-info">
-        {rowSets(user, sets).map((r, i) => (
+        {rowGroups(user, groups).map((r, i) => (
           <div key={r.id}>#{i + 1} {r.name || <span className="text-muted">{t('users.rowDisabled')}</span>}</div>
         ))}
       </div>

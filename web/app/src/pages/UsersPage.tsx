@@ -28,7 +28,8 @@ import { usePageActions } from '@/store/barActions';
 import UsageMeter from '@/components/UsageMeter';
 import { BulkButtons, pickSelected } from '@/components/SelectionActions';
 import { boldMarkup } from '@/utils/richText';
-import { userKind, usePolicySets, rowSets } from '@/components/users/userKind';
+import { userKind, rowGroups } from '@/components/users/userKind';
+import { useRuleGroups } from '@/components/policy/groups';
 
 const gb = (digits: number) => (b: number) => (b / GiB).toFixed(digits) + ' GB';
 const noSessions: Session[] = [];
@@ -68,11 +69,11 @@ export default function UsersPage() {
     } catch (e: any) { toast.error(String(e.message || e)); }
   }, [queryClient, toast, t]);
 
-  // a policy-kind user's exit: the policy sets its rows sign in to here
-  const sets = usePolicySets();
-  const policySets = (u: UserConfig) => {
+  // a policy-kind user's exit: the rule groups its rows enter here
+  const ruleGroups = useRuleGroups();
+  const groupsOfUser = (u: UserConfig) => {
     const seen = new Map<string, string>();
-    for (const r of rowSets(u, sets)) if (r.policy && !seen.has(r.policy)) seen.set(r.policy, r.name);
+    for (const r of rowGroups(u, ruleGroups)) if (r.policy && !seen.has(r.policy)) seen.set(r.policy, r.name);
     return Array.from(seen, ([id, name]) => ({ id, name }));
   };
   const navigate = useNavigate();
@@ -81,13 +82,13 @@ export default function UsersPage() {
   const [q, setQ] = useState('');
   usePageFilter(q, setQ);
   const words = q.trim().toLowerCase();
-  const found = words ? users.filter((u) => [u.username, u.exit_via, ...(u.exit_paths || []), ...policySets(u).map((p) => p.name)]
+  const found = words ? users.filter((u) => [u.username, u.exit_via, ...(u.exit_paths || []), ...groupsOfUser(u).map((p) => p.name)]
     .some((x) => x?.toLowerCase().includes(words))) : users;
   const online = (u: UserConfig) => (sessionsByUser.get(u.username)?.length ?? 0) > 0;
   const exitsOf = (u: UserConfig) => {
     const kind = userKind(u);
     if (kind === 'access') return [{ key: 'access', label: t('users.nodeAccess') }];
-    if (kind === 'policy') return policySets(u).map((p) => ({ key: `set:${p.id}`, label: p.name }));
+    if (kind === 'policy') return groupsOfUser(u).map((p) => ({ key: `set:${p.id}`, label: p.name }));
     const to = exitViaSortValue(u.exit_via, u.exit_paths);
     return [to ? { key: `to:${to}`, label: to } : { key: 'direct', label: t('audit.exitKind.direct') }];
   };
@@ -146,16 +147,16 @@ export default function UsersPage() {
       sortValue: (u) => {
         const kind = userKind(u);
         if (kind === 'access') return t('users.nodeAccess');
-        if (kind === 'policy') return policySets(u).map((p) => p.name).join(', ') || null;
+        if (kind === 'policy') return groupsOfUser(u).map((p) => p.name).join(', ') || null;
         return exitViaSortValue(u.exit_via, u.exit_paths);
       },
       render: (u) => {
         const kind = userKind(u);
         if (kind === 'access') return <span className="cell-small" data-testid="user-exit-access">{t('users.nodeAccess')}</span>;
         if (kind === 'policy') {
-          const ps = policySets(u);
+          const ps = groupsOfUser(u);
           if (!ps.length) return <span className="text-muted cell-small">{t('users.rowDisabled')}</span>;
-          // a set name opens that set on the Rules page
+          // a group's name opens it on the Rules page
           return (
             <span className="cell-small user-exit-policy" data-testid="user-exit-policy">
               {ps.map((p, i) => (
@@ -163,7 +164,7 @@ export default function UsersPage() {
                   {i > 0 && ', '}
                   <Tooltip content={<LiveExitPopover query={{ user: u.id, set: p.id }} />}>
                     <a className="user-exit-set" data-set={p.id}
-                      onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openSet: p.id } }); }}>{p.name}</a>
+                      onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openGroup: p.id } }); }}>{p.name}</a>
                   </Tooltip>
                 </span>
               ))}

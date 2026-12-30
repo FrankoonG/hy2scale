@@ -6,7 +6,8 @@ import {
 } from '@hy2scale/ui';
 import { ExitPathList, exitPathToApi, apiToExitPath, type ExitPathValue } from './ExitPathList';
 import { PasswordRows, newRowId, type PasswordRow } from './users/PasswordRows';
-import { userKind, usePolicySets, KIND_LABEL } from './users/userKind';
+import { userKind, KIND_LABEL } from './users/userKind';
+import { groupOptions, useRuleGroups } from './policy/groups';
 import { SubscriptionFields, type SubForm } from './users/SubscriptionFields';
 import { resetUnit, todayISO as today } from './users/trafficReset';
 import * as api from '@/api';
@@ -45,7 +46,8 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   const { t } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
-  const sets = usePolicySets();
+  const groups = useRuleGroups();
+  const choices = groupOptions(groups, '');
   const nodeName = useNodeStore((s) => s.node?.name) || '';
   const shareHost = useShareHost();
 
@@ -115,7 +117,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
   // the policy kind starts with one row: the current password
   const pickKind = (k: UserKind) => {
     setKind(k);
-    if (k === 'policy' && rows.length === 0) setRows([{ id: newRowId([]), password, policy: sets[0]?.id ?? '' }]);
+    if (k === 'policy' && rows.length === 0) setRows([{ id: newRowId([]), password, policy: choices[0]?.value ?? '' }]);
   };
 
   const handleSubmit = async () => {
@@ -206,7 +208,7 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
     if (on.length) setProxyDisabled(new Set(PROXY_REGISTRY.map((p) => p.key).filter((k) => !on.includes(k))));
   };
   // the subscription name preview's sample entry
-  const firstPolicy = kind === 'policy' && rows[0]?.policy ? sets.find((x) => x.id === rows[0].policy)?.name ?? rows[0].policy : '';
+  const firstPolicy = kind === 'policy' && rows[0]?.policy ? groups.find((x) => x.id === rows[0].policy)?.name ?? rows[0].policy : '';
   const subSample = {
     user: username, node: nodeName, policy: firstPolicy,
     proto: SUB_PROTOCOLS.find((p) => !proxyDisabled.has(p)) || '', lan: '', host: shareHost,
@@ -246,14 +248,14 @@ export default function UserModal({ open, onClose, editing, animateFrom }: Props
             <SegmentedControl<UserKind>
               items={KINDS.map((k) => ({
                 key: k, label: t(KIND_LABEL[k]), testId: `user-kind-${k}`,
-                // no policy set to choose on this node
-                disabled: k === 'policy' && sets.length === 0 && kind !== 'policy',
+                // no rule group to choose on this node
+                disabled: k === 'policy' && choices.length === 0 && kind !== 'policy',
               }))}
               value={kind}
               onChange={pickKind}
             />
             {kind === 'group' && <ExitPathList label="" value={exitPath} onChange={setExitPath} />}
-            {kind === 'policy' && <PasswordRows rows={rows} onChange={setRows} sets={sets} />}
+            {kind === 'policy' && <PasswordRows rows={rows} onChange={setRows} groups={groups} />}
             {kind === 'access' && (
               <>
                 <div className="user-access-mode" data-testid="user-access-mode">

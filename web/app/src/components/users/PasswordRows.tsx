@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next';
 import { PasswordInput, Select, SortableList } from '@hy2scale/ui';
-import type { PolicySet } from '@/api/policy';
+import type { RuleGroup } from '@/api/policy';
+import { groupOptions } from '@/components/policy/groups';
 
-/** A password row of the user dialog: its password and this node's policy set ('' = off). */
+/** A password row of the user dialog: its password and this node's rule group ('' = off). */
 export interface PasswordRow {
   id: string;
   password: string;
@@ -11,7 +12,7 @@ export interface PasswordRow {
 
 /**
  * A row id not in rows. Chosen here rather than by the server so the
- * row's policy set can be sent with it.
+ * row's rule group can be sent with it.
  */
 export function newRowId(rows: { id: string }[]): string {
   for (;;) {
@@ -21,20 +22,18 @@ export function newRowId(rows: { id: string }[]): string {
   }
 }
 
-/** Policy kind: the user's passwords, each signing in to a policy set of this node. */
-export function PasswordRows({ rows, onChange, sets }: {
+/** Policy kind: the user's passwords, each entering a rule group of this node. */
+export function PasswordRows({ rows, onChange, groups }: {
   rows: PasswordRow[];
   onChange: (rows: PasswordRow[]) => void;
-  sets: PolicySet[];
+  groups: RuleGroup[];
 }) {
   const { t } = useTranslation();
   const update = (id: string, patch: Partial<PasswordRow>) =>
     onChange(rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   const options = (cur: string) => [
     { value: '', label: t('users.rowDisabled') },
-    ...sets.map((s) => ({ value: s.id, label: s.name })),
-    // a set removed since: kept until changed
-    ...(cur && !sets.some((s) => s.id === cur) ? [{ value: cur, label: cur }] : []),
+    ...groupOptions(groups, cur),
   ];
 
   return (

@@ -7,6 +7,7 @@ import clsx from 'clsx';
 import { Card, Badge, Progress, KeyValue, SegmentedControl, IconChevronRight, IconCircleAlert } from '@hy2scale/ui';
 import * as api from '@/api';
 import { getPolicy, getPolicyStatus } from '@/api/policy';
+import { directName, groupsOf } from '@/components/policy/groups';
 import type { TopologyNode, DiagPeerHistory, DiagHistoryBucket } from '@/api';
 import type { IfaceEntry, IfaceFamilyKey } from '@/api/types';
 import { useNodeStore } from '@/store/node';
@@ -536,7 +537,6 @@ export default function OverviewPage() {
   };
   const eg4 = egressInfo('ipv4');
   const eg6 = egressInfo('ipv6');
-  const directName = policy?.direct ? policy.policies.find((p) => p.id === policy.direct)?.name : '';
   const captureOn = [capture?.local.active && t('policy.layerLocal'), capture?.forward.active && t('policy.layerForward')].filter(Boolean).join(' · ');
 
   // ---- certificates ----
@@ -821,7 +821,7 @@ export default function OverviewPage() {
             <KV label={t('iface.egressOn', { fam: 'IPv4' })} onClick={() => navigate('/interfaces', { state: { select: eg4.name } })}>{ifaces ? egressLine('ipv4', eg4) : '—'}</KV>
             <KV label={t('iface.egressOn', { fam: 'IPv6' })} onClick={() => navigate('/interfaces', { state: { select: eg6.name } })}>{ifaces ? egressLine('ipv6', eg6) : '—'}</KV>
             <KV label={t('policy.policies')} onClick={() => navigate('/rules')}>
-              {policy ? `${policy.policies.length} · ${t('policy.direct')}: ${directName || t('policy.term.default')}` : '—'}
+              {policy ? `${groupsOf(policy, t).reduce((n, g) => n + g.policies.length, 0)} · ${t('policy.direct')}: ${directName(policy, t)}` : '—'}
             </KV>
             <KV label={t('overview.capture')} onClick={() => navigate('/rules')}>
               {captureOn || <span className="ov-muted">{t('policy.inactive')}</span>}

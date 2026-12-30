@@ -103,6 +103,9 @@
 .area-panel-label.fold:hover{color:var(--text)}
 .area-panel-label.fold:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 .area-panel-label.fold svg{transition:transform .18s ease}
+.area-panel-label.own{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 4px 2px 10px;font-size:12px;letter-spacing:0;text-transform:none}
+.area-panel-label.own .name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.area-panel-tools{display:inline-flex;align-items:center;margin-left:auto;flex:none}
 .area-panel-label.fold .note{margin-left:auto;color:var(--primary);letter-spacing:0}
 .area-fold{display:grid;grid-template-rows:1fr;transition:grid-template-rows .2s ease}
 .area-fold.shut{grid-template-rows:0fr}

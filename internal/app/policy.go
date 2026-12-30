@@ -232,6 +232,11 @@ func (a *App) PutPolicySet(group, id string, ps policy.PolicySet) (policy.Policy
 	err := a.updateGroup(group, func(p *policy.Config) error {
 		if id == "" {
 			ps.ID = policy.NewID("ps_")
+			// the first one of a group is where it starts; in the default
+			// group that would redirect direct traffic, so it is chosen there
+			if group != "" && group != policy.DefaultGroup && p.Direct == "" && len(p.Policies) == 0 {
+				p.Direct = ps.ID
+			}
 			p.Policies = append(p.Policies, ps)
 		} else {
 			cur := p.PolicySetByID(id)
@@ -264,15 +269,37 @@ func (a *App) DeleteConditionSet(group, id string) error {
 	})
 }
 
-// DeletePolicySet removes an unreferenced policy set.
+// DeletePolicySet removes a policy set no other set uses. The primary set of
+// a group something enters stays; of one nothing enters, the next policy set
+// becomes the primary one.
 func (a *App) DeletePolicySet(group, id string) error {
+	if group == "" {
+		group = policy.DefaultGroup
+	}
+	cfg := a.store.Get()
+	entries := a.GroupRefs(&cfg, group)
 	return a.updateGroup(group, func(p *policy.Config) error {
 		for i := range p.Policies {
 			if p.Policies[i].ID == id {
-				if refs := p.InternalRefs(id); len(refs) > 0 {
+				var refs []policy.Ref
+				for _, r := range p.InternalRefs(id) {
+					if r.Kind != "direct" {
+						refs = append(refs, r)
+					}
+				}
+				if p.Direct == id {
+					refs = append(refs, entries...)
+				}
+				if len(refs) > 0 {
 					return &PolicyRefError{Refs: refs}
 				}
 				p.Policies = append(p.Policies[:i], p.Policies[i+1:]...)
+				if p.Direct == id {
+					p.Direct = ""
+					if len(p.Policies) > 0 && group != policy.DefaultGroup {
+						p.Direct = p.Policies[0].ID
+					}
+				}
 				return nil
 			}
 		}

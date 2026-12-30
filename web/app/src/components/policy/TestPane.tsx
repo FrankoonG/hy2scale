@@ -5,6 +5,7 @@ import { Badge, Button, Card, FormGrid, FormGroup, Input, SegmentedControl, Sele
 import { testPolicy, type PolicyConfig, type PolicyTestResult, type Terminal } from '@/api/policy';
 import * as api from '@/api';
 import { ExitViaCell } from '@/components/ExitViaCell';
+import { groupsOf } from './groups';
 import { SOURCE_KINDS, describeTerminal, ruleLabel } from './shared';
 
 const USER_KINDS = new Set(['socks5', 'http', 'ss', 'trojan', 'hy2', 'ikev2', 'l2tp', 'openvpn', 'access']);
@@ -12,10 +13,10 @@ const USER_KINDS = new Set(['socks5', 'http', 'ss', 'trojan', 'hy2', 'ikev2', 'l
 const TONE: Record<Terminal['type'], 'blue' | 'green' | 'red' | 'muted'> = { exit: 'blue', default: 'green', deny: 'red', iface: 'blue', call: 'muted' };
 
 /** Dry run: which rules a connection would pass through, and where it ends. */
-export default function TestPane({ cfg }: { cfg?: PolicyConfig }) {
+export default function TestPane({ cfg, group }: { cfg?: PolicyConfig; /** starts in this rule group */ group?: string }) {
   const { t } = useTranslation();
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: api.getUsers });
-  const [start, setStart] = useState('');
+  const [start, setStart] = useState(group ?? '');
   const [kind, setKind] = useState('socks5');
   const [user, setUser] = useState('');
   const [srcIp, setSrcIp] = useState('');
@@ -50,7 +51,9 @@ export default function TestPane({ cfg }: { cfg?: PolicyConfig }) {
     }
   };
 
-  const policyNames = new Map((cfg?.policies || []).map((p) => [p.id, p.name]));
+  const groups = groupsOf(cfg, t);
+  const policyNames = new Map(groups.flatMap((g) => g.policies).map((p) => [p.id, p.name]));
+  const entered = groups.length > 1 && res?.chain.length ? groups.find((g) => g.id === res.group)?.name : undefined;
   return (
     <Card title={t('policy.test')}>
       <form className="ptest" onSubmit={run} data-testid="test-pane">
@@ -58,7 +61,7 @@ export default function TestPane({ cfg }: { cfg?: PolicyConfig }) {
           <FormGroup label={t('policy.testStart')}>
             <Select value={start} onChange={(e) => setStart(e.target.value)}
               options={[{ value: '', label: t('policy.testStartAuto') }, { value: 'direct', label: t('policy.direct') },
-                ...(cfg?.policies || []).map((p) => ({ value: p.id, label: p.name }))]} />
+                ...groups.map((g) => ({ value: g.id, label: g.name }))]} />
           </FormGroup>
           <FormGroup label={t('policy.field.src_kind')}>
             <Select value={kind} onChange={(e) => setKind(e.target.value)}
@@ -107,6 +110,7 @@ export default function TestPane({ cfg }: { cfg?: PolicyConfig }) {
               {res.reason && <span className="muted">({res.reason})</span>}
             </div>
             <div className="ptest-chain">
+              {entered && <span className="muted" data-testid="test-group">{t('policy.group.kind')}: {entered}</span>}
               {res.chain.length === 0 && <span className="muted">{t('policy.testNoPolicy')}</span>}
               {res.chain.map((h, i) => (
                 <div key={i} className="ptest-hop">

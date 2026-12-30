@@ -1,13 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
 import { FormGroup, SegmentedControl, Select } from '@hy2scale/ui';
-import { getPolicy } from '@/api/policy';
+import { groupOptions, useRuleGroups } from './groups';
 import { ExitPathList, type ExitPathValue } from '@/components/ExitPathList';
 
 /**
- * Exit via: an exit group (paths, as before; empty = direct) or one policy
- * set. `policy` non-empty means the policy set is chosen.
+ * Exit via: an exit group (paths; empty = direct) or a rule group. `policy`
+ * non-empty means that rule group is chosen.
  */
 export default function ExitChoice({ policy, onPolicy, exit, onExit, label }: {
   policy: string; onPolicy: (id: string) => void;
@@ -15,15 +14,14 @@ export default function ExitChoice({ policy, onPolicy, exit, onExit, label }: {
   label?: string;
 }) {
   const { t } = useTranslation();
-  const { data: cfg } = useQuery({ queryKey: ['policy'], queryFn: getPolicy, retry: false });
-  const policies = cfg?.policies || [];
+  const options = groupOptions(useRuleGroups(), policy);
   const [mode, setMode] = useState<'exit' | 'policy'>(policy ? 'policy' : 'exit');
   useEffect(() => { setMode(policy ? 'policy' : 'exit'); }, [policy]);
 
   const pick = (m: 'exit' | 'policy') => {
     setMode(m);
     if (m === 'exit') onPolicy('');
-    else if (!policy && policies[0]) onPolicy(policies[0].id);
+    else if (!policy && options[0]) onPolicy(options[0].value);
   };
 
   return (
@@ -32,15 +30,14 @@ export default function ExitChoice({ policy, onPolicy, exit, onExit, label }: {
         <SegmentedControl<'exit' | 'policy'>
           items={[
             { key: 'exit', label: t('policy.exitGroup'), testId: 'exit-choice-exit' },
-            { key: 'policy', label: t('policy.policySet'), testId: 'exit-choice-policy', disabled: policies.length === 0 },
+            { key: 'policy', label: t('policy.group.kind'), testId: 'exit-choice-policy', disabled: options.length === 0 },
           ]}
           value={mode}
           onChange={pick}
         />
         {mode === 'policy' ? (
           <div data-testid="exit-choice-select">
-            <Select value={policy} onChange={(e) => onPolicy(e.target.value)}
-              options={policies.map((p) => ({ value: p.id, label: p.name }))} />
+            <Select value={policy} onChange={(e) => onPolicy(e.target.value)} options={options} />
           </div>
         ) : (
           <ExitPathList label="" value={exit} onChange={onExit} />

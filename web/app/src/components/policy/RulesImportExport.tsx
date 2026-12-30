@@ -7,8 +7,8 @@ import {
 } from '@hy2scale/ui';
 import * as api from '@/api';
 import {
-  createCondition, createPolicySet, deleteCondition, deletePolicySet, getPolicy, updateCondition, updatePolicySet, updatePolicySettings,
-  type PolicyConfig, type PolicySet,
+  createCondition, createGroup, createPolicySet, DEFAULT_GROUP, deleteCondition, deletePolicySet, getPolicy, NO_GROUP, updateCondition, updateGroup, updatePolicySet, updatePolicySettings,
+  type PolicyConfig, type PolicySet, type RuleGroup,
 } from '@/api/policy';
 import { copyToClipboard } from '@/utils/clipboard';
 import { downloadBlob } from '@/utils/download';
@@ -17,7 +17,7 @@ const ConfigEditor = lazy(() => import('./ConfigEditor'));
 const loadFile = () => import('./rulesFile');
 
 /**
- * Export / import of every set as one YAML file (sets referenced by name).
+ * Export / import of every rule group as one YAML file (sets referenced by name).
  * Both show the text in the YAML editor; the file can be saved, opened or
  * dropped. Page actions, plus the two dialogs.
  */
@@ -65,55 +65,73 @@ export function useRulesImportExport(cfg: PolicyConfig | undefined): { actions: 
       const { parseRules, resolveSet } = await loadFile();
       const data = parseRules(text);
       const [cur, users] = await Promise.all([getPolicy(), api.getUsers()]);
-      const cond = new Map(cur.conditions.map((s) => [s.name, s.id]));
-      const policy = new Map(cur.policies.map((s) => [s.name, s.id]));
       const user = new Map(users.map((u) => [u.username, u.id]));
-
-      // 1. every imported set gets an id: an existing one (overwrite), a new one, or none (skipped)
       type Job = { kind: 'condition' | 'policy'; set: (typeof data.conditions)[number]; id: string; made?: boolean };
-      const jobs: Job[] = [];
-      for (const [kind, list, ids] of [['condition', data.conditions, cond], ['policy', data.policies, policy]] as const) {
-        for (const s of list) {
-          const have = ids.get(s.name);
-          if (have && !overwrite) { skipped++; continue; }
-          if (have) { jobs.push({ kind, set: s, id: have }); continue; }
-          try {
-            const made: PolicySet = kind === 'condition' ? await createCondition({ name: s.name, rules: [] }) : await createPolicySet({ name: s.name, rules: [] });
-            ids.set(s.name, made.id);
-            jobs.push({ kind, set: s, id: made.id, made: true });
-          } catch (e: any) {
-            errors.push(`${s.name}: ${e?.message || e}`);
+
+      // a group's sets into the node's group gid; `name` heads its errors
+      const into = async (gid: string, file: Pick<typeof data, 'direct' | 'conditions' | 'policies'>, have: Pick<RuleGroup, 'direct' | 'conditions' | 'policies'>, name?: string) => {
+        const fail = (set: string, why: string) => errors.push(`${name ? `${name} › ` : ''}${set}: ${why}`);
+        const cond = new Map(have.conditions.map((s) => [s.name, s.id]));
+        const policy = new Map(have.policies.map((s) => [s.name, s.id]));
+        // 1. every imported set gets an id: an existing one (overwrite), a new one, or none (skipped)
+        const jobs: Job[] = [];
+        for (const [kind, list, ids] of [['condition', file.conditions, cond], ['policy', file.policies, policy]] as const) {
+          for (const s of list) {
+            const old = ids.get(s.name);
+            if (old && !overwrite) { skipped++; continue; }
+            if (old) { jobs.push({ kind, set: s, id: old }); continue; }
+            try {
+              const made: PolicySet = await (kind === 'condition' ? createCondition : createPolicySet)(gid, { name: s.name, rules: [] });
+              ids.set(s.name, made.id);
+              jobs.push({ kind, set: s, id: made.id, made: true });
+            } catch (e: any) {
+              fail(s.name, String(e?.message || e));
+            }
           }
         }
-      }
-      // 2. their rules, references resolved (condition sets first)
-      const failed: Job[] = [];
-      for (const j of jobs) {
-        const r = resolveSet(j.set, { cond, policy, user });
-        if (r.missing.length) {
-          errors.push(`${j.set.name}: ${t('rules.io.missing', { names: r.missing.join(', ') })}`);
-          failed.push(j);
-          continue;
+        // 2. their rules, references resolved (condition sets first)
+        const failed: Job[] = [];
+        for (const j of jobs) {
+          const r = resolveSet(j.set, { cond, policy, user });
+          if (r.missing.length) {
+            fail(j.set.name, t('rules.io.missing', { names: r.missing.join(', ') }));
+            failed.push(j);
+            continue;
+          }
+          try {
+            const body = { id: j.id, name: j.set.name, rules: r.rules, ...(r.default ? { default: r.default } : {}) };
+            await (j.kind === 'condition' ? updateCondition : updatePolicySet)(gid, body);
+            added++;
+          } catch (e: any) {
+            fail(j.set.name, String(e?.message || e));
+            failed.push(j);
+          }
         }
+        // 3. the primary set: set when there is none yet, or replaced on overwrite
+        const primary = file.direct && (overwrite || !have.direct) && !failed.some((j) => j.kind === 'policy' && j.made && j.set.name === file.direct) && policy.get(file.direct);
+        if (primary) await updateGroup(gid, { direct: primary }).catch((e) => fail(t('policy.group.primary'), String(e?.message || e)));
+        // sets created for an entry that failed are removed again (policies first)
+        for (const j of [...failed].reverse()) {
+          if (j.made) await (j.kind === 'condition' ? deleteCondition : deletePolicySet)(gid, j.id).catch(() => {});
+        }
+      };
+
+      await into(DEFAULT_GROUP, data, cur);
+      const ids = new Map(cur.groups.map((g) => [g.name, g.id]));
+      for (const g of data.groups) {
+        const old = cur.groups.find((x) => x.name === g.name);
         try {
-          const body = { id: j.id, name: j.set.name, rules: r.rules, ...(r.default ? { default: r.default } : {}) };
-          if (j.kind === 'condition') await updateCondition(body); else await updatePolicySet(body);
-          added++;
+          const to = old ?? await createGroup(g.name);
+          ids.set(g.name, to.id);
+          await into(to.id, g, to, g.name);
         } catch (e: any) {
-          errors.push(`${j.set.name}: ${e?.message || e}`);
-          failed.push(j);
+          errors.push(`${g.name}: ${e?.message || e}`);
         }
       }
-      // sets created for an entry that failed are removed again (policies first)
-      for (const j of [...failed].reverse()) {
-        if (!j.made) continue;
-        await (j.kind === 'condition' ? deleteCondition(j.id) : deletePolicySet(j.id)).catch(() => {});
-        (j.kind === 'condition' ? cond : policy).delete(j.set.name);
-      }
-      // 3. the direct entry: set when there is none yet, or replaced on overwrite
-      if (data.direct && (overwrite || !cur.direct)) {
-        const id = policy.get(data.direct);
-        if (id) await updatePolicySettings({ direct: id }).catch((e) => errors.push(`${t('policy.direct')}: ${e?.message || e}`));
+      // the direct entry: when direct traffic enters nothing yet, or replaced on overwrite
+      if (data.direct_group && (overwrite || (cur.direct_group === DEFAULT_GROUP && !cur.direct))) {
+        const id = data.direct_group === NO_GROUP ? NO_GROUP : ids.get(data.direct_group);
+        if (id) await updatePolicySettings({ direct_group: id }).catch((e) => errors.push(`${t('policy.direct')}: ${e?.message || e}`));
       }
       setResult({ text: t('import.result', { added, skipped, errors: errors.length }), errors });
       await qc.invalidateQueries({ queryKey: ['policy'] });

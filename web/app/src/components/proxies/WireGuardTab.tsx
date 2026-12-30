@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { Card, IconEye, IconPencil, IconPlus, IconTrash, Table, Tooltip, actionsColumn, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
 import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
 import { LiveExitPopover } from '@/components/LiveExitPopover';
-import { usePolicySets } from '@/components/users/userKind';
+import { useRuleGroups } from '@/components/policy/groups';
 import { usePageFilter } from '@/store/searchScope';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
@@ -42,9 +42,9 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
   const edit = useModalState<WireGuardPeer | null>();
   const config = useModalState<WgPeerConfig>();
 
-  const sets = usePolicySets();
+  const groups = useRuleGroups();
   const navigate = useNavigate();
-  const setName = (id: string) => sets.find((s) => s.id === id)?.name || id;
+  const groupName = (id: string) => groups.find((g) => g.id === id)?.name || id;
 
   const [q, setQ] = useState('');
   usePageFilter(q, setQ, t('proxies.wireguard'));
@@ -84,14 +84,14 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
     },
     {
       key: 'exit', title: t('wg.peerExitVia'),
-      sortValue: (p) => (p.exit_policy ? setName(p.exit_policy) : exitViaSortValue(p.exit_via, p.exit_paths)),
+      sortValue: (p) => (p.exit_policy ? groupName(p.exit_policy) : exitViaSortValue(p.exit_via, p.exit_paths)),
       render: (p) => p.exit_policy ? (
-        // a policy set: its name opens it on the Rules page; the hover shows
+        // a rule group: its name opens it on the Rules page; the hover shows
         // where the peer's live connections go
         <span className="cell-small user-exit-policy" data-testid="wg-exit-policy">
           <Tooltip content={<LiveExitPopover query={{ wg: p.name }} />}>
             <a className="user-exit-set" data-set={p.exit_policy}
-              onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openSet: p.exit_policy } }); }}>{setName(p.exit_policy)}</a>
+              onClick={(e) => { e.stopPropagation(); navigate('/rules', { state: { openGroup: p.exit_policy } }); }}>{groupName(p.exit_policy)}</a>
           </Tooltip>
         </span>
       ) : <ExitViaCell exitVia={p.exit_via || ''} exitPaths={p.exit_paths} exitMode={p.exit_mode} live={{ wg: p.name }} />,

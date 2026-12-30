@@ -97,6 +97,9 @@ export interface AreaGroup {
   shut?: boolean;
   /** beside the label (how many are ticked) */
   note?: ReactNode;
+  /** a group of the user's: marks after its name and controls at the end, shown without items too */
+  marks?: ReactNode;
+  tools?: ReactNode;
 }
 
 /** The part of useSelection a directory needs to pick several items. */
@@ -161,7 +164,7 @@ export function AreaList({ count, groups, empty, selection }: { count?: number; 
       )}
       <div className={clsx('area-panel-list', selection && selection.count > 1 && 'picking')} data-testid="panel-list">
         {none && empty && <div className="area-panel-empty">{empty}</div>}
-        {groups.map((g) => (g.items.length > 0 || g.body) && <Group key={g.key} g={g}>{g.body ?? g.items.map(item)}</Group>)}
+        {groups.map((g) => (g.items.length > 0 || g.body || g.tools) && <Group key={g.key} g={g}>{g.body ?? g.items.map(item)}</Group>)}
       </div>
     </AreaPanel>
   );
@@ -176,6 +179,10 @@ function Group({ g, children }: { g: AreaGroup; children: ReactNode }) {
         <button type="button" className="area-panel-label fold" aria-expanded={!closed} onClick={() => setShut(!shut)} data-testid={`fold-${g.key}`}>
           <IconChevronRight size={12} className={clsx(!closed && 'rot-90')} /><span>{g.label}</span>{g.note !== undefined && <span className="note">{g.note}</span>}
         </button>
+      ) : g.tools ? (
+        <div className="area-panel-label own" data-testid={`group-${g.key}`}>
+          <span className="name" title={g.label}>{g.label}</span>{g.marks}<span className="area-panel-tools">{g.tools}</span>
+        </div>
       ) : <div className="area-panel-label">{g.label}</div>)}
       {g.fold ? <div className={clsx('area-fold', closed && 'shut')}><div>{children}</div></div> : children}
     </div>

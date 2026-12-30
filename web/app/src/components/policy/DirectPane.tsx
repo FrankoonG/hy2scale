@@ -7,9 +7,10 @@ import {
 } from '@hy2scale/ui';
 import {
   getPolicyCapabilities, getPolicyInterfaces, getPolicyStatus, updatePolicySettings,
-  type Avail, type OnStop, type PolicyConfig, type PolicySystem,
+  NO_GROUP, type Avail, type OnStop, type PolicyConfig, type PolicySystem,
 } from '@/api/policy';
 import { SaveActions } from '@/shell/ContentActions';
+import { groupChoice, groupsOf } from './groups';
 import { parseValues } from './shared';
 
 const DEFAULT_SYSTEM: PolicySystem = {
@@ -21,14 +22,14 @@ const DEFAULT_SYSTEM: PolicySystem = {
 const formOf = (cfg: PolicyConfig) => {
   const s = cfg.system || DEFAULT_SYSTEM;
   return {
-    direct: cfg.direct || '',
+    direct: cfg.direct_group,
     depth: String(cfg.max_depth || 16),
     sys: { local: { ...DEFAULT_SYSTEM.local, ...s.local }, forward: { ...DEFAULT_SYSTEM.forward, ...s.forward }, local_nets: s.local_nets !== false } as PolicySystem,
     sources: (s.forward?.sources || []).join('\n'),
   };
 };
 
-/** "Direct": the policy set direct traffic enters, and system interception. */
+/** "Direct": the rule group direct traffic enters, and system interception. */
 export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone: () => void }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -55,7 +56,7 @@ export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone:
     setSaving(true);
     try {
       await updatePolicySettings({
-        direct,
+        direct_group: direct,
         max_depth: Math.min(64, Math.max(2, Number(depth) || 16)),
         system: { ...sys, forward: { ...sys.forward, sources: parseValues(sources) } },
       });
@@ -90,7 +91,7 @@ export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone:
           <FormGroup label={t('policy.directEntry')} hint={t('policy.directEntryHint')}>
             <div data-testid="direct-entry">
               <Select value={direct} onChange={(e) => setForm((f) => ({ ...f, direct: e.target.value }))}
-                options={[{ value: '', label: t('policy.term.default') }, ...(cfg?.policies || []).map((p) => ({ value: p.id, label: p.name }))]} />
+                options={[{ value: NO_GROUP, label: t('policy.term.default') }, ...groupsOf(cfg, t).map((g) => ({ value: g.id, label: groupChoice(g) }))]} />
             </div>
           </FormGroup>
           <FormGroup label={t('policy.maxDepth')}>

@@ -5,10 +5,11 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { motion } from 'framer-motion';
-import { IconConditionSet, IconPlug, IconPolicySet, IconSearch, IconShieldCheck } from '@hy2scale/ui';
+import { IconConditionSet, IconFolderOpen, IconPlug, IconPolicySet, IconSearch, IconShieldCheck } from '@hy2scale/ui';
 import * as api from '@/api';
 import { getMeshNetworks } from '@/api/mesh';
-import { getPolicy } from '@/api/policy';
+import { DEFAULT_GROUP, getPolicy } from '@/api/policy';
+import { groupsOf } from '@/components/policy/groups';
 import { useNodeStore } from '@/store/node';
 import { useSearchScope } from '@/store/searchScope';
 import { SELF_KEY } from '@/utils/nodeKeys';
@@ -76,8 +77,13 @@ export default function SearchPalette({ page, onClose }: { page: string; onClose
       }
     }
     for (const x of ifaces?.interfaces || []) add('interfaces', x.name, x.name, { select: x.name });
-    for (const s of policy?.policies || []) add('rules', s.id, s.name, { openSet: s.id }, { sub: t('policy.kindPolicy'), icon: <IconPolicySet size={14} /> });
-    for (const s of policy?.conditions || []) add('rules', s.id, s.name, { openSet: s.id }, { sub: t('policy.kindCondition'), icon: <IconConditionSet size={14} /> });
+    for (const g of groupsOf(policy, t)) {
+      const own = g.id !== DEFAULT_GROUP;
+      const where = (kind: string) => (own ? `${g.name} · ${t(kind)}` : t(kind));
+      if (own) add('rules', g.id, g.name, { openGroup: g.id }, { sub: t('policy.group.kind'), icon: <IconFolderOpen size={14} /> });
+      for (const s of g.policies) add('rules', `${g.id}|${s.id}`, s.name, { openGroup: g.id, openSet: s.id }, { sub: where('policy.kindPolicy'), icon: <IconPolicySet size={14} /> });
+      for (const s of g.conditions) add('rules', `${g.id}|${s.id}`, s.name, { openGroup: g.id, openSet: s.id }, { sub: where('policy.kindCondition'), icon: <IconConditionSet size={14} /> });
+    }
     for (const u of users || []) add('users', u.id, u.username, { open: u.id });
     for (const k of PROXIES) add('proxies', k, t(k === 'wg' ? 'proxies.wireguard' : `proxies.${k}`), { tab: k });
     for (const p of wg?.peers || []) add('proxies', `wg/${p.name}`, p.name, { tab: 'wg', select: p.name }, { group: t('proxies.wireguard'), icon: <IconPlug size={14} /> });

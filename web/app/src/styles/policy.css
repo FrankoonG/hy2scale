@@ -4,6 +4,7 @@
 .pset-icon{display:inline-flex;flex:none}
 .pset-icon.policy{color:var(--green)}
 .pset-icon.condition{color:var(--orange)}
+.pset-icon.unusable{color:var(--red)}
 /* its directory entry: what uses it and its rule count */
 .pset-dirmeta{display:inline-flex;align-items:center;gap:8px}
 .pset-refbadge,.pset-rulecount{display:inline-flex;align-items:center;gap:3px;font-size:11px}
