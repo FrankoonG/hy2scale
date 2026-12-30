@@ -92,6 +92,8 @@ type Store struct {
 	meta   meta
 
 	auto autoState // automatic updates (auto.go)
+
+	places placesState // places of the city database (places.go)
 }
 
 // New is the store of dir (created when needed); Load opens what is there.
@@ -141,7 +143,10 @@ func (s *Store) Load() {
 }
 
 // Close closes every database.
-func (s *Store) Close() { s.set.Close() }
+func (s *Store) Close() {
+	s.closePlaces()
+	s.set.Close()
+}
 
 // Available says whether any database is loaded.
 func (s *Store) Available() bool { return s.set.Available() }
@@ -198,6 +203,9 @@ func (s *Store) Remove(kind string) error {
 	}
 	s.install.Lock()
 	defer s.install.Unlock()
+	if kind == KindCity {
+		defer s.dropPlaces()()
+	}
 	s.swap(kind, nil, "")
 	if err := os.Remove(s.Path(kind)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -234,6 +242,9 @@ func (s *Store) installTemp(tmp, want string, fm fileMeta) (DBInfo, error) {
 
 	s.install.Lock()
 	defer s.install.Unlock()
+	if kind == KindCity {
+		defer s.dropPlaces()()
+	}
 	dst := s.Path(kind)
 	if runtime.GOOS == "windows" {
 		// a mapped file cannot be replaced there

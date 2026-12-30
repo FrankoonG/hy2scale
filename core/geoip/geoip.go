@@ -8,6 +8,9 @@
 // contributes what it knows to a lookup (city, then country, then asn).
 // Databases are swapped in place while lookups run.
 //
+// DB.Places lists the places of a city database (country, region, city),
+// for choosing a dst_geo value; its keys are what lookups answer.
+//
 // hy2scale's own store (uploads, automatic updates) is built on this
 // package, so a lookup here gives the same answer as on a node, and
 // Set.PolicyGeoIP is the dst_geo / dst_asn hook of core/policy.

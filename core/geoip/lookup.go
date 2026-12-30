@@ -179,24 +179,8 @@ func merge(out *Result, r Result) {
 // ip-location-db). Names are taken in the first of langs they exist in.
 func decodeRecord(m map[string]any, langs []string) Result {
 	var r Result
-	// country
-	if c, ok := m["country"].(map[string]any); ok {
-		r.Country = str(c["iso_code"])
-	}
-	if r.Country == "" {
-		if c, ok := m["registered_country"].(map[string]any); ok {
-			r.Country = str(c["iso_code"])
-		}
-	}
-	if r.Country == "" {
-		r.Country = str(m["country_code"])
-		if r.Country == "" {
-			if c := str(m["country"]); len(c) == 2 {
-				r.Country = c
-			}
-		}
-	}
-	r.Country = strings.ToUpper(r.Country)
+	f := placeFieldsOf(m)
+	r.Country, _ = f.country()
 	// continent
 	if c, ok := m["continent"].(map[string]any); ok {
 		r.Continent = str(c["code"])
@@ -208,48 +192,13 @@ func decodeRecord(m map[string]any, langs []string) Result {
 	}
 	r.Continent = strings.ToUpper(r.Continent)
 
-	// names: city and the most specific subdivision
-	nameLang := ""
-	pick := func(v any) string {
-		names, ok := v.(map[string]any)
-		if !ok {
-			return ""
-		}
-		nm, _ := names["names"].(map[string]any)
-		for _, l := range langs {
-			if s := str(nm[l]); s != "" {
-				if nameLang == "" {
-					nameLang = l
-				}
-				return s
-			}
-		}
-		return ""
-	}
-	if c, ok := m["city"].(map[string]any); ok {
-		r.City = pick(c)
-	} else if c := str(m["city"]); c != "" {
-		r.City, nameLang = c, "en"
-	}
-	if subs, ok := m["subdivisions"].([]any); ok && len(subs) > 0 {
-		for i := len(subs) - 1; i >= 0 && r.Region == ""; i-- {
-			r.Region = pick(subs[i])
-		}
-		r.Province = pick(subs[0])
-	} else {
-		for _, k := range []string{"state2", "region", "state1", "subdivision"} {
-			if v := str(m[k]); v != "" {
-				r.Region = v
-				if nameLang == "" {
-					nameLang = "en"
-				}
-				break
-			}
-		}
-		r.Province = firstStr(m, "state1", "region", "subdivision", "state2")
-	}
-	if r.City != "" || r.Region != "" {
-		r.NamesLang = nameLang
+	// names: city, the most specific subdivision and the first-level one
+	var cityLang, regionLang string
+	r.City, cityLang = f.city().in(langs...)
+	r.Region, regionLang = f.region(langs...)
+	r.Province, _ = f.province().in(langs...)
+	if r.NamesLang = cityLang; cityLang == "" {
+		r.NamesLang = regionLang
 	}
 	// postal, location
 	if p, ok := m["postal"].(map[string]any); ok {

@@ -125,6 +125,12 @@ func (s *Server) geoipRoutes(m *http.ServeMux) {
 		}
 		writeJSON(w, geoResults(body.IPs, body.Lang))
 	})
+	// one level of the city database's places, for choosing a dst_geo value:
+	// the countries, a country's regions, or a region's cities
+	m.HandleFunc("GET /api/geoip/places", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		writeJSON(w, geoStore.Places(q.Get("country"), q.Get("region"), q.Get("lang")))
+	})
 	m.HandleFunc("GET /api/geoip/lookup", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		writeJSON(w, geoResults([]string{q.Get("ip")}, q.Get("lang")))
