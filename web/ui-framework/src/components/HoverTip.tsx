@@ -36,12 +36,17 @@ interface Placed { style: CSSProperties; origin: string }
 function place(trigger: DOMRect, w: number, h: number, side: HoverSide, gap: number): Placed {
   const vw = window.innerWidth, vh = window.innerHeight, pad = 8;
   let s = side;
+  // beside the trigger, on the other side when only that has the room; on a
+  // screen too narrow for either, under it
+  if (s === 'right' || s === 'left') {
+    const right = trigger.right + gap + w <= vw - pad, left = trigger.left - gap - w >= pad;
+    if (!right && !left) s = 'bottom';
+    else if (s === 'right' ? !right : !left) s = s === 'right' ? 'left' : 'right';
+  }
   const below = vh - pad - (trigger.bottom + gap), above = trigger.top - gap - pad;
   // flip only to a side where it fits; when neither does, stay and be kept in view below
   if (s === 'bottom' && h > below && h <= above) s = 'top';
   else if (s === 'top' && h > above && h <= below) s = 'bottom';
-  else if (s === 'right' && trigger.right + gap + w > vw - pad) s = 'left';
-  else if (s === 'left' && trigger.left - gap - w < pad) s = 'right';
   const clamp = (v: number, max: number) => Math.min(Math.max(v, pad), Math.max(pad, max - pad));
   let x: number, y: number;
   if (s === 'bottom' || s === 'top') {
