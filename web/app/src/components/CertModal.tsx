@@ -1,10 +1,9 @@
-import { useCallback, useRef, useState, type DragEvent } from 'react';
-import { useUnsaved } from '@/store/unsaved';
+import { useCallback, useState, type DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Modal, useInlineDialog, Button, Input, Textarea, Select, Tabs, TabPanel, FormGroup, FormGrid, FormStack, IconButton,
-  IconTrash, IconWandSparkles, useToast,
+  Modal, Button, Input, Textarea, Select, SegmentedControl, TabPanel, FormGroup, FormGrid, FormStack, IconButton,
+  IconWandSparkles, useToast,
 } from '@hy2scale/ui';
 import { useDialogInit } from '@/hooks/useFormInit';
 import type { CertInfo } from '@/api';
@@ -31,19 +30,16 @@ interface Props {
   animateFrom?: { x: number; y: number };
   /** null = new certificate. */
   editing: CertInfo | null;
-  /** shown in place: the deletion */
-  onDelete?: () => void;
 }
 
 /** New / edit certificate: paste PEM or file paths, generate, or sign with a CA. */
-export default function CertModal({ open, onClose, animateFrom, editing, onDelete }: Props) {
+export default function CertModal({ open, onClose, animateFrom, editing }: Props) {
   const { t } = useTranslation();
-  const inline = useInlineDialog();
   const toast = useToast();
   const queryClient = useQueryClient();
   const { data: certs = [] } = useQuery({ queryKey: ['certs'], queryFn: api.getCerts });
 
-  const [certTab, setCertTab] = useState('paste');
+  const [certTab, setCertTab] = useState<'paste' | 'path'>('paste');
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [certId, setCertId] = useState('');
@@ -55,9 +51,6 @@ export default function CertModal({ open, onClose, animateFrom, editing, onDelet
   const [certPath, setCertPath] = useState('');
   const [keyPath, setKeyPath] = useState('');
   const editMode = !!editing;
-  const base = useRef({ certPem: '', keyPem: '' });
-  const dirty = certName !== (editing?.name || '') || certPem !== base.current.certPem || keyPem !== base.current.keyPem || !!certPath || !!keyPath;
-  useUnsaved(inline && dirty);
 
   useDialogInit(open, editing?.id ?? null, () => {
     setCertId(editing?.id ?? ''); setCertName(editing?.name || '');
@@ -68,7 +61,6 @@ export default function CertModal({ open, onClose, animateFrom, editing, onDelet
       api.getCertPem(editing.id).then((pem) => {
         if (pem.cert) setCertPem(pem.cert);
         if (pem.key) setKeyPem(pem.key);
-        base.current = { certPem: pem.cert || '', keyPem: pem.key || '' };
       }).catch(() => { /* ignore */ });
     }
   });
@@ -131,9 +123,8 @@ export default function CertModal({ open, onClose, animateFrom, editing, onDelet
       animateFrom={animateFrom}
       footer={
         <>
-          {inline && onDelete && <Button variant="danger" icon={<IconTrash size={14} />} onClick={onDelete}>{t('app.delete')}</Button>}
-          <Button onClick={onClose} disabled={inline && !dirty}>{t(inline ? 'app.revert' : 'app.cancel')}</Button>
-          <Button variant="primary" onClick={handleSave} loading={saving} disabled={inline && !dirty}>
+          <Button onClick={onClose}>{t('app.cancel')}</Button>
+          <Button variant="primary" onClick={handleSave} loading={saving}>
             {editMode ? t('app.save') : t('tls.new')}
           </Button>
         </>
@@ -164,15 +155,13 @@ export default function CertModal({ open, onClose, animateFrom, editing, onDelet
 
         {(!caId || editMode) && (
           <>
-            <Tabs
-              items={[
-                { key: 'paste', label: t('tls.manualInput') },
-                { key: 'path', label: t('tls.filePath') },
-              ]}
-              activeKey={certTab}
-              onChange={setCertTab}
-              addon={<IconButton icon={IconWandSparkles} label={t('tls.generate')} variant="circle" onClick={handleGenerate} disabled={generating} />}
-            />
+            <div className="seg-row">
+              <SegmentedControl value={certTab} onChange={setCertTab} items={[
+                { key: 'paste', label: t('tls.manualInput'), testId: 'cert-tab-paste' },
+                { key: 'path', label: t('tls.filePath'), testId: 'cert-tab-path' },
+              ]} />
+              <IconButton icon={IconWandSparkles} label={t('tls.generate')} variant="circle" onClick={handleGenerate} disabled={generating} />
+            </div>
 
             <TabPanel activeKey={certTab} keys={['paste', 'path']}>
               {certTab === 'paste' ? (

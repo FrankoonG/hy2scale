@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, EditableTitle, IconTrash, Tabs, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, Card, EditableTitle, IconTrash, SegmentedControl, useConfirm, useToast } from '@hy2scale/ui';
 import {
   createCondition, createPolicySet, deleteCondition, deletePolicySet, updateCondition, updatePolicySet,
   getPolicyCapabilities, PolicyValidationError,
@@ -177,10 +177,10 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
       )}>
         <div className="pset" data-testid="set-pane">
           <div className="pset-tabs" data-testid="set-tabs">
-            <Tabs variant="underline" activeKey={tab} onChange={switchTab} items={[
-              { key: 'flow', label: t('policy.tabFlow') },
-              { key: 'visual', label: t('policy.tabVisual') },
-              { key: 'config', label: t('policy.tabConfig') },
+            <SegmentedControl value={tab} onChange={switchTab} items={[
+              { key: 'flow', label: t('policy.tabFlow'), testId: 'set-tab-flow' },
+              { key: 'visual', label: t('policy.tabVisual'), testId: 'set-tab-visual' },
+              { key: 'config', label: t('policy.tabConfig'), testId: 'set-tab-config' },
             ]} />
           </div>
           {error && (

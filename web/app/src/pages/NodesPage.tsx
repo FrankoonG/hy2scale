@@ -1,17 +1,15 @@
-import { useState, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, Badge, Tooltip, IconChevronRight, IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconTrash, IconZap,
-  ActionButtons, actionsColumn, TreeTable, TreeCell, useToast, useConfirm, useSelection,
-  type RowAction, type TreeNode, type TreeColumn, type TreeRowMeta,
+  Button, IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconTrash, IconZap,
+  ActionButtons, useToast, useConfirm, useSelection, type RowAction,
 } from '@hy2scale/ui';
 import type { TopologyNode } from '@/api';
 import * as api from '@/api';
 import { useNodeStore } from '@/store/node';
 import { SELF_KEY } from '@/utils/nodeKeys';
-import { usePageView } from '@/store/pageView';
 import { fmtRate } from '@/hooks/useFormat';
 import NodeModal from '@/components/NodeModal';
 import NodeImportModal from '@/components/NodeImportModal';
@@ -25,14 +23,15 @@ import { versionAtLeast } from '@/utils/version';
 import { latencyClass } from '@/utils/latency';
 import { fmtPunchAddr, punchesFor } from '@/utils/punch';
 import VersionBadge from '@/components/VersionBadge';
-import { boldMarkup } from '@/utils/richText';
 import { PublicIP } from '@/components/CountryFlag';
-import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import SelectionBar from '@/shell/SelectionBar';
 import { BulkButtons } from '@/components/SelectionActions';
-import { AreaList, Dot, type AreaItem } from '@/shell/area';
+import { AreaList, Dot } from '@/shell/area';
 import { usePageActions } from '@/store/barActions';
-import { useViewSwitch } from '@/shell/useViewSwitch';
 import { remoteChains, useRemoteAccess } from '@/utils/remoteAuth';
+
+/** A node of the tree, under the node it is reached through. */
+interface Entry { key: string; n: TopologyNode; depth: number }
 
 export default function NodesPage() {
   const { t } = useTranslation();
@@ -44,9 +43,9 @@ export default function NodesPage() {
     const sts = punchesFor(punchStatus, name);
     if (!sts.length) return null;
     const best = sts.find((p) => p.state === 'connected') || sts.find((p) => p.state === 'punching') || sts[0];
-    const variant = best.state === 'connected' ? 'blue' : best.state === 'failed' ? 'red' : 'muted';
+    const tone = best.state === 'connected' ? 'blue' : best.state === 'failed' ? 'red' : '';
     const tip = sts.map((p) => `${fmtAddr(p.addr)}: ${t(`punch.state.${p.state}`)}${p.reason ? ` (${t(`punch.reason.${p.reason}`, { defaultValue: p.reason })})` : ''}${p.mapping ? ` → ${p.mapping}` : ''}`).join('\n');
-    return <span title={tip} data-testid="punch-badge" data-state={best.state} data-reason={best.reason || ''}> <Badge variant={variant as any}>{t(`punch.state.${best.state}`)}</Badge></span>;
+    return <span className={`area-mark ${tone}`} title={tip} data-testid="punch-badge" data-state={best.state} data-reason={best.reason || ''}><IconZap size={12} /></span>;
   };
   const toast = useToast();
   const confirm = useConfirm();
@@ -68,7 +67,7 @@ export default function NodesPage() {
   // the local page, then a fresh tab is opened with a token already in
   // sessionStorage so the remote SPA never has to render its own LoginPage.
   const [remoteConnect, setRemoteConnect] = useState<{ chain: string[]; label: string } | null>(null);
-  // Node details dialog (row click in the list, overlay button in the graph).
+  // Node details dialog (double click in the directory, overlay button in the graph).
   // The key outlives `open` so the dialog keeps its content while closing.
   const [detailKey, setDetailKey] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -77,14 +76,6 @@ export default function NodesPage() {
     setDetailKey(key);
     setDetailOpen(true);
   };
-  // List / topology view; the store persists the pick.
-  const [view] = usePageView('nodes');
-  const viewSwitch = useViewSwitch('nodes');
-  // The list-view scroll-to-selection effect is defined AFTER `selection`
-  // is set up further down. JS hoists `function` declarations and `const`
-  // bindings differently; this useEffect references `selection.*` so it
-  // can't sit above the `useSelection(...)` call.
-
   // Poll topology every 2s
   useQuery({
     queryKey: ['topology'],
@@ -126,57 +117,27 @@ export default function NodesPage() {
     }
   }, [setSyncing, clearSyncing, queryClient, toast]);
 
-  // Build tree nodes from topology
-  const buildTreeNodes = (topo: TopologyNode[]): TreeNode<TopologyNode>[] => {
-    const sorted = [...topo].sort((a, b) => {
-      if (a.is_self) return -1;
-      if (b.is_self) return 1;
-      return a.name.localeCompare(b.name);
-    });
-
-    const selfId = node?.node_id || '';
-    const selfName = node?.name || '';
-    return sorted.map((n) => {
-      const rootPath = n.is_self ? (node?.node_id || n.name) : n.name;
-      // Rule 1 (including self identity): strip any first-level child whose
-      // name matches our own node_id OR display name, plus the root itself.
-      const safeChildren = n.children?.filter(
-        (c) => c.name !== selfId && c.name !== selfName && c.name !== n.name
-      );
-      return {
-        key: n.is_self ? SELF_KEY : n.name,
-        data: n,
-        expanded: true,
-        // This node stays on top whatever the sort.
-        pinned: n.is_self,
-        className: n.is_self ? 'self-row' : syncingNodes.has(n.name) ? 'syncing' : n.disabled ? 'disabled-row' : undefined,
-        children: safeChildren && safeChildren.length > 0
-          ? [...safeChildren].sort((a, b) => a.name.localeCompare(b.name)).map((c) => buildChildNode(c, rootPath))
-          : undefined,
-      };
-    });
-  };
-
-  const buildChildNode = (c: TopologyNode, parentPath: string): TreeNode<TopologyNode> => {
-    const qp = `${parentPath}/${c.name}`;
-    // Ancestors always include our local node_id AND display name so that
-    // neither can ever re-appear deep in the tree, even if rootPath only
-    // contained one of them (Rule 1 — self identity).
-    const ancestors = new Set(parentPath.split('/'));
-    if (node?.node_id) ancestors.add(node.node_id);
-    if (node?.name) ancestors.add(node.name);
-    const safeChildren = c.children?.filter((cc) => !ancestors.has(cc.name) && cc.name !== c.name);
-    return {
-      key: qp,
-      data: c,
-      expanded: true,
-      className: `sub-row${syncingNodes.has(qp) ? ' syncing' : ''}${c.disabled ? ' disabled-row' : ''}`,
-      // Don't expand children of a disabled node — they're effectively unreachable
-      children: c.disabled || !safeChildren || safeChildren.length === 0
-        ? undefined
-        : [...safeChildren].sort((a, b) => a.name.localeCompare(b.name)).map((cc) => buildChildNode(cc, qp)),
+  // Every node of the topology, children after the node they are reached
+  // through. A node never stands under itself, and this node (its id and its
+  // name) under none; behind a disabled one there is nothing to reach.
+  const entries = useMemo<Entry[]>(() => {
+    const byName = (a: TopologyNode, b: TopologyNode) => a.name.localeCompare(b.name);
+    const out: Entry[] = [];
+    const under = (parent: TopologyNode, path: string, depth: number) => {
+      const above = new Set([...path.split('/'), node?.node_id, node?.name]);
+      for (const c of [...(parent.children || [])].sort(byName)) {
+        if (above.has(c.name) || c.name === parent.name) continue;
+        const key = `${path}/${c.name}`;
+        out.push({ key, n: c, depth });
+        if (!c.disabled) under(c, key, depth + 1);
+      }
     };
-  };
+    for (const n of [...topology].sort((a, b) => (a.is_self ? -1 : b.is_self ? 1 : byName(a, b)))) {
+      out.push({ key: n.is_self ? SELF_KEY : n.name, n, depth: 0 });
+      under(n, n.is_self ? node?.node_id || n.name : n.name, 1);
+    }
+    return out;
+  }, [topology, node?.node_id, node?.name]);
 
   const latencyCell = (n: TopologyNode, qualifiedPath?: string) => {
     if (qualifiedPath && syncingNodes.has(qualifiedPath)) {
@@ -198,247 +159,17 @@ export default function NodesPage() {
     return <span className={`latency ${latencyClass(n.latency_ms)}`}>{n.latency_ms}ms</span>;
   };
 
-  const dirBadge = (n: TopologyNode) => {
-    if (n.is_self) return <Badge variant="blue">{t('nodes.dirLocal')}</Badge>;
-    if (n.direction === 'inbound') return <Badge variant="muted">{t('nodes.dirIn')}</Badge>;
-    if (n.direction === 'outbound') return <Badge variant="muted">{t('nodes.dirOut')}</Badge>;
-    return null;
-  };
-
-  const columns: TreeColumn<TopologyNode>[] = [
-    {
-      key: 'status', title: t('nodes.status'), width: '75px', className: 'col-status',
-      // Latency in ms; self first, unreachable / unmeasured rows last.
-      sortValue: (n) => {
-        if (n.is_self) return 0;
-        if (n.incompatible || n.conflict || n.unsupported || n.disabled || n.connected === false) return null;
-        return n.latency_ms > 0 ? n.latency_ms : null;
-      },
-      render: (n, meta) => {
-        return latencyCell(n, meta.nodeKey);
-      },
-    },
-    {
-      key: 'dir', title: t('nodes.dir'), width: '55px', className: 'col-dir',
-      sortValue: (n) => n.is_self ? 'local' : n.direction || null,
-      render: (n) => dirBadge(n),
-    },
-    {
-      key: 'node', title: t('nodes.node'), className: 'col-name',
-      sortValue: (n) => n.name || (n.is_self ? node?.name : '') || null,
-      render: (n, meta) => {
-        // Name opens the edit dialog for rows configured here: this node
-        // and its top-level outbound peers. Inbound and nested rows have
-        // no local config — their name is plain text, and a click falls
-        // through to the row (details dialog). Remote connect lives in the
-        // details dialog.
-        const editable = meta.depth === 0 && (n.is_self || n.direction !== 'inbound');
-        const label = n.is_self ? (n.name || node?.name || 'self') : n.name;
-        const nameEl = editable ? (
-          <a
-            className="peer-link peer-name-cell"
-            href="#"
-            style={n.is_self ? { color: 'var(--primary)' } : undefined}
-            data-testid="node-name-edit"
-            onClick={(e) => {
-              e.preventDefault();
-              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-              if (n.is_self) {
-                setEditSelfOpen(true);
-              } else {
-                setEditingName(n.name);
-                setPunchFor(null);
-                setModalOpen(true);
-              }
-            }}
-          >
-            {label}
-          </a>
-        ) : (
-          <span className="peer-name-cell">{label}</span>
-        );
-
-        const lossMin = node?.lossless_min_version;
-        const outdated = !!n.version && !!lossMin && !n.incompatible && !versionAtLeast(n.version, lossMin);
-        const versionBadge = n.version && n.version !== node?.version ? (
-          <VersionBadge peer version={n.version} compat={n.compat} incompatible={n.incompatible} outdated={outdated}
-            className="version-after-name" title={outdated ? t('nodes.updateForLossless', { v: lossMin }) : undefined} />
-        ) : null;
-
-        const nativeBadge = n.native ? <Badge variant="muted">{t('nodes.native')}</Badge> : null;
-        const invisibleBadge = n.invisible
-          ? <span title={t('nodes.invisibleTitle')} data-testid="invisible-badge"><Badge variant="muted">{t('nodes.invisible')}</Badge></span>
-          : null;
-        const restrictedBadge = n.restricted
-          ? <span title={t('nodes.restrictedTitle')} data-testid="restricted-badge"><Badge variant="muted" className="badge-restricted">{t('nodes.restricted')}</Badge></span>
-          : null;
-
-        // Tree expand/collapse triangle: shown for non-self, non-native nodes
-        // ▶ = nested false (collapsed), ▼ = nested true (expanded)
-        // Clicking toggles nested state. Sits to the left of the whole stacked
-        // (name + address) block, vertically centered via the tree-cell flex.
-        // Self/native rows render a non-interactive disabled chevron (forced
-        // down state) so the column stays visually consistent with other rows.
-        const canExpand = !n.is_self && !n.native && !n.incompatible && !n.conflict;
-        const chevron = (rotated: boolean) => (
-          <IconChevronRight size={18} strokeWidth={2.5} className={rotated ? 'rot-90' : undefined} />
-        );
-        const triangleSlot = canExpand ? (
-          <button
-            type="button"
-            className="hy-tree-toggle"
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleNestedToggle(n, meta.nodeKey); }}
-            aria-label={n.nested ? t('app.collapse') : t('app.expand')}
-          >
-            {chevron(!!n.nested)}
-          </button>
-        ) : (
-          <span className="hy-tree-toggle hy-tree-toggle-disabled" aria-hidden="true">
-            {chevron(true)}
-          </span>
-        );
-
-        return (
-          <TreeCell meta={meta}>
-            {triangleSlot}
-            <span className="sub-name-wrap">
-              {nameEl}
-              {versionBadge}
-              {nativeBadge && <> {nativeBadge}</>}
-              {invisibleBadge && <> {invisibleBadge}</>}
-              {restrictedBadge && <> {restrictedBadge}</>}
-              {n.via ? (
-                <span className="peer-addr-sub">{t('nodes.via', { name: n.via })}</span>
-              ) : n.addr ? (
-                <span className="peer-addr-sub">
-                  {fmtAddr(n.addr)}
-                  {punchBadge(n.name)}
-                  {n.ip_statuses && n.ip_statuses.length > 0 && (
-                    <> <Tooltip content={
-                      <div>
-                        {n.ip_statuses.map((s, i) => {
-                          const isGood = s.latency_ms && s.latency_ms > 0;
-                          const isBad = s.latency_ms === -1;
-                          const lat = isGood ? `${s.latency_ms}ms` : isBad ? t('nodes.timeout') : s.status;
-                          return (
-                            <div key={i} className="cell-small">
-                              {fmtAddr(s.addr)} — <span className={`addr-lat ${isGood ? 'good' : isBad ? 'bad' : ''}`}>{lat}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    }>
-                      <Badge variant="muted">+{n.ip_statuses.length - 1}</Badge>
-                    </Tooltip></>
-                  )}
-                </span>
-              ) : null}
-            </span>
-          </TreeCell>
-        );
-      },
-    },
-    {
-      // Selected direct egress of the node (IPv4 line, IPv6 line).
-      key: 'egress', title: t('nodes.egressIp'), className: 'col-egress-ip',
-      sortValue: (n) => {
-        const e = n.egress;
-        return (e?.ipv4?.ok && e.ipv4.ip) || (e?.ipv6?.ok && e.ipv6.ip) || null;
-      },
-      render: (n) => {
-        const e = n.egress;
-        if (e == null) return <span className="iface-muted" data-testid="egress-unknown">{t('nodes.egressUnknown')}</span>;
-        // Only the families the node provides; "—" when it provides neither.
-        const line = (f: api.NodeEgressFamily | null, fam: string) => f == null ? null : (
-          <div className="iface-line" data-fam={fam} key={fam}>
-            {!f.ok ? <span className="iface-bad">{t('iface.unavailable')}</span> : f.ip ? <PublicIP ip={f.ip} /> : <span>—</span>}
-            {n.egress_probed && f.ok && <span className="iface-tag faint" data-testid="egress-probed">{t('nodes.egressProbed')}</span>}
-          </div>
-        );
-        const lines = [line(e.ipv4, 'ipv4'), line(e.ipv6, 'ipv6')].filter(Boolean);
-        return (
-          <div className="iface-lines" data-testid="egress-ip">
-            {lines.length ? lines : <div className="iface-line"><span className="iface-muted">—</span></div>}
-          </div>
-        );
-      },
-    },
-    {
-      key: 'traffic', title: t('nodes.traffic'), width: '160px', className: 'col-traffic',
-      sortValue: (n) => (n.tx_rate || 0) + (n.rx_rate || 0),
-      render: (n) => (
-        <>
-          <span className="stat-up">{fmtRate(n.tx_rate || 0)}</span>
-          {' '}<span className="text-muted">/</span>{' '}
-          <span className="stat-down">{fmtRate(n.rx_rate || 0)}</span>
-        </>
-      ),
-    },
-    actionsColumn<TopologyNode, TreeRowMeta>((n, meta) => nodeActions(n, meta.nodeKey)),
-  ];
-
-  const treeNodes = buildTreeNodes(topology);
-  // Row data by tree key (keys are unique across the tree).
-  const findData = (key: string): TopologyNode | undefined => {
-    const search = (nodes: TreeNode<TopologyNode>[]): TopologyNode | undefined => {
-      for (const n of nodes) {
-        if (n.key === key) return n.data;
-        if (n.children) { const r = search(n.children); if (r) return r; }
-      }
-      return undefined;
-    };
-    return search(treeNodes);
-  };
-
-  // Every row can be selected; what is done to several at once skips this node.
-  const selectableKeys: string[] = [];
-  const collectKeys = (nodes: TreeNode<TopologyNode>[]) => {
-    for (const n of nodes) {
-      selectableKeys.push(n.key);
-      if (n.children) collectKeys(n.children);
-    }
-  };
-  collectKeys(treeNodes);
-  const selection = useSelection(selectableKeys);
-
-  // Opened with { select } (the top bar node badge, the overview): select
-  // those rows once they exist.
-  useNavSelect(selectableKeys, selection);
-
-  // Clicking anywhere outside the list region clears a single-row
-  // selection (multi-select stays sticky). The boundary is the Card —
-  // graph view's blank-canvas clear is owned by the graph itself, so we
-  // mustn't double-trigger from inside it.
-  const listScopeRef = useRef<HTMLDivElement | null>(null);
-  useDeselectOnBlankClick(selection, listScopeRef);
-
-  // Scroll-to-selection on graph→list view switch ONLY. Triggers when
-  // the user has just flipped the view to list AND a single row is
-  // selected (typically chosen on the graph just before). We don't
-  // want this to fire on every in-list selection change — clicking a
-  // row in list view should select it where the user clicked, not yank
-  // the table to recenter on it. So `selection` is read inside the
-  // effect but is NOT in the dependency list; the only trigger is the
-  // view transition. A ref tracks the previous render's view so we can
-  // distinguish a fresh topo→list flip from any later re-render while
-  // in list view.
-  const prevView = useRef(view);
-  useEffect(() => {
-    const wasTopo = prevView.current === 'topo';
-    prevView.current = view;
-    if (!wasTopo || view !== 'list') return;
-    if (selection.count !== 1) return;
-    const target = Array.from(selection.selected)[0];
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const row = document.querySelector(`tr[data-row-key="${CSS.escape(target)}"]`);
-        if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
-    });
-    // selection intentionally omitted from deps — see comment above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
+  const findData = (key: string) => entries.find((x) => x.key === key)?.n;
+  // Every node can be selected; what is done to several at once skips this node.
+  const keys = useMemo(() => entries.map((x) => x.key), [entries]);
+  const selection = useSelection(keys);
+  // Opened with { select } (the logo's menu, the overview): select those
+  // nodes once they are there.
+  useNavSelect(keys, selection);
+  // A click outside the canvas clears a single selection; the blank canvas
+  // clears its own.
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  useDeselectOnBlankClick(selection, canvasRef);
 
   const run = async (keys: string[], label: string, op: (key: string) => Promise<unknown>) => {
     try {
@@ -464,7 +195,7 @@ export default function NodesPage() {
   // settings on its own side, one further away on the node before it.
   const isOwn = (n: TopologyNode, key: string) => !n.is_self && !key.includes('/') && n.direction !== 'inbound';
 
-  /** What can be done to one node: at the end of its row, and in the bar over the topology. */
+  /** What can be done to one node: in its menu in the directory, and in the bar while it is selected. */
   function nodeActions(n: TopologyNode, key: string): (RowAction | false)[] {
     const from = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); };
     if (n.is_self) return [{ key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditSelfOpen(true); } }];
@@ -496,9 +227,8 @@ export default function NodesPage() {
     ];
   }
 
-  // Of the selected nodes, in the content bar: what they have in common.
-  // Over the topology, which has no rows, one selected node has its own
-  // actions there. `more`: the canvas's own secondary controls (⋯ menu).
+  // In the content bar: one selected node's own actions; of several, what
+  // they have in common. `more`: the canvas's own secondary controls (⋯ menu).
   const actionsFor = (more?: ReactNode) => {
     const picked = [...selection.selected].map((key) => ({ key, n: findData(key)! })).filter((x) => x.n);
     const peers = picked.filter((x) => !x.n.is_self);
@@ -506,7 +236,7 @@ export default function NodesPage() {
     const keys = peers.map((x) => x.key);
     return (
       <SelectionBar count={selection.count} onClear={selection.clear} more={more || undefined}>
-        {view === 'topo' && picked.length === 1
+        {picked.length === 1
           // the canvas's own card opens the remote panel
           ? <ActionButtons actions={nodeActions(picked[0].n, picked[0].key).filter((a) => a && a.key !== 'remote')} />
           : (
@@ -519,33 +249,62 @@ export default function NodesPage() {
       </SelectionBar>
     );
   };
-  const actionsEl = actionsFor();
 
   usePageActions('nodes', [
     { key: 'add', icon: <IconPlus />, label: t('nodes.addNode'), testId: 'add-node-btn', onClick: openAddNode },
     { key: 'link', icon: <IconLink />, label: t('nodes.importTitle'), testId: 'add-node-link', onClick: openImportLink },
     ...ie.actions,
-    viewSwitch,
   ]);
 
   // The directory: every node, children under the node they are reached through.
   const tone = (n: TopologyNode) => (n.is_self ? 'blue' : n.disabled ? 'gray' : n.incompatible || n.conflict || n.unsupported ? 'orange'
     : n.connected === false || n.latency_ms === -1 ? 'red' : 'green');
-  const items: AreaItem[] = [];
-  const list = (nodes: TreeNode<TopologyNode>[], depth: number) => {
-    for (const x of nodes) {
-      const n = x.data;
-      items.push({
-        key: x.key, depth, label: n.name || (n.is_self ? node?.name : '') || x.key, lead: <Dot tone={tone(n)} />,
-        meta: !n.is_self && !n.disabled && n.latency_ms > 0 ? `${n.latency_ms}ms` : undefined,
-        active: selection.count === 1 && selection.selected.has(x.key), muted: n.disabled,
-        onClick: () => pickRow(selection, x.key),
-        onOpen: (el) => { const r = el.getBoundingClientRect(); openDetails(x.key, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
-      });
-      if (x.children) list(x.children, depth + 1);
+  /** What is wrong with it, else where it leaves to the Internet, else its address. */
+  const subLine = (n: TopologyNode, key: string) => {
+    if (syncingNodes.has(key)) return t('nodes.syncing');
+    if (n.incompatible || n.conflict || n.unsupported) return <span className="warn">{t(n.incompatible ? 'nodes.incompatible' : n.conflict ? 'nodes.conflict' : 'nodes.unsupported')}</span>;
+    if (n.disabled) return t('nodes.disabled');
+    if (!n.is_self && (n.connected === false || n.latency_ms === -1)) return <span className="bad">{t('nodes.offline')}</span>;
+    const out = [n.egress?.ipv4, n.egress?.ipv6].filter((x) => x?.ok && x.ip).map((x) => x!.ip!);
+    if (out.length) {
+      return (
+        <span title={out.join('\n')} data-testid="egress-ip">
+          <PublicIP ip={out[0]} />
+          {n.egress_probed && <span className="iface-tag faint" data-testid="egress-probed">{t('nodes.egressProbed')}</span>}
+        </span>
+      );
     }
+    return n.addr ? fmtAddr(n.addr) : '—';
   };
-  list(treeNodes, 0);
+  const marks = (n: TopologyNode) => {
+    const lossMin = node?.lossless_min_version;
+    const outdated = !!n.version && !!lossMin && !n.incompatible && !versionAtLeast(n.version, lossMin);
+    return (
+      <>
+        {punchBadge(n.name)}
+        {n.direction === 'inbound' && !n.is_self && <span className="iface-tag faint">{t('nodes.dirIn')}</span>}
+        {n.native && <span className="iface-tag faint">{t('nodes.native')}</span>}
+        {n.invisible && <span className="iface-tag faint" title={t('nodes.invisibleTitle')} data-testid="invisible-badge">{t('nodes.invisible')}</span>}
+        {n.restricted && <span className="iface-tag faint badge-restricted" title={t('nodes.restrictedTitle')} data-testid="restricted-badge">{t('nodes.restricted')}</span>}
+        {/* only a version that needs an update: the details have every node's */}
+        {n.version && (outdated || n.incompatible) && (
+          <VersionBadge peer version={n.version} compat={n.compat} incompatible={n.incompatible} outdated={outdated}
+            title={outdated ? t('nodes.updateForLossless', { v: lossMin }) : undefined} />
+        )}
+      </>
+    );
+  };
+  const rates = (n: TopologyNode) => (n.tx_rate || n.rx_rate ? (
+    <span title={t('nodes.traffic')}><span className="stat-up">↑{fmtRate(n.tx_rate || 0)}</span> <span className="stat-down">↓{fmtRate(n.rx_rate || 0)}</span></span>
+  ) : undefined);
+  const items = entries.map(({ key, n, depth }) => ({
+    key, depth, label: n.name || (n.is_self ? node?.name : '') || key, lead: <Dot tone={tone(n)} />, muted: n.disabled,
+    meta: !n.is_self && !n.disabled && n.latency_ms > 0 ? <span className={latencyClass(n.latency_ms)} data-testid="node-latency">{n.latency_ms}ms</span> : undefined,
+    tags: marks(n), sub: subLine(n, key), subMeta: rates(n), actions: nodeActions(n, key),
+    active: selection.count === 1 && selection.selected.has(key),
+    onClick: () => selection.selectKeys([key]),
+    onOpen: (el: HTMLElement) => { const r = el.getBoundingClientRect(); openDetails(key, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
+  }));
 
   const graphEl = (
     <NodesGraphView
@@ -558,9 +317,6 @@ export default function NodesPage() {
       selectedQPath={selection.count === 1 ? Array.from(selection.selected)[0] : null}
       selectedQPaths={Array.from(selection.selected)}
       onSelectQPath={(qpath) => {
-        // Mirror list-view single-select semantics: clicking a node
-        // replaces the current selection so the same bulk-action bar
-        // responds in either view.
         selection.clear();
         if (qpath) selection.toggle(qpath);
       }}
@@ -578,37 +334,10 @@ export default function NodesPage() {
     />
   );
 
-  // Bounds "inside the list" for useDeselectOnBlankClick: the table body in
-  // list view, the whole canvas (with its overlays) in topology view.
-  const scope = (children: ReactNode) => (
-    <div
-      ref={listScopeRef}
-      style={{ display: 'contents' }}
-    >
-      {children}
-    </div>
-  );
-
   return (
-    <div className={view === 'topo' ? 'hy-topo-full' : 'hy-page'}>
-      <AreaList count={topology.length} groups={[{ key: 'nodes', items }]} />
-      {view === 'topo' ? scope(graphEl) : (
-        <Card fill={1} noPadding>
-          {actionsEl}
-          {scope(
-            <TreeTable
-              id="nodes"
-              columns={columns}
-              nodes={treeNodes}
-              emptyText={boldMarkup(t('nodes.noConnections'))}
-              selection={selection}
-              isSelectable={() => true}
-              paginate={false}
-              onRowClick={(tn, _m, origin) => openDetails(tn.key, origin)}
-            />,
-          )}
-        </Card>
-      )}
+    <div className="hy-topo-full">
+      <AreaList count={topology.length} selection={selection} groups={[{ key: 'nodes', items }]} />
+      <div ref={canvasRef} style={{ display: 'contents' }}>{graphEl}</div>
 
       <NodeModal
         open={modalOpen}

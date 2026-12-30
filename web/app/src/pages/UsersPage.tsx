@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -19,8 +19,10 @@ import UserModal from '@/components/UserModal';
 import UserInfoModal, { type UserInfoTab } from '@/components/UserInfoModal';
 import ShareUserModal from '@/components/ShareUserModal';
 import { useImportExport } from '@/components/ImportExport';
-import { AreaList, Dot } from '@/shell/area';
-import { ObjectView, useShownObject } from '@/shell/ObjectView';
+import { AreaList } from '@/shell/area';
+import { exitFacet, useFacets } from '@/shell/facets';
+import { useAskedOpen } from '@/hooks/useNavSelect';
+import { usePageFilter } from '@/store/searchScope';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import UsageMeter from '@/components/UsageMeter';
@@ -66,12 +68,6 @@ export default function UsersPage() {
     } catch (e: any) { toast.error(String(e.message || e)); }
   }, [queryClient, toast, t]);
 
-  const selection = useSelection(users.map((u) => u.id));
-  useNavSelect(useMemo(() => users.map((u) => u.id), [users]), selection);
-  const selected = pickSelected(users, selection.selected, (u) => u.id);
-  const actions = useUserActions();
-  const leaving = isLeaving(selected);
-
   // a policy-kind user's exit: the policy sets its rows sign in to here
   const sets = usePolicySets();
   const policySets = (u: UserConfig) => {
@@ -80,6 +76,42 @@ export default function UsersPage() {
     return Array.from(seen, ([id, name]) => ({ id, name }));
   };
   const navigate = useNavigate();
+
+  // ---- what is listed: the words of the search and the directory's filters ----
+  const [q, setQ] = useState('');
+  usePageFilter(q, setQ);
+  const words = q.trim().toLowerCase();
+  const found = words ? users.filter((u) => [u.username, u.exit_via, ...(u.exit_paths || []), ...policySets(u).map((p) => p.name)]
+    .some((x) => x?.toLowerCase().includes(words))) : users;
+  const online = (u: UserConfig) => (sessionsByUser.get(u.username)?.length ?? 0) > 0;
+  const exitsOf = (u: UserConfig) => {
+    const kind = userKind(u);
+    if (kind === 'access') return [{ key: 'access', label: t('users.nodeAccess') }];
+    if (kind === 'policy') return policySets(u).map((p) => ({ key: `set:${p.id}`, label: p.name }));
+    const to = exitViaSortValue(u.exit_via, u.exit_paths);
+    return [to ? { key: `to:${to}`, label: to } : { key: 'direct', label: t('audit.exitKind.direct') }];
+  };
+  const { shown, groups } = useFacets(found, [
+    { key: 'status', label: t('users.status'), options: [
+      { key: 'enabled', label: t('users.enabled'), test: (u) => u.enabled },
+      { key: 'disabled', label: t('users.disabled'), test: (u) => !u.enabled },
+      { key: 'online', label: t('users.online'), test: online },
+      { key: 'over', label: t('users.overLimit'), test: (u) => u.traffic_limit > 0 && u.traffic_used >= u.traffic_limit },
+      { key: 'expired', label: t('users.expired'), test: (u) => isPast(u.expiry_date) },
+    ] },
+    exitFacet(t('users.exitKind'), found, exitsOf),
+    { key: 'type', label: t('app.type'), options: [
+      { key: 'shared', label: t('users.shared'), test: (u) => !!u.shared },
+      { key: 'sub', label: t('users.subscriptionTab'), test: (u) => !!u.sub?.token },
+    ] },
+  ]);
+
+  const selection = useSelection(shown.map((u) => u.id));
+  useNavSelect(useMemo(() => shown.map((u) => u.id), [shown]), selection);
+  const selected = pickSelected(shown, selection.selected, (u) => u.id);
+  const actions = useUserActions();
+  const leaving = isLeaving(selected);
+
 
   const userColumns: Column<UserConfig>[] = [
     {
@@ -204,22 +236,8 @@ export default function UsersPage() {
     { key: 'add', icon: <IconPlus />, label: t('users.addUser'), testId: 'user-add', onClick: (e) => edit.show(null, e) },
     ...ie.actions,
   ]);
-  const view = useShownObject<string>();
-  const shown = users.find((u) => u.id === view.shown) ?? null;
-  const directory = (
-    <AreaList count={users.length} groups={[
-      { key: 'all', items: [{ key: 'all', label: t('app.all'), active: !shown, testId: 'item-all', onClick: () => view.show(null) }] },
-      { key: 'users', items: users.map((u) => {
-        const n = sessionsByUser.get(u.username)?.length ?? 0;
-        return {
-          key: u.id, label: u.username, muted: !u.enabled, active: u === shown, meta: n || undefined,
-          lead: <Dot tone={!u.enabled ? 'gray' : isPast(u.expiry_date) ? 'red' : n ? 'green' : 'blue'} />,
-          onClick: () => view.show(u.id),
-          onOpen: (el: HTMLElement) => { const r = el.getBoundingClientRect(); edit.show(u.id, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
-        };
-      }) },
-    ]} />
-  );
+  // the search opens a user's details
+  useAskedOpen((id) => { const u = users.find((x) => x.id === id); if (u) info.show({ user: u, tab: 'details' }); return !!u; });
   const dialogs = (
     <>
       <UserModal
@@ -233,26 +251,10 @@ export default function UsersPage() {
       />
     </>
   );
-  if (shown) {
-    return (
-      <div className="hy-page">
-        {directory}
-        <ObjectView key={shown.id}>
-          <UserInfoModal open onClose={() => view.set(null)} user={shown} tab="details"
-            sessions={sessionsByUser.get(shown.username) || noSessions}
-            conflicts={conflicts[shown.username]}
-            onKick={handleKick}
-            onEdit={(u, from) => edit.show(u.id, from)}
-            onShare={(u, from) => share.show(u.id, from)} />
-        </ObjectView>
-        {dialogs}
-      </div>
-    );
-  }
 
   return (
     <div className="hy-page">
-      {directory}
+      <AreaList count={shown.length} groups={groups} />
       <SelectionBar count={selection.count} onClear={selection.clear}>
         <BulkButtons selected={selected} isEnabled={(u) => u.enabled}
           onToggle={(enabled) => actions.toggle(selected, enabled)} onDelete={() => actions.remove(selected)}
@@ -265,7 +267,7 @@ export default function UsersPage() {
           <Table
             id="users"
             columns={userColumns}
-            data={users}
+            data={shown}
             rowKey={(u) => u.id}
             rowClassName={(u) => !u.enabled ? 'disabled-row' : undefined}
             emptyText={boldMarkup(t('users.noUsers'))}

@@ -1,17 +1,14 @@
-import { useState, useCallback, type ReactNode, type MouseEvent } from 'react';
+import { useState, useCallback, type MouseEvent } from 'react';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  Card, Button, Badge, Tooltip, TreeTable, TreeCell, IconEye, IconEyeOff, IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
-  IconShare2, IconTrash, IconZap, ActionButtons, actionsColumn, useToast, useConfirm, useSelection,
-  type RowAction, type TreeNode, type TreeColumn, type TreeRowMeta,
+  Button, IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
+  IconShare2, IconTrash, IconZap, ActionButtons, useToast, useConfirm, useSelection, type RowAction,
 } from '@hy2scale/ui';
-import { ipSortKey } from '@/utils/ipaddr';
 import * as api from '@/api';
 import type { IfaceEntry, IfaceFamily, IfaceFamilyKey, IfaceAddr, Egress } from '@/api/types';
-import { fmtDuration } from '@/hooks/useFormat';
 import { isLinkLocal6 } from '@/utils/ipaddr';
 import InterfaceModal, { childToBody } from '@/components/InterfaceModal';
 import InterfaceDeleteModal from '@/components/InterfaceDeleteModal';
@@ -19,16 +16,12 @@ import InterfaceDetailModal from '@/components/InterfaceDetailModal';
 import InterfaceParentModal from '@/components/InterfaceParentModal';
 import IfaceTypeBadge, { isHiddenIface } from '@/components/IfaceTypeBadge';
 import InterfacesTopoView from '@/components/InterfacesTopoView';
-import { usePageView, useIfaceOpts } from '@/store/pageView';
+import { useIfaceOpts } from '@/store/ifaceOpts';
 import { useNodeStore } from '@/store/node';
 import { usePageActions } from '@/store/barActions';
-import { useViewSwitch } from '@/shell/useViewSwitch';
 import { AreaList, Dot, type AreaItem } from '@/shell/area';
-import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import SelectionBar from '@/shell/SelectionBar';
 import { BulkButtons } from '@/components/SelectionActions';
-import { PublicIP } from '@/components/CountryFlag';
-
-type Row = { type: 'iface'; iface: IfaceEntry };
 
 const FAMS: IfaceFamilyKey[] = ['ipv4', 'ipv6'];
 const FAM_LABEL: Record<IfaceFamilyKey, string> = { ipv4: 'IPv4', ipv6: 'IPv6' };
@@ -53,8 +46,6 @@ export default function InterfacesPage() {
   const toast = useToast();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
-  const [view] = usePageView('interfaces');
-  const viewSwitch = useViewSwitch('interfaces');
   const hostName = useNodeStore((s) => s.node?.name);
 
   const { data, isError, error } = useQuery({
@@ -93,16 +84,7 @@ export default function InterfacesPage() {
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
 
-  const srcLabel = (s: string) => t(`iface.src.${s}`, { defaultValue: s });
   const reasonText = (r: string) => t(`iface.reason.${r}`, { defaultValue: r });
-  const addrTip = (a: IfaceAddr) => {
-    const parts = [a.prefix, srcLabel(a.source)];
-    if (a.expires > 0) {
-      const left = Math.max(0, Math.round(a.expires - Date.now() / 1000));
-      parts.push(t('iface.leaseLeft', { d: fmtDuration(left) || '0s' }));
-    }
-    return parts.join(' · ');
-  };
 
   // ---- egress ----
   const putEgress = async (next: Egress) => {
@@ -185,46 +167,6 @@ export default function InterfacesPage() {
     return !!u && (u.ok || u.reason === 'no_address');
   };
 
-  // ---- cells ----
-  const addrLine = (x: IfaceEntry, fam: IfaceFamilyKey) => {
-    const f = x[fam];
-    const addrs = orderedAddrs(f, fam);
-    const badge = egressBadge(x, fam);
-    let main: ReactNode = null;
-    if (!f || f.mode === 'off' || addrs.length === 0) {
-      if (f && f.mode !== 'off' && f.state === 'acquiring') main = <span className="iface-pending">{t('iface.acquiring')}</span>;
-      else if (f && f.mode !== 'off' && f.state === 'failed') main = <span className="iface-bad" title={f.error || undefined}>{t('iface.failed')}</span>;
-      // Nothing for this family: no line, unless it is the egress.
-      else if (!badge) return null;
-    } else {
-      main = (
-        <>
-          <Tooltip content={<div className="iface-tip-row">{addrTip(addrs[0])}</div>}>
-            <span data-testid={`addr-${fam}`}>{addrs[0].prefix}</span>
-          </Tooltip>
-          {addrs.length > 1 && (
-            <Tooltip content={<div>{addrs.map((a) => <div key={a.prefix} className="iface-tip-row">{addrTip(a)}</div>)}</div>}>
-              <Badge variant="muted">+{addrs.length - 1}</Badge>
-            </Tooltip>
-          )}
-        </>
-      );
-    }
-    return (
-      <div className="iface-line" data-fam={fam} key={fam}>
-        <span className="iface-line-main">{main}{badge}</span>
-      </div>
-    );
-  };
-  const addrCell = (x: IfaceEntry) => {
-    const lines = FAMS.map((f) => addrLine(x, f)).filter(Boolean);
-    return (
-      <div className="iface-lines">
-        {lines.length ? lines : <div className="iface-line"><span className="iface-muted">—</span></div>}
-      </div>
-    );
-  };
-
   const refreshPublic = async (name: string) => {
     setRefreshing((s) => new Set(s).add(name));
     try {
@@ -237,66 +179,9 @@ export default function InterfacesPage() {
     }
   };
 
-  const pubLine = (x: IfaceEntry, fam: IfaceFamilyKey) => {
-    const p = x.public?.[fam];
-    let c: ReactNode;
-    if (!p) return null;
-    if (!p.ok) c = <span className="iface-bad" title={p.error || undefined} data-testid={`pub-${fam}-bad`}>{t('iface.unavailable')}</span>;
-    else c = (
-      <>
-        <PublicIP className="iface-pub-ip" testId={`pub-${fam}`} ip={p.ip}
-          title={p.checked ? t('iface.checkedAt', { time: new Date(p.checked * 1000).toLocaleString() }) : undefined} />
-        {p.direct && <span className="iface-tag faint" data-testid="tag-direct">{t('iface.direct')}</span>}
-      </>
-    );
-    return <div className="iface-line" data-fam={fam} key={fam}>{c}</div>;
-  };
-
-  const pubCell = (x: IfaceEntry) => {
-    const detectable = !!(x.public?.ipv4 || x.public?.ipv6);
-    const busy = refreshing.has(x.name);
-    return (
-      <div
-        className={clsx('iface-lines', detectable && 'iface-pub', busy && 'busy')}
-        role={detectable ? 'button' : undefined}
-        title={detectable ? t('iface.refreshPublic') : undefined}
-        data-testid="pub-cell"
-        onClick={detectable ? (e) => { e.stopPropagation(); if (!busy) refreshPublic(x.name); } : undefined}
-      >
-        {detectable
-          ? FAMS.map((f) => pubLine(x, f))
-          : <div className="iface-line"><span className="iface-muted">—</span></div>}
-      </div>
-    );
-  };
-
   const openEdit = (x: IfaceEntry, e?: MouseEvent) => {
     if (e) setClickPos(anchorOf(e));
     setModal({ parent: list.find((p) => p.name === x.parent) || null, editing: x });
-  };
-
-  const nameCell = (r: Row, meta: TreeRowMeta) => {
-    const x = r.iface;
-    const child = x.kind === 'child';
-    return (
-      <TreeCell meta={meta}>
-        <span className="iface-name-wrap">
-          {child
-            ? <button type="button" className="iface-name iface-name-link" data-testid="child-edit"
-                onClick={(e) => openEdit(x, e)}>{x.name}</button>
-            : <span className="iface-name">{x.name}</span>}
-          <IfaceTypeBadge iface={x} />
-          {x.role && <span className="iface-tag" data-testid="tag-role">{t(`iface.role.${x.role}`)}</span>}
-          {punchIface === x.name && <span className="iface-tag punch" data-testid="tag-punch">{t('iface.punchTag')}</span>}
-          {peerEgress.has(x.name) && <span className="iface-tag" data-testid="tag-peer-egress">{t('iface.peerEgressTag')}</span>}
-          {child && <span className="iface-tag" data-testid="tag-mode">{t(x.mode === 'system' ? 'iface.modeSystem' : 'iface.modeBuiltin')}</span>}
-          {child && x.vlan?.enabled && <span className="iface-tag" data-testid="tag-vlan">{t('iface.vlanTag', { id: x.vlan.id })}</span>}
-          {child && x.enabled === false && <span className="iface-tag off">{t('iface.disabledTag')}</span>}
-          {!x.up && x.enabled !== false && <span className="iface-tag off">{t('iface.down')}</span>}
-          {x.wireless && <span className="iface-tag faint">{t('iface.wireless')}</span>}
-        </span>
-      </TreeCell>
-    );
   };
 
   // ---- actions ----
@@ -321,47 +206,15 @@ export default function InterfacesPage() {
   const toggleEnabled = (x: IfaceEntry) => setEnabled([x], x.enabled === false);
   const selectedItems = list.filter((x) => selection.selected.has(x.name));
 
-  // ---- tree ----
-  const buildNodes = (): TreeNode<Row>[] => {
-    const children = list.filter((x) => x.kind === 'child');
-    const others = list.filter((x) => x.kind !== 'child');
-    const tops = [...others];
-    const loopback = (x: IfaceEntry) => x.name === 'lo' || !!x.ipv4?.addrs?.some((a) => a.prefix.startsWith('127.'));
-    // NICs, then other links (addressed first), container networks last.
-    const rank = (x: IfaceEntry) => (x.kind === 'physical' ? 0 : x.container ? 4 : loopback(x) ? 3 : hasAddr(x) ? 1 : 2);
-    tops.sort((a, b) => rank(a) - rank(b) || byName(a, b));
-    const known = new Set(others.map((x) => x.name));
-
-    const node = (x: IfaceEntry): TreeNode<Row> => {
-      const kids = children.filter((c) => c.parent === x.name).sort(byName);
-      return {
-        key: x.name,
-        data: { type: 'iface', iface: x },
-        expanded: true,
-        className: clsx('iface-row', x.kind === 'child' && 'sub-row', x.enabled === false && 'disabled-row'),
-        children: x.kind !== 'child' && kids.length ? kids.map(node) : undefined,
-      };
-    };
-    const out = tops.map(node);
-    // A child whose parent NIC is gone still gets its own row.
-    for (const c of children.filter((c) => !known.has(c.parent)).sort(byName)) out.push(node(c));
-    return out;
-  };
-
-  const columns: TreeColumn<Row>[] = [
-    { key: 'name', title: t('iface.name'), className: 'col-name', render: nameCell,
-      sortValue: (r) => (r.type === 'iface' ? r.iface.name : null) },
-    {
-      key: 'addr', title: t('iface.address'), className: 'col-iface-addr',
-      render: (r) => r.type === 'iface'
-        ? addrCell(r.iface)
-        : null,
-      sortValue: (r) => (r.type === 'iface' ? ipSortKey(orderedAddrs(r.iface.ipv4, 'ipv4')[0]?.prefix || orderedAddrs(r.iface.ipv6, 'ipv6')[0]?.prefix) : null),
-    },
-    { key: 'pub', title: t('iface.publicIp'), className: 'col-iface-pub', render: (r) => (r.type === 'iface' ? pubCell(r.iface) : null),
-      sortValue: (r) => (r.type === 'iface' ? ipSortKey(r.iface.public?.ipv4?.ip || r.iface.public?.ipv6?.ip) : null) },
-    actionsColumn<Row>((r) => ifaceActions(r.iface)),
-  ];
+  // ---- order ----
+  const children = list.filter((x) => x.kind === 'child').sort(byName);
+  const others = list.filter((x) => x.kind !== 'child');
+  const loopback = (x: IfaceEntry) => x.name === 'lo' || !!x.ipv4?.addrs?.some((a) => a.prefix.startsWith('127.'));
+  // NICs, then other links (addressed first), container networks last.
+  const rank = (x: IfaceEntry) => (x.kind === 'physical' ? 0 : x.container ? 4 : loopback(x) ? 3 : hasAddr(x) ? 1 : 2);
+  const tops = [...others].sort((a, b) => rank(a) - rank(b) || byName(a, b));
+  const known = new Set(others.map((x) => x.name));
+  const withKids = (xs: IfaceEntry[]) => xs.flatMap((x) => [{ x, depth: 0 }, ...children.filter((c) => c.parent === x.name).map((c) => ({ x: c, depth: 1 }))]);
 
   const cap = data?.capability;
   const capReason = cap && !cap.children ? (cap.reason ? t(`iface.cap.${cap.reason}`, { defaultValue: cap.reason }) : t('iface.cap.unavailable')) : '';
@@ -373,7 +226,7 @@ export default function InterfacesPage() {
   const refreshOne = (x: IfaceEntry) => { if (!refreshing.has(x.name)) refreshPublic(x.name); };
   const leased = (x: IfaceEntry) => x.kind === 'child' && x.enabled !== false && x.ipv4?.mode === 'dhcp';
 
-  /** What can be done to one interface: at the end of its row, and in the bar over the topology. */
+  /** What can be done to one interface: in its menu in the directory, and in the bar while it is selected. */
   function ifaceActions(x: IfaceEntry): (RowAction | false)[] {
     const child = x.kind === 'child';
     const from = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); };
@@ -402,19 +255,18 @@ export default function InterfacesPage() {
     ];
   }
 
-  // Of the selected interfaces, in the content bar: what they have in
-  // common. Over the topology, which has no rows, one selected interface
-  // has its own actions there.
+  // In the content bar: one selected interface's own actions; of several,
+  // what they have in common.
   const selActions = () => {
-    if (view === 'topo' && selectedItems.length === 1) return <ActionButtons actions={ifaceActions(selectedItems[0])} />;
-    const children = selectedItems.every((x) => x.kind === 'child');
+    if (selectedItems.length === 1) return <ActionButtons actions={ifaceActions(selectedItems[0])} />;
+    const own = selectedItems.every((x) => x.kind === 'child');
     const pub = selectedItems.filter(detectable);
     const dhcp = selectedItems.filter(leased);
     const extra = <>
-      {children && dhcp.length > 0 && <Button size="sm" icon={<IconRotateCw size={14} />} onClick={() => dhcp.forEach(renew)} data-testid="bulk-renew">{t('iface.renew')}</Button>}
+      {own && dhcp.length > 0 && <Button size="sm" icon={<IconRotateCw size={14} />} onClick={() => dhcp.forEach(renew)} data-testid="bulk-renew">{t('iface.renew')}</Button>}
       {pub.length > 0 && <Button size="sm" icon={<IconRefreshCw size={14} />} onClick={() => pub.forEach(refreshOne)} data-testid="bulk-refresh-public">{t('iface.refreshPublic')}</Button>}
     </>;
-    if (!children) return extra;
+    if (!own) return extra;
     return (
       <BulkButtons selected={selectedItems} isEnabled={(x) => x.enabled !== false} onToggle={(on) => setEnabled(selectedItems, on)}
         onDelete={(el) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); setDeleting(selectedItems); }}>
@@ -423,12 +275,6 @@ export default function InterfacesPage() {
     );
   };
 
-  const onRowClick = (node: TreeNode<Row>, _meta: unknown, origin: { x: number; y: number }) => {
-    setDetailFrom(origin);
-    setDetail(node.data.iface.name);
-  };
-
-  const nodes = buildNodes();
   const otherNames = (exclude: string) => list
     .filter((x) => x.name !== exclude && !x.container)
     .sort(byName)
@@ -447,25 +293,37 @@ export default function InterfacesPage() {
         else setPicking(true);
       },
     },
-    // the topology has it in its style menu
-    view !== 'topo' && hiddenCount > 0 && {
-      key: 'hidden', icon: showHidden ? <IconEye /> : <IconEyeOff />, label: t('iface.showHidden'), active: showHidden, testId: 'show-hidden',
-      onClick: () => setShowHidden(!showHidden),
-    },
-    viewSwitch,
   ]);
+  /** What is wrong with it, else its address. */
+  const subLine = (x: IfaceEntry) => {
+    if (x.enabled === false) return t('iface.disabledTag');
+    if (!x.up) return <span className="bad">{t('iface.down')}</span>;
+    const addrs = FAMS.flatMap((fam) => (x[fam]?.mode === 'off' ? [] : orderedAddrs(x[fam], fam))).map((a) => a.prefix);
+    if (addrs.length) return <span title={addrs.join('\n')} data-testid="addr">{addrs[0]}</span>;
+    const f = FAMS.map((fam) => x[fam]).find((v) => v && v.mode !== 'off' && (v.state === 'acquiring' || v.state === 'failed'));
+    if (f?.state === 'failed') return <span className="bad" title={f.error || undefined}>{t('iface.failed')}</span>;
+    return f ? t('iface.acquiring') : '—';
+  };
   // The directory: the interfaces, sub-interfaces under their parent.
-  const items: AreaItem[] = nodes.flatMap((n) => [n, ...(n.children || []).map((c) => ({ ...c, sub: true }))]).map((n) => {
-    const x = n.data.iface;
-    return {
-      key: n.key, label: x.name, depth: 'sub' in n ? 1 : 0, muted: x.enabled === false,
-      lead: <Dot tone={x.enabled === false ? 'gray' : x.up ? 'green' : 'red'} />,
-      active: selection.count === 1 && selection.selected.has(n.key),
-      onClick: () => pickRow(selection, n.key),
-      onOpen: (el) => { const r = el.getBoundingClientRect(); setDetailFrom({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); setDetail(x.name); },
-    };
+  const item = ({ x, depth }: { x: IfaceEntry; depth: number }): AreaItem => ({
+    key: x.name, label: x.name, depth, muted: x.enabled === false,
+    lead: <Dot tone={x.enabled === false ? 'gray' : x.up ? 'green' : 'red'} />,
+    tags: <IfaceTypeBadge iface={x} />,
+    // which families leave by it
+    meta: FAMS.some((fam) => egress[fam] === x.name) ? <>{FAMS.map((fam) => egressBadge(x, fam))}</> : undefined,
+    sub: subLine(x), subMeta: x.role ? t(`iface.role.${x.role}`) : undefined, actions: ifaceActions(x),
+    active: selection.count === 1 && selection.selected.has(x.name),
+    onClick: () => selection.selectKeys([x.name]),
+    onOpen: (el) => { const r = el.getBoundingClientRect(); setDetailFrom({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); setDetail(x.name); },
   });
-  const directory = <AreaList count={list.length} groups={[{ key: 'ifaces', items }]} />;
+  const main = (x: IfaceEntry) => !isHiddenIface(x);
+  const directory = (
+    <AreaList count={list.length} selection={selection} groups={[
+      // a sub-interface whose NIC is gone still has its place
+      { key: 'ifaces', items: [...withKids(tops.filter(main)), ...children.filter((c) => !known.has(c.parent)).map((x) => ({ x, depth: 0 }))].map(item) },
+      { key: 'others', label: t('iface.others'), items: withKids(tops.filter((x) => !main(x))).map(item) },
+    ]} />
+  );
   const emptyText = <span>{isError ? `${t('iface.loadFailed')}: ${String((error as any)?.message || error)}` : data ? t('iface.empty') : t('app.loading')}</span>;
 
   const modals = (
@@ -516,47 +374,25 @@ export default function InterfacesPage() {
     </>
   );
 
-  if (view === 'topo') {
-    return (
-      <div className="hy-topo-full">
-        {directory}
-        <InterfacesTopoView
-          list={list}
-          egress={egress}
-          punchIface={punchIface}
-          peerEgress={peerEgress}
-          loaded={!!data || isError}
-          emptyText={emptyText}
-          selection={selection}
-          actions={actionBar}
-          hostName={hostName}
-          egressWarning={egressWarning}
-          onOpenDetail={(name, anchor) => { setDetailFrom(anchor); setDetail(name); }}
-          showHidden={showHidden}
-          onShowHidden={setShowHidden}
-          hiddenCount={hiddenCount}
-        />
-        {modals}
-      </div>
-    );
-  }
-
   return (
-    <div className="hy-page">
+    <div className="hy-topo-full">
       {directory}
-      {actionBar}
-      <Card noPadding>
-        <TreeTable
-          id="interfaces"
-          columns={columns}
-          nodes={nodes}
-          paginate={false}
-          selection={selection}
-          isSelectable={(node) => node.data.type === 'iface'}
-          onRowClick={onRowClick}
-          emptyText={emptyText}
-        />
-      </Card>
+      <InterfacesTopoView
+        list={list}
+        egress={egress}
+        punchIface={punchIface}
+        peerEgress={peerEgress}
+        loaded={!!data || isError}
+        emptyText={emptyText}
+        selection={selection}
+        actions={actionBar}
+        hostName={hostName}
+        egressWarning={egressWarning}
+        onOpenDetail={(name, anchor) => { setDetailFrom(anchor); setDetail(name); }}
+        showHidden={showHidden}
+        onShowHidden={setShowHidden}
+        hiddenCount={hiddenCount}
+      />
       {modals}
     </div>
   );

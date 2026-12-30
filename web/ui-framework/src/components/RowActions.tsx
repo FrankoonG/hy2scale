@@ -30,16 +30,18 @@ const SHOWN = 3;
  * The actions at the end of a list row: at most three controls. Up to three
  * actions show as icons; past that the first two (list them most used
  * first) and a "more" menu with the rest. A narrow screen has room for one
- * control: the menu, or the action when it is the only one.
+ * control: the menu, or the action when it is the only one. `menuOnly`:
+ * all of them in the menu, wherever it is.
  */
-export function RowActions({ actions, className }: { actions: Given; className?: string }) {
+export function RowActions({ actions, className, menuOnly }: { actions: Given; className?: string; menuOnly?: boolean }) {
   const L = useUiLabels();
   const more = useRef<HTMLButtonElement>(null);
-  const shown = useMediaQuery('(max-width: 768px)') ? 1 : SHOWN;
+  const narrow = useMediaQuery('(max-width: 768px)');
+  const shown = menuOnly ? 0 : narrow ? 1 : SHOWN;
   const all = actions.filter(Boolean) as RowAction[];
   const icons = all.filter((a) => !a.menu);
   const fits = icons.length === all.length && all.length <= shown;
-  const inline = fits ? icons : icons.slice(0, shown - 1);
+  const inline = fits ? icons : icons.slice(0, Math.max(0, shown - 1));
   const rest = all.filter((a) => !inline.includes(a));
   if (all.length === 0) return null;
   return (

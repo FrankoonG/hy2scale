@@ -71,8 +71,6 @@
 @media (prefers-reduced-motion:reduce){.tool-panel.in-d,.tool-panel.in-u{animation:none}}
 
 /* history limit (tab bar) */
-.tools-page .hy-tabs-row{flex-wrap:wrap;row-gap:10px}
-.tools-page .hy-tabs-row>.hy-tabs{flex-shrink:0;max-width:100%}
 .tool-history{display:flex;align-items:center;gap:8px}
 .tool-history .tool-field-label{white-space:nowrap}
 .tool-history .tool-num{width:76px}

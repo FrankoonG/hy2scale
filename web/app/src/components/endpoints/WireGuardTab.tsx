@@ -1,4 +1,4 @@
-import { useCallback, useRef, type MouseEvent } from 'react';
+import { useCallback, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -7,7 +7,9 @@ import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
 import { LiveExitPopover } from '@/components/LiveExitPopover';
 import { usePolicySets } from '@/components/users/userKind';
 import { AreaList } from '@/shell/area';
-import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import { exitFacet, useFacets } from '@/shell/facets';
+import { usePageFilter } from '@/store/searchScope';
+import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useImportExport } from '@/components/ImportExport';
@@ -42,9 +44,24 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
   const edit = useModalState<WireGuardPeer | null>();
   const config = useModalState<WgPeerConfig>();
 
-  const selection = useSelection(peers.map((p) => p.name));
-  useNavSelect(peers.map((p) => p.name), selection);
-  const selected = pickSelected(peers, selection.selected, (p) => p.name);
+  const sets = usePolicySets();
+  const navigate = useNavigate();
+  const setName = (id: string) => sets.find((s) => s.id === id)?.name || id;
+
+  const [q, setQ] = useState('');
+  usePageFilter(q, setQ);
+  const words = q.trim().toLowerCase();
+  const found = words ? peers.filter((p) => [p.name, p.allowed_ips].some((x) => x?.toLowerCase().includes(words))) : peers;
+  const { shown, groups } = useFacets(found, [
+    exitFacet(t('wg.peerExitVia'), found, (p) => {
+      if (p.exit_policy) return [{ key: `set:${p.exit_policy}`, label: setName(p.exit_policy) }];
+      const to = exitViaSortValue(p.exit_via, p.exit_paths);
+      return [to ? { key: `to:${to}`, label: to } : { key: 'direct', label: t('audit.exitKind.direct') }];
+    }),
+  ]);
+  const selection = useSelection(shown.map((p) => p.name));
+  useNavSelect(shown.map((p) => p.name), selection);
+  const selected = pickSelected(shown, selection.selected, (p) => p.name);
   const bulk = useBulkAction(['wireguard']);
   const bulkDelete = () => bulk(selection.selected, (name) => api.deleteWGPeer(name), {
     label: t('app.bulkDelete'),
@@ -67,10 +84,6 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
   }, [toast, config.show, shareHost]);
 
   const suggestIPs = () => [nextPeerIP(serverAddr.current.v4, peers), nextPeerIP(serverAddr.current.v6, peers)].filter(Boolean).join(', ');
-
-  const sets = usePolicySets();
-  const navigate = useNavigate();
-  const setName = (id: string) => sets.find((s) => s.id === id)?.name || id;
 
   const peerColumns: Column<WireGuardPeer>[] = [
     {
@@ -111,25 +124,18 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
 
   return (
     <div className="wg-panels">
-      <AreaList count={peers.length} groups={[
-        { key: 'server', items: [{ key: 'server', label: t('wg.title'), active: selection.count === 0, testId: 'item-server', onClick: selection.clear }] },
-        { key: 'peers', label: t('wg.peers'), items: peers.map((p) => ({
-          key: p.name, label: p.name, active: selection.count === 1 && selection.selected.has(p.name),
-          onClick: () => pickRow(selection, p.name),
-          onOpen: (el: HTMLElement) => { const r = el.getBoundingClientRect(); showConfig(p.name, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
-        })) },
-      ]} />
+      <AreaList count={shown.length} groups={groups} />
       <WgServerCard wgQ={wgQ} onAddress={onAddress} noActions={selection.count > 0} />
       <SelectionBar count={selection.count} onClear={selection.clear}>
         <BulkButtons selected={selected} onDelete={bulkDelete} />
       </SelectionBar>
 
-      <Card fill={1} title={t('wg.peers')} count={peers.length} noPadding>
+      <Card fill={1} title={t('wg.peers')} count={shown.length} noPadding>
         <ListScope selection={selection}>
           <Table
             id="wg.peers"
             columns={peerColumns}
-            data={peers}
+            data={shown}
             rowKey={(p) => p.name}
             emptyText={boldMarkup(t('wg.noPeers'))}
             selection={selection}

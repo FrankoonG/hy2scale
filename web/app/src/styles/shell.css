@@ -17,15 +17,25 @@
 .hy-sidebar-item:focus-visible,.con-icon:focus-visible,.con-col-toggle:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 
 /* ====== Directory ====== */
-.con-col{width:248px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;background:var(--surface);border-right:1px solid var(--border);overflow:hidden;transition:width .22s cubic-bezier(.22,1,.36,1)}
-/* hidden: no width; the directory stays mounted for its page */
-.con-col.hidden{width:0;border-right-width:0;visibility:hidden}
-.con-col.none{display:none}
+.con-col{width:248px;flex-shrink:0;display:flex;flex-direction:column;min-height:0;background:var(--surface);border-right:1px solid var(--border);position:relative;overflow:hidden;transition:width .24s cubic-bezier(.22,1,.36,1),border-color .24s,visibility 0s}
+/* hidden, or a page without one: no width; the directory stays mounted for its page */
+.con-col.hidden{width:0;border-right-color:transparent;visibility:hidden;transition:width .24s cubic-bezier(.22,1,.36,1),border-color .24s,visibility 0s .24s}
+/* what it holds goes with its edge */
+.con-shell:not(.narrow) :is(.con-col-bar,.con-panel){transition:opacity .18s,transform .24s cubic-bezier(.22,1,.36,1)}
+.con-shell:not(.narrow) .con-col.hidden :is(.con-col-bar,.con-panel){opacity:0;transform:translateX(-24px)}
+/* the directory of the page just left, while the column closes over it */
+.con-panel.ghost{position:absolute;top:44px;bottom:0;left:0;pointer-events:none}
+.con-shell.narrow .con-panel.ghost{display:none}
+/* another page's directory comes in */
+:is(.area-actions,.area-panel-list){animation:areaIn .24s cubic-bezier(.22,1,.36,1)}
+.ghost :is(.area-actions,.area-panel-list){animation:none}
+@keyframes areaIn{from{opacity:0;transform:translateX(-8px)}}
 .con-col-bar{height:44px;width:247px;flex-shrink:0;display:flex;align-items:center;padding:0 12px;border-bottom:1px solid var(--border)}
 .con-col-bar .con-search{width:100%}
 /* the search field: opens the search; on a filtered page it holds the words */
 .con-search{position:relative;display:flex;min-width:0}
-.con-search.in-bar{flex:0 1 220px;min-width:110px}
+.con-search.in-bar{flex:0 1 220px;min-width:110px;animation:barIn .24s ease}
+@keyframes barIn{from{opacity:0}}
 .con-search-open{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px 0 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--input-bg);color:var(--text-muted);font:inherit;font-size:12.5px;cursor:pointer}
 .con-search-open:hover:not(:disabled){border-color:var(--primary);color:var(--text-secondary)}
 .con-search-open:focus-visible{outline:2px solid var(--primary);outline-offset:-1px}
@@ -57,6 +67,48 @@
 .area-panel-item.active{background:var(--primary-light);color:var(--primary);font-weight:600}
 .area-panel-item.active::before{content:'';position:absolute;left:0;top:25%;height:50%;width:3px;border-radius:2px;background:var(--primary)}
 .area-panel-item>svg{flex-shrink:0;opacity:.75}
+.area-panel-item.picked{background:var(--primary-light)}
+.area-panel-item.unticked{color:var(--text-muted)}
+/* one line, or two: the name with its marks, and what is worth knowing about it */
+.area-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.area-line{display:flex;align-items:center;gap:6px;min-width:0}
+.area-line.sub{font-size:11.5px;font-weight:400;color:var(--text-muted);min-height:16px}
+.area-line.sub .meta{font-size:10.5px}
+.area-sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.area-sub.bad,.area-sub .bad{color:var(--red)}
+.area-sub.warn,.area-sub .warn{color:var(--orange)}
+.area-line>.iface-tag,.area-line>.iface-type,.area-line>.version-badge{flex:none}
+.area-mark{display:inline-flex;flex:none;color:var(--text-muted)}
+.area-mark.blue{color:var(--blue)}
+.area-mark.red{color:var(--red)}
+/* the box that picks an item stands in for its dot */
+.area-lead{position:relative;flex:none;width:14px;height:14px;display:grid;place-items:center}
+.area-pick{appearance:none;-webkit-appearance:none;position:absolute;inset:0;width:14px;height:14px;margin:0;border:1.5px solid var(--text-muted);border-radius:3px;background:var(--surface);cursor:pointer;opacity:0}
+.area-pick:checked{background:var(--primary);border-color:var(--primary)}
+.area-pick:checked::after{content:'';position:absolute;left:50%;top:45%;width:4px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:translate(-50%,-50%) rotate(45deg)}
+.area-panel-item:hover .area-pick,.picking .area-pick{opacity:1}
+@media(hover:none){.area-lead:has(.area-pick){width:34px;justify-items:start}.area-lead>.area-dot{justify-self:end}.area-pick{opacity:1;inset:0 auto auto 0}}
+/* what can be done to an item, over its detail */
+.area-more{position:absolute;right:4px;top:0;bottom:0;display:flex;align-items:center;opacity:0;pointer-events:none}
+.area-panel-item:is(:hover,:focus-within,:focus-visible)>.area-more,.area-more:has([aria-expanded="true"]){opacity:1;pointer-events:auto}
+.has-actions:is(:hover,:focus-within,:focus-visible) .area-line>.meta,.has-actions:has(.area-more [aria-expanded="true"]) .area-line>.meta{visibility:hidden}
+@media(hover:none){.has-actions{padding-right:38px}.area-more{opacity:1;pointer-events:auto}.has-actions:is(:hover,:focus-within,:focus-visible) .area-line>.meta{visibility:visible}}
+/* filters */
+.area-tick{flex:none;width:15px;height:15px;display:grid;place-items:center;border:1.5px solid var(--text-muted);border-radius:3px;color:#fff}
+.area-tick.on{background:var(--primary);border-color:var(--primary)}
+.area-only{flex:none;padding:1px 7px;border:none;border-radius:999px;background:var(--primary-light);color:var(--primary);font:inherit;font-size:11px;cursor:pointer;opacity:0}
+.area-panel-item:hover>.area-only,.area-only:focus-visible{opacity:1}
+@media(hover:none){.area-only{opacity:1}}
+.area-panel-label.fold{display:flex;align-items:center;gap:5px;width:100%;border:none;background:none;font-family:inherit;text-align:left;cursor:pointer;border-radius:var(--radius-sm);padding-left:7px}
+.area-panel-label.fold:hover{color:var(--text)}
+.area-panel-label.fold:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.area-panel-label.fold svg{transition:transform .18s ease}
+.area-panel-label.fold .note{margin-left:auto;color:var(--primary);letter-spacing:0}
+.area-fold{display:grid;grid-template-rows:1fr;transition:grid-template-rows .2s ease}
+.area-fold.shut{grid-template-rows:0fr}
+.area-fold.shut>div{visibility:hidden;transition:visibility 0s .2s}
+.area-fold>div{min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:2px}
+.area-fields{display:flex;flex-direction:column;gap:8px;padding:4px 4px 6px}
 .area-panel-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .area-panel-item .meta{font-family:var(--mono);font-size:11.5px;color:var(--text-muted);font-weight:400;flex-shrink:0}
 .area-panel-empty{padding:16px 10px;color:var(--text-muted);font-size:12.5px}
@@ -69,7 +121,8 @@
 /* ====== Content ====== */
 .con-main{position:relative;flex:1;min-width:0;display:flex;flex-direction:column}
 /* hides or shows the directory: a tab across its edge */
-.con-col-toggle{position:absolute;top:50%;left:0;z-index:8;width:20px;height:40px;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text-muted);box-shadow:var(--shadow-tip);cursor:pointer;transition:color .15s,border-color .15s}
+.con-col-toggle{position:absolute;top:50%;left:0;z-index:8;width:20px;height:40px;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text-muted);box-shadow:var(--shadow-tip);cursor:pointer;transition:color .15s,border-color .15s,opacity .2s,visibility 0s}
+.con-col-toggle.gone{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .15s,visibility 0s .15s}
 .con-col-toggle:hover{color:var(--primary);border-color:var(--primary)}
 .con-bar{height:44px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 12px 0 20px;background:var(--surface);border-bottom:1px solid var(--border)}
 .con-crumbs{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;font-weight:600}
@@ -124,7 +177,7 @@
 .con-content .hy-card.no-pad>.hy-card-body{margin:0 -24px}
 
 .con-content-actions .spacer{display:none}
-.object-view{display:flex;flex-direction:column;min-width:0}
+.seg-row{display:flex;align-items:center;gap:8px}
 
 /* A line at the top of a page, under the content bar */
 .top-banner{display:flex;align-items:center;gap:8px;padding:7px 12px 7px 24px;margin:-20px -24px 0;background:var(--primary-light);color:var(--text);font-size:12.5px;border-bottom:1px solid var(--border)}
@@ -150,7 +203,7 @@
 .con-shell.narrow .con-content:not(.full){padding:16px}
 .con-shell.narrow .con-content .hy-card.no-pad>.hy-card-body{margin:0 -16px}
 .con-shell.narrow .top-banner{margin:-16px -16px 0;padding-left:16px}
-@media(prefers-reduced-motion:reduce){.con-col,.con-shell.narrow .con-col,.con-shell.narrow .hy-sidebar{transition:none}}
+@media(prefers-reduced-motion:reduce){:is(.area-actions,.area-panel-list,.con-search.in-bar){animation:none}.con-shell :is(.con-col-bar,.con-panel),.area-fold,.con-col.hidden,.con-col,.con-shell.narrow .con-col,.con-shell.narrow .hy-sidebar{transition:none}}
 
 /* ====== Search ====== */
 .palette-veil{position:fixed;inset:0;z-index:1000;background:var(--overlay);display:flex;justify-content:center;align-items:flex-start;padding:72px 12px 12px}

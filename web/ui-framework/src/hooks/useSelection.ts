@@ -25,7 +25,7 @@ export function useSelection(allKeys: string[]) {
   }, []);
 
   // selectOnly drops every other selection and picks only this one. Bound
-  // to row-body click in Table/TreeTable: clicking the blank area of a
+  // to row-body click in Table: clicking the blank area of a
   // row "focuses" that row exclusively, while the leading checkbox keeps
   // its additive multi-select semantics. If the row IS already the
   // sole selected entry, this acts as a deselect — letting the user

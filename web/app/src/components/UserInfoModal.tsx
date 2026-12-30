@@ -5,8 +5,8 @@ import { useNavigate } from 'react-router-dom';
 import { useStoredFeatures } from './FeatureGate';
 import type { AuditFrom } from '@/pages/AuditPage';
 import {
-  Modal, useInlineDialog, Button, Badge, Table, Tabs, TabPanel, DetailGrid, FieldLabel, FormStack, Hint, IconLogOut, IconPencil, IconPower, IconShare2, IconTrash, IconUnplug,
-  actionsColumn, useToast, useConfirm, type Column, type DetailItem, type IconComponent,
+  Modal, Button, Badge, Table, SegmentedControl, TabPanel, DetailGrid, FieldLabel, FormStack, Hint, IconUnplug,
+  actionsColumn, useToast, useConfirm, type Column, type DetailItem,
 } from '@hy2scale/ui';
 import type { UserConfig, Session } from '@/api';
 import * as api from '@/api';
@@ -17,7 +17,6 @@ import { fmtBytes, fmtDuration } from '@/hooks/useFormat';
 import { isPast } from '@/utils/date';
 import { copyToClipboard } from '@/utils/clipboard';
 import { ExitViaCell } from '@/components/ExitViaCell';
-import ResponsiveActions from '@/components/ResponsiveActions';
 import UsageMeter from '@/components/UsageMeter';
 import { useUserActions, isLeaving } from '@/hooks/useUserActions';
 import { fmtRateLimit } from './RateInput';
@@ -56,7 +55,6 @@ const centreOf = (ev: MouseEvent) => {
 /** A user: account state and live devices, the share links per proxy, and the subscription. */
 export default function UserInfoModal({ open, onClose, user, tab: initialTab, animateFrom, sessions = [], conflicts, onKick, onEdit, onShare }: Props) {
   const { t } = useTranslation();
-  const inline = useInlineDialog();
   const actions = useUserActions();
   const [tab, setTab] = useState<UserInfoTab>(initialTab);
   // each opening starts on the tab it was opened for
@@ -70,30 +68,28 @@ export default function UserInfoModal({ open, onClose, user, tab: initialTab, an
   const hasSub = userKind(user) !== 'access' && !!user.sub?.token;
   const shown = tab === 'subscription' && !hasSub ? 'details' : tab;
 
-  // in the content bar the actions carry icons, as everywhere there
-  const mark = (I: IconComponent) => (inline ? <I size={14} /> : undefined);
   const manage = (
     <>
-      <Button icon={mark(IconPower)} data-testid="user-info-toggle" onClick={() => actions.toggle([user], !user.enabled)}>
+      <Button data-testid="user-info-toggle" onClick={() => actions.toggle([user], !user.enabled)}>
         {user.enabled ? t('app.bulkDisable') : t('app.bulkEnable')}
       </Button>
       {onShare && (
-        <Button icon={mark(IconShare2)} data-testid="user-info-share" onClick={(ev) => onShare(user, centreOf(ev))}>{t('users.share')}</Button>
+        <Button data-testid="user-info-share" onClick={(ev) => onShare(user, centreOf(ev))}>{t('users.share')}</Button>
       )}
       {user.shared && (
-        <Button variant="danger" icon={mark(IconTrash)} data-testid="user-info-delete-everywhere"
+        <Button variant="danger" data-testid="user-info-delete-everywhere"
           onClick={async () => { if (await actions.deleteEverywhere(user)) onClose(); }}>
           {t('users.deleteEverywhere')}
         </Button>
       )}
-      <Button variant="danger" icon={mark(isLeaving([user]) ? IconLogOut : IconTrash)} data-testid="user-info-delete"
+      <Button variant="danger" data-testid="user-info-delete"
         onClick={async () => { if (await actions.remove([user])) onClose(); }}>
         {isLeaving([user]) ? t('users.leave') : t('app.bulkDelete')}
       </Button>
     </>
   );
   const editButton = onEdit && (
-      <Button variant="primary" icon={mark(IconPencil)} data-testid="user-info-edit" onClick={(ev) => onEdit(user, centreOf(ev))}>
+      <Button variant="primary" data-testid="user-info-edit" onClick={(ev) => onEdit(user, centreOf(ev))}>
         {t('app.edit')}
       </Button>
   );
@@ -105,7 +101,7 @@ export default function UserInfoModal({ open, onClose, user, tab: initialTab, an
       title={user.username}
       animateFrom={animateFrom}
       wide
-      footer={inline ? <ResponsiveActions narrowAt={1100}>{manage}{editButton}</ResponsiveActions> : (
+      footer={(
         <>
           <div className="modal-footer-group">{manage}</div>
           <span className="spacer" />
@@ -115,15 +111,11 @@ export default function UserInfoModal({ open, onClose, user, tab: initialTab, an
       )}
     >
       <FormStack gap={14}>
-        <Tabs variant={inline ? 'underline' : undefined}
-          items={[
-            { key: 'details', label: t('users.detailsTab') },
-            { key: 'proxies', label: t('users.proxiesTab') },
-            ...(hasSub ? [{ key: 'subscription', label: t('users.subscriptionTab') }] : []),
-          ]}
-          activeKey={shown}
-          onChange={(k) => setTab(k as UserInfoTab)}
-        />
+        <SegmentedControl<UserInfoTab> value={shown} onChange={setTab} items={[
+          { key: 'details', label: t('users.detailsTab'), testId: 'user-tab-details' },
+          { key: 'proxies', label: t('users.proxiesTab'), testId: 'user-tab-proxies' },
+          ...(hasSub ? [{ key: 'subscription' as const, label: t('users.subscriptionTab'), testId: 'user-tab-subscription' }] : []),
+        ]} />
         <TabPanel activeKey={shown} keys={TABS}>
           {shown === 'details' ? <DetailsTab user={user} sessions={sessions} conflicts={conflicts} onKick={onKick} />
             : shown === 'proxies' ? <ProxiesTab user={user} open={open} />

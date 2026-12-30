@@ -7,7 +7,6 @@ import { HoverTip, Sidebar, useMediaQuery, IconChevronLeft, IconChevronRight } f
 import { useAuthStore } from '@/store/auth';
 import { useColumn } from '@/store/layout';
 import LogoMenu from '@/components/LogoMenu';
-import { usePageViewStore, isTopoPage } from '@/store/pageView';
 import BrandLogo from '@/components/login/BrandLogo';
 import ContentBar from '@/shell/ContentBar';
 import { PanelContext } from '@/shell/area';
@@ -15,6 +14,9 @@ import { playAppEnter, takeHandoff } from '@/hooks/authTransition';
 import { bottomNav, navGroups, navIcons, navKeys, navPath } from '@/shell/nav';
 import { SearchField, isMac } from '@/shell/SearchField';
 import SearchPalette from '@/shell/SearchPalette';
+
+/** Pages whose content is one canvas, edge to edge. */
+const CANVAS = ['nodes', 'interfaces'];
 
 /**
  * The frame: an icon rail for the pages, the page's directory (the search,
@@ -34,7 +36,6 @@ export default function MainLayout({ children }: { children: ReactNode }) {
 
   const forcePasswordChange = useAuthStore((s) => s.forcePasswordChange);
   const page = navKeys.find((k) => location.pathname.startsWith(navPath(k))) || 'overview';
-  const view = usePageViewStore((s) => (isTopoPage(page) ? s.views[page] : 'list'));
 
   const hasList = useColumn((s) => s.lists > 0);
   const hidden = useColumn((s) => !!s.hidden[page]);
@@ -72,7 +73,8 @@ export default function MainLayout({ children }: { children: ReactNode }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [forcePasswordChange]);
-  const search = (className?: string) => <SearchField className={className} disabled={forcePasswordChange} onSearch={() => setSearching(true)} />;
+  // `still`: only a picture of it, while its column closes
+  const search = (className?: string, still?: boolean) => <SearchField className={className} still={still} disabled={forcePasswordChange} onSearch={() => setSearching(true)} />;
 
   return (
     <PanelContext.Provider value={panel}>
@@ -94,15 +96,15 @@ export default function MainLayout({ children }: { children: ReactNode }) {
 
         {narrow && drawer && <div className="hy-modal-overlay con-veil" onClick={() => setDrawer(false)} />}
         {/* always mounted: the page renders its directory into it */}
-        <div className={clsx('con-col', !hasList && 'none', hidden && !narrow && 'hidden', narrow && drawer && 'open')} data-testid="area-column">
-          {!narrow && <div className="con-col-bar">{listShown && search()}</div>}
+        <div className={clsx('con-col', (!hasList || hidden) && !narrow && 'hidden', narrow && drawer && 'open')} data-testid="area-column">
+          {!narrow && <div className="con-col-bar">{search(undefined, !listShown)}</div>}
           <aside className="con-panel" ref={setPanel} data-testid="area-panel" />
         </div>
 
         <div className="con-main">
-          {hasList && !narrow && (
+          {!narrow && (
             <HoverTip label={t(hidden ? 'nav.showList' : 'nav.hideList')} side="right">
-              <button type="button" className="con-col-toggle" aria-label={t(hidden ? 'nav.showList' : 'nav.hideList')}
+              <button type="button" className={clsx('con-col-toggle', !hasList && 'gone')} aria-label={t(hidden ? 'nav.showList' : 'nav.hideList')}
                 aria-expanded={!hidden} onClick={() => setHidden(page, !hidden)} data-testid="col-toggle">
                 {hidden ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
               </button>
@@ -110,7 +112,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
           )}
           <ContentBar title={t(`nav.${page}`)} listShown={listShown} narrow={narrow} onMenu={() => setNavOpen(true)}
             search={!listShown ? search('in-bar') : undefined} />
-          <div className={clsx('con-content', view === 'topo' && 'full')} ref={content}>
+          <div className={clsx('con-content', CANVAS.includes(page) && 'full')} ref={content}>
             <div className="page-enter" key={page}>{children}</div>
           </div>
         </div>

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Autocomplete, Badge, Button, Card, CheckSelect, DetailGrid, IconDownload, IconRotateCw, Input, Modal, SegmentedControl, Select, Table, Toggle,
+  Autocomplete, Badge, Button, Card, DetailGrid, IconActivity, IconDownload, IconRotateCw, IconX, Input, Modal, Select, Table,
   useModalState, useStoredState, boolCodec, type Column, type DetailItem,
 } from '@hy2scale/ui';
 import { getUsers } from '@/api';
@@ -16,10 +16,12 @@ import { fmtBytes } from '@/hooks/useFormat';
 import { useStorageDialog } from '@/components/StorageCard';
 import { usePageFilter } from '@/store/searchScope';
 import { usePageActions } from '@/store/barActions';
+import { AreaList, type AreaGroup } from '@/shell/area';
 
 /*
- * Audit: the flows this node handled, newest first. Filters run on the node;
- * pages are fetched with its cursor ("Load more").
+ * Audit: the flows this node handled, newest first. The directory holds the
+ * filters, which run on the node; pages are fetched with its cursor ("Load
+ * more").
  */
 
 type Range = '1h' | '24h' | '7d' | '30d' | 'all';
@@ -40,7 +42,9 @@ const appName = (k: string) => APP_NAMES[k] ?? k.toUpperCase();
 
 /** The ticked lists of the filters: an unticked value is left out. */
 type Group = 'inbound' | 'exit' | 'proto' | 'app' | 'result';
-const GROUPS: Group[] = ['inbound', 'exit', 'proto', 'app', 'result'];
+const GROUPS: Group[] = ['result', 'exit', 'proto', 'app', 'inbound'];
+/** The long lists start folded. */
+const SHUT: Group[] = ['app', 'inbound'];
 const GROUP_VALUES: Record<Group, string[]> = {
   inbound: INBOUNDS,
   exit: ['direct', 'node', 'blocked'],
@@ -199,43 +203,57 @@ export default function AuditPage() {
     }
   };
 
+  const filtered = !!(src || dst || user) || GROUPS.some((g) => hidden[g].length > 0);
+  const clear = () => { setSrc(''); setDst(''); setUser(''); setHidden(NONE_HIDDEN); };
+  const directory: AreaGroup[] = [
+    { key: 'range', items: (['1h', '24h', '7d', '30d', 'all'] as Range[]).map((k) => ({
+      key: `range:${k}`, label: t(k === 'all' ? 'audit.anyTime' : `audit.range.${k}`), active: range === k, keep: true, testId: `audit-range-${k}`, onClick: () => setRange(k),
+    })) },
+    { key: 'who', label: t('audit.addresses'), items: [], body: (
+      <div className="area-fields">
+        <div data-testid="audit-user">
+          <Select value={user} onChange={(e) => setUser(e.target.value)}
+            options={[{ value: '', label: t('audit.allUsers') },
+              ...[...new Set([...(users || []).map((u) => u.username), ...(user ? [user] : [])])].sort().map((n) => ({ value: n, label: n }))]} />
+        </div>
+        <Autocomplete options={srcOptions} value={src} onChange={setSrc} placeholder={t('audit.source')} testId="audit-src" className="audit-src" />
+        <Input value={dst} onChange={(e) => setDst(e.target.value)} placeholder={t('audit.destination')} data-testid="audit-dst" />
+      </div>
+    ) },
+    ...GROUPS.map((g): AreaGroup => {
+      const off = hidden[g];
+      const set = (values: string[]) => setHidden({ ...hidden, [g]: values });
+      const values = GROUP_VALUES[g];
+      return {
+        key: g, label: t(`audit.group.${g}`), fold: `audit-${g}`, shut: SHUT.includes(g),
+        note: off.length ? `${values.length - off.length}/${values.length}` : undefined,
+        items: values.map((v) => {
+          const on = !off.includes(v);
+          const alone = on && off.length === values.length - 1;
+          return {
+            key: `${g}:${v}`, label: groupLabel(g, v), check: on, testId: `audit-${g}-${v}`,
+            onClick: () => set(on ? [...off, v] : off.filter((x) => x !== v)),
+            // this one alone; once more: all again
+            onOnly: () => set(alone ? [] : values.filter((x) => x !== v)),
+          };
+        }),
+      };
+    }),
+  ];
+
   const storage = useStorageDialog('audit');
   usePageActions('audit', [
+    filtered && { key: 'clear', icon: <IconX />, label: t('audit.clearFilters'), testId: 'audit-clear', onClick: clear },
     { key: 'refresh', icon: <IconRotateCw />, label: t('audit.refresh'), testId: 'audit-refresh', disabled: loading && !records.length, onClick: refresh },
+    { key: 'auto', icon: <IconActivity />, label: t('audit.autoRefresh'), testId: 'audit-auto', active: auto, onClick: () => setAuto(!auto) },
     { key: 'export', icon: <IconDownload />, label: t('audit.exportCsv'), testId: 'audit-export', onClick: () => { window.location.href = auditExportUrl(filter, 'csv'); } },
     storage.action,
   ]);
 
   return (
     <div className="hy-page audit-page" data-testid="audit-page">
+      <AreaList groups={directory} />
       <AuditSummary stats={stats} loading={statsLoading} />
-
-      <Card>
-        <div className="audit-bar">
-          <SegmentedControl<Range>
-            items={(['1h', '24h', '7d', '30d', 'all'] as Range[]).map((k) => ({ key: k, label: t(`audit.range.${k}`) }))}
-            value={range}
-            onChange={setRange}
-          />
-          <span className="spacer" />
-          <Toggle size="sm" className="audit-auto" checked={auto} onChange={(e) => setAuto(e.target.checked)} label={t('audit.autoRefresh')} />
-        </div>
-        <div className="audit-filters">
-          <div className="audit-user" data-testid="audit-user">
-            <Select value={user} onChange={(e) => setUser(e.target.value)}
-              options={[{ value: '', label: t('audit.allUsers') },
-                ...[...new Set([...(users || []).map((u) => u.username), ...(user ? [user] : [])])].sort().map((n) => ({ value: n, label: n }))]} />
-          </div>
-          <Autocomplete options={srcOptions} value={src} onChange={setSrc} placeholder={t('audit.sourceFilter')} testId="audit-src" className="audit-src" />
-          <Input value={dst} onChange={(e) => setDst(e.target.value)} placeholder={t('audit.destination')} data-testid="audit-dst" />
-          {GROUPS.map((g) => (
-            <CheckSelect key={g} testId={`audit-group-${g}`} label={t(`audit.group.${g}`)}
-              options={GROUP_VALUES[g].map((v) => ({ value: v, label: groupLabel(g, v) }))}
-              value={GROUP_VALUES[g].filter((v) => !hidden[g].includes(v))}
-              onChange={(on) => setHidden({ ...hidden, [g]: GROUP_VALUES[g].filter((v) => !on.includes(v)) })} />
-          ))}
-        </div>
-      </Card>
 
       <Card noPadding title={t('audit.flows')} count={records.length}>
         {error && <div className="audit-note error">{error}</div>}

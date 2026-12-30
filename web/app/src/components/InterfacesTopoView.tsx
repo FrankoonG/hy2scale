@@ -1,5 +1,5 @@
 import {
-  useCallback, useLayoutEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type MouseEvent, type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -38,7 +38,7 @@ interface Props {
   loaded: boolean;
   emptyText: ReactNode;
   selection: Sel;
-  /** The page's selection-driven action toolbar (shared with the list). */
+  /** The page's selection-driven action toolbar. */
   actions: ReactNode;
   hostName?: string;
   egressWarning: (x: IfaceEntry, fam: IfaceFamilyKey) => string;
@@ -144,6 +144,16 @@ export default function InterfacesTopoView({
   };
 
   // ---- selection ----
+  // an interface picked elsewhere (the directory) comes into view
+  const only = selection.count === 1 ? [...selection.selected][0] : null;
+  useEffect(() => {
+    const b = only ? layout.cards.find((c) => c.x.name === only)?.box : undefined;
+    if (!b || !size.w || !size.h) return;
+    const x = b.x * view.k + view.x, y = b.y * view.k + view.y;
+    if (x >= 0 && x + b.w * view.k <= size.w && y >= TOP_RESERVE && y + b.h * view.k <= size.h) return;
+    userMoved.current = true;
+    animateTo({ k: view.k, x: size.w / 2 - (b.x + b.w / 2) * view.k, y: size.h / 2 - (b.y + b.h / 2) * view.k });
+  }, [only]); // eslint-disable-line react-hooks/exhaustive-deps
   const select = (name: string, e: MouseEvent | KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) selection.toggle(name);
     else selection.selectOnly(name);

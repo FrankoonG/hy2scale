@@ -1,9 +1,6 @@
 /* Interfaces page (list, dialogs). */
 /* ====== Interfaces page ====== */
 /* Two fixed lines per cell (IPv4 / IPv6). */
-.iface-lines{display:flex;flex-direction:column;gap:2px;min-width:0}
-.iface-line{display:flex;align-items:center;gap:6px;min-height:20px;font-family:var(--mono);font-size:12px;white-space:nowrap}
-.iface-line-main{flex:1;min-width:0;display:inline-flex;align-items:center;gap:6px}
 .iface-muted{color:var(--text-muted)}
 .iface-bad{color:var(--red);font-weight:500;font-family:var(--font)}
 .iface-pending{color:var(--text-muted);font-style:italic;font-family:var(--font)}
@@ -30,14 +27,6 @@
 .iface-type[data-t=vxlan],.iface-type[data-t=ovs]{color:var(--type-vxlan);background:var(--type-vxlan-bg)}
 
 .iface-name{font-weight:600}
-.iface-name-wrap{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-.iface-pub{cursor:pointer;border-radius:4px}
-.iface-pub:hover .iface-pub-ip{color:var(--primary);text-decoration:underline dotted}
-.iface-pub.busy{cursor:progress;opacity:.6}
-.hy-table .col-iface-addr{min-width:240px}
-.hy-table .col-iface-pub{width:190px}
-.iface-name-link{padding:0;border:none;background:none;font:inherit;font-weight:600;color:var(--primary);cursor:pointer}
-.iface-name-link:hover{text-decoration:underline}
 .iface-parent-list{display:flex;flex-direction:column;gap:6px}
 .iface-parent-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);cursor:pointer;transition:border-color .12s,background .12s}
 .iface-parent-item:hover{border-color:var(--primary)}
@@ -46,7 +35,6 @@
 .iface-parent-name{font-weight:600}
 .iface-parent-addr{font-family:var(--mono);font-size:12px;color:var(--text-muted);margin-left:auto}
 
-.iface-tip-row{font-size:12px;font-family:var(--mono);white-space:nowrap}
 /* Child interface dialog */
 .iface-form-section{font-size:12px;font-weight:600;color:var(--text-secondary);padding-top:6px;border-top:1px solid var(--border-light)}
 .iface-hint{font-size:11px;color:var(--text-muted);margin-top:4px;line-height:1.4}

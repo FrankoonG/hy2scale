@@ -836,7 +836,17 @@ export default function NodesGraphView({ topology, selfId, selfName, onOpenRemot
     const segs = currentQPath.split('/');
     return segs[segs.length - 1];
   }, [currentQPath]);
-  // several rows selected (e.g. opened from the overview): their nodes marked
+  // a node picked elsewhere (the directory) comes into view
+  useEffect(() => {
+    const p = selectedKey ? positionsRef.current[selectedKey] : undefined;
+    if (!p || !size.w || !size.h) return;
+    const v = viewRef.current;
+    const x = p.x * v.k + v.x, y = p.y * v.k + v.y;
+    if (x > R_HUB_OUTER && x < size.w - R_HUB_OUTER && y > TOP_RESERVE && y < size.h - R_HUB_OUTER) return;
+    userMoved.current = true;
+    animateTo({ k: v.k, x: size.w / 2 - p.x * v.k, y: size.h / 2 - p.y * v.k });
+  }, [selectedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // several nodes selected (e.g. opened from the overview): marked
   const multiKeys = useMemo(() => new Set((selectedQPaths && selectedQPaths.length > 1 ? selectedQPaths : [])
     .map((q) => (q === '__self__' ? selfId : q.split('/').pop() || ''))), [selectedQPaths, selfId]);
   const selectedPaths = useMemo<GraphPath[]>(() => (selectedKey ? findPaths(topology, selectedKey, selfId, selfName) : []), [selectedKey, topology, selfId, selfName]);

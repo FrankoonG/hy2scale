@@ -27,3 +27,14 @@ export function useNavSelect(keys: string[], selection: { selectKeys: (keys: str
     selection.selectKeys(have);
   });
 }
+
+/**
+ * Opens the object another place asked for (the search: navigation state
+ * { open }), once it is there: `open` tells whether it could.
+ */
+export function useAskedOpen(open: (key: string) => boolean) {
+  const location = useLocation();
+  const pending = useRef<string | null>(null);
+  useEffect(() => { pending.current = (location.state as { open?: string } | null)?.open ?? null; }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (pending.current && open(pending.current)) pending.current = null; });
+}

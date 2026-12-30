@@ -6,14 +6,14 @@ import { Select } from './Select';
 import { readStored, writeStored } from '../hooks/useStoredState';
 import { IconChevronLeft, IconChevronRight, IconColumns3, IconGripVertical } from '../icons';
 
-// Shared table behaviour for Table and TreeTable: user-chosen columns
+// Shared table behaviour for Table: user-chosen columns
 // (visibility + order, remembered per table) and pagination with a pager
 // at the bottom of the panel.
 
 export const PAGE_SIZES = [10, 20, 50, 100];
 const DEFAULT_PAGE_SIZE = 20;
 
-/** What every column of Table / TreeTable can declare for the column menu. */
+/** What every column of a Table can declare for the column menu. */
 export interface ColumnPrefsSpec {
   key: string;
   title: ReactNode;

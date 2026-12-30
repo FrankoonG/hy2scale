@@ -107,14 +107,11 @@
 .tree-branch::before{content:'';position:absolute;left:8px;top:-20px;width:0;height:calc(100% + 40px);border-left:1.5px solid var(--border)}
 .tree-branch::after{content:'';position:absolute;left:8px;top:50%;width:10px;height:0;border-top:1.5px solid var(--border)}
 .tree-branch.tree-last::before{top:-20px;height:calc(50% + 20px)}
-.sub-name-wrap{display:inline-block;vertical-align:middle}
 
 .hy-actions-menu .hy-actions-menu-sep{height:1px;padding:0;background:var(--border-light);margin:2px 0}
 .hy-actions-menu .hy-actions-menu-sep:first-child{display:none}
 
 /* Expanded detail row */
-.hy-table tr.hy-tree-detail td{padding:4px 20px 12px 20px;background:var(--surface)}
-.hy-table tbody tr.hy-tree-detail:hover>td{background-color:var(--surface)!important}
 /* Table rows as cards */
 .hy-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;padding:12px 0}
 .hy-row-card{display:flex;flex-direction:column;gap:10px;min-width:0;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--surface);transition:border-color .15s,box-shadow .15s,background .15s}

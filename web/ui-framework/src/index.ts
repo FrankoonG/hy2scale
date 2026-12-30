@@ -40,7 +40,7 @@ export { Collapsible, SectionDivider } from './components/Collapsible';
 export type { CollapsibleProps } from './components/Collapsible';
 
 // Overlay
-export { Modal, InlineDialogs, useInlineDialog } from './components/Modal';
+export { Modal } from './components/Modal';
 export { EditableTitle } from './components/EditableTitle';
 export { ActionDock } from './components/ActionDock';
 export type { ActionDockProps } from './components/ActionDock';
@@ -62,8 +62,6 @@ export type { ActionBarProps, ActionBarLabels } from './components/ActionBar';
 // Data
 export { Table } from './components/Table';
 export type { TableProps, Column, SelectionState } from './components/Table';
-export { TreeTable, TreeCell } from './components/TreeTable';
-export type { TreeTableProps, TreeColumn, TreeNode, TreeRowMeta, TreeCellProps } from './components/TreeTable';
 export type { SortDir, SortState } from './components/TableKit';
 export { Pager } from './components/TableKit';
 export { DetailGrid, FieldLabel, KeyValueList, KeyValue } from './components/DetailGrid';
@@ -71,8 +69,6 @@ export type { DetailGridProps, DetailItem, KeyValueListProps, KeyValueProps } fr
 export { Progress } from './components/Progress';
 
 // Navigation / layout
-export { Tabs } from './components/Tabs';
-export type { TabsProps, TabItem } from './components/Tabs';
 export { TabPanel } from './components/TabPanel';
 export { Sidebar } from './components/Sidebar';
 export type { SidebarProps, SidebarItem as SidebarNavItem, SidebarSection } from './components/Sidebar';

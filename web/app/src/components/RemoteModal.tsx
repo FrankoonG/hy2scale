@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import {
-  Modal, Button, Input, PasswordInput, FormGroup, Badge, DetailGrid, Progress, useConfirm, Tabs, TabPanel,
+  Modal, Button, Input, PasswordInput, FormGroup, Badge, DetailGrid, Progress, useConfirm, SegmentedControl, TabPanel,
 } from '@hy2scale/ui';
 import { api as request, getBasePath } from '@/api/client';
 import * as api from '@/api';
@@ -447,14 +447,10 @@ export default function RemoteModal({ open, onClose, chain, targetLabel, animate
       footer={<><span className="spacer" /><Button onClick={onClose}>{t('app.close')}</Button></>}
     >
       <div className="remote" data-testid="remote-modal">
-        <Tabs
-          items={[
-            { key: 'manage', label: t('remote.manage') },
-            { key: 'access', label: t('remote.access'), disabled: !signedIn },
-          ]}
-          activeKey={shown}
-          onChange={(k) => setTab(k as 'manage' | 'access')}
-        />
+        <SegmentedControl value={shown} onChange={setTab} items={[
+          { key: 'manage', label: t('remote.manage'), testId: 'remote-tab-manage' },
+          { key: 'access', label: t('remote.access'), disabled: !signedIn, testId: 'remote-tab-access' },
+        ]} />
         <TabPanel activeKey={shown} keys={['manage', 'access']}>
           {shown === 'manage' ? (
             <div className="remote">

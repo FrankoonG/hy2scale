@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { recentPress } from '../utils/lastPress';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
@@ -224,35 +224,7 @@ function zOf(m: ModalMotion): number {
   return el && el.parentNode ? Array.prototype.indexOf.call(el.parentNode.children, el) : -1;
 }
 
-/**
- * Where the dialogs below it show in place, as part of the page, instead
- * of over it: the content, with the footer's buttons in `footer`. Dialogs
- * opened from inside one are ordinary dialogs again.
- */
-export interface DialogPlace { footer: HTMLElement | null }
-const Place = createContext<DialogPlace | null>(null);
-
-export function InlineDialogs({ footer, children }: { footer: HTMLElement | null; children: ReactNode }) {
-  const value = useMemo(() => ({ footer }), [footer]);
-  return <Place.Provider value={value}>{children}</Place.Provider>;
-}
-
-/** Whether a dialog rendered here shows in place. */
-export const useInlineDialog = () => useContext(Place) !== null;
-
-export function Modal(props: ModalProps) {
-  const place = useContext(Place);
-  if (!place) return <Dialog {...props} />;
-  if (!props.open) return null;
-  return (
-    <Place.Provider value={null}>
-      <div className="hy-inline-dialog">{props.children}</div>
-      {place.footer && props.footer && createPortal(props.footer, place.footer)}
-    </Place.Provider>
-  );
-}
-
-function Dialog({ open, onClose, title, footer, wide, animateFrom, children }: ModalProps) {
+export function Modal({ open, onClose, title, footer, wide, animateFrom, children }: ModalProps) {
   const ref = useRef<ModalMotion | null>(null);
   if (!ref.current) ref.current = new ModalMotion();
   const m = ref.current;

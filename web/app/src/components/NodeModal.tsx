@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import {
-  Modal, Button, Input, PasswordInput, Toggle, Textarea, Select, Tabs,
+  Modal, Button, Input, PasswordInput, Toggle, Textarea, Select, SegmentedControl,
   FormGroup, FormGrid, SortableList, MultiSelect, useToast,
 } from '@hy2scale/ui';
 import * as api from '@/api';
@@ -570,18 +570,13 @@ export default function NodeModal({ open, onClose, editingName, animateFrom, pun
         {/* Addresses: manual rows and/or hole-punched routes */}
         <FormGroup label={t('nodes.addresses')}>
           <>
-            <Tabs
-              variant="underline"
-              activeKey={addrTab}
-              onChange={(k) => setAddrTab(k as 'manual' | 'punch')}
-              items={[
-                { key: 'manual', label: `${t('nodes.addrManual')} (${manualBlank ? 0 : addrItems.length})` },
-                { key: 'punch', label: `${t('nodes.addrPunch')} (${punchSet ? punchBinds.length : 0})` },
-              ]}
-            />
+            <div className="seg-row" style={{ marginBottom: 8 }}><SegmentedControl value={addrTab} onChange={setAddrTab} items={[
+              { key: 'manual', label: t('nodes.addrManual'), count: manualBlank ? 0 : addrItems.length, testId: 'addr-tab-manual' },
+              { key: 'punch', label: t('nodes.addrPunch'), count: punchSet ? punchBinds.length : 0, testId: 'addr-tab-punch' },
+            ]} /></div>
             {addrError && <div className="field-error">{addrError}</div>}
             {addrTab === 'punch' ? (
-              <div data-testid="punch-panel" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+              <div data-testid="punch-panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div className="punch-sub">{t('nodes.punchSignal')}</div>
                 <OrderedList items={punchSignal} onChange={setPunchSignal} options={signalOptions}
                   placeholder={t('nodes.punchSignalHint')} addLabel={t('nodes.punchAddPath')}
