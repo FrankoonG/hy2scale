@@ -6,8 +6,6 @@ import { Card, IconEye, IconPencil, IconPlus, IconTrash, Table, Tooltip, actions
 import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
 import { LiveExitPopover } from '@/components/LiveExitPopover';
 import { usePolicySets } from '@/components/users/userKind';
-import { AreaList } from '@/shell/area';
-import { exitFacet, useFacets } from '@/shell/facets';
 import { usePageFilter } from '@/store/searchScope';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
@@ -25,7 +23,7 @@ import { nextPeerIP } from './wgAddr';
 import { boldMarkup } from '@/utils/richText';
 import { useShareHost } from '@/hooks/useShareHost';
 
-/** Endpoints → WireGuard: server settings and its peers. */
+/** Proxies → WireGuard: server settings and its peers. */
 export default function WireGuardTab() {
   const wgQ = useQuery({ queryKey: ['wireguard'], queryFn: api.getWireGuard });
   return <WireGuardPanels wgQ={wgQ} />;
@@ -49,16 +47,9 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
   const setName = (id: string) => sets.find((s) => s.id === id)?.name || id;
 
   const [q, setQ] = useState('');
-  usePageFilter(q, setQ);
+  usePageFilter(q, setQ, t('proxies.wireguard'));
   const words = q.trim().toLowerCase();
-  const found = words ? peers.filter((p) => [p.name, p.allowed_ips].some((x) => x?.toLowerCase().includes(words))) : peers;
-  const { shown, groups } = useFacets(found, [
-    exitFacet(t('wg.peerExitVia'), found, (p) => {
-      if (p.exit_policy) return [{ key: `set:${p.exit_policy}`, label: setName(p.exit_policy) }];
-      const to = exitViaSortValue(p.exit_via, p.exit_paths);
-      return [to ? { key: `to:${to}`, label: to } : { key: 'direct', label: t('audit.exitKind.direct') }];
-    }),
-  ], t('wg.title'));
+  const shown = words ? peers.filter((p) => [p.name, p.allowed_ips].some((x) => x?.toLowerCase().includes(words))) : peers;
   const selection = useSelection(shown.map((p) => p.name));
   useNavSelect(shown.map((p) => p.name), selection);
   const selected = pickSelected(shown, selection.selected, (p) => p.name);
@@ -117,14 +108,13 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
     ]),
   ];
 
-  usePageActions('endpoints', [
-    { key: 'add', icon: <IconPlus />, label: t('wg.addPeer'), testId: 'wg-add-peer', onClick: (e) => edit.show(null, e) },
+  usePageActions('wireguard', [
+    { key: 'add', wide: true, icon: <IconPlus />, label: t('wg.addPeer'), testId: 'wg-add-peer', onClick: (e) => edit.show(null, e) },
     ...ie.actions,
-  ]);
+  ], true);
 
   return (
     <div className="wg-panels">
-      <AreaList count={shown.length} groups={groups} />
       <WgServerCard wgQ={wgQ} onAddress={onAddress} noActions={selection.count > 0} />
       <SelectionBar count={selection.count} onClear={selection.clear}>
         <BulkButtons selected={selected} onDelete={bulkDelete} />

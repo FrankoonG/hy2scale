@@ -1,11 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { IconDownload, IconRotateCw, IconWrapText, Pager, useStoredState, boolCodec } from '@hy2scale/ui';
+import { IconDownload, IconRotateCw, IconWrapText, Pager, SegmentedControl, Select, useStoredState, boolCodec } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { LogEntry } from '@/api';
 import { useNodeStore } from '@/store/node';
-import { AreaList } from '@/shell/area';
 import { usePageActions } from '@/store/barActions';
 import { usePageFilter } from '@/store/searchScope';
 import { useStorageDialog } from '@/components/StorageCard';
@@ -43,7 +42,8 @@ function highlight(text: string, q: string): ReactNode {
   return out;
 }
 
-export default function LogsPage() {
+/** Settings → Logs: this node's own log lines, following new ones. */
+export default function LogsTab() {
   const { t } = useTranslation();
   const nodeName = useNodeStore((s) => s.node?.name || s.node?.node_id || 'hy2scale');
 
@@ -121,7 +121,7 @@ export default function LogsPage() {
     return { all: live.length, warn: warn + error, error };
   }, [live]);
   const sources = useMemo(() => [...new Set(live.map((e) => e.src).filter(Boolean))].sort(), [live]);
-  usePageFilter(query, setQuery);
+  usePageFilter(query, setQuery, t('settings.logs'));
   const q = query.trim().toLowerCase();
   const shown = useMemo(() => live.filter((e) =>
     (level === 'all' || (level === 'warn' ? e.level !== 'info' : e.level === 'error'))
@@ -154,9 +154,25 @@ export default function LogsPage() {
     if (el && !onLastPage) el.scrollTop = 0;
   }, [curPage, onLastPage]);
 
+  // its lines wrap anew as the width changes (the directory opening beside it)
+  const pinned = useRef(true);
+  pinned.current = follow && onLastPage;
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => { if (pinned.current) el.scrollTop = el.scrollHeight; });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const top = useRef(0);
   const onScroll = () => {
     const el = viewRef.current;
     if (!el) return;
+    const up = el.scrollTop < top.current;
+    top.current = el.scrollTop;
+    // only scrolling up leaves the newest line, not a line wrapped anew
+    if (pinned.current && !up) { atBottom.current = true; return; }
     const bottom = onLastPage && el.scrollHeight - el.scrollTop - el.clientHeight < 24;
     atBottom.current = bottom;
     if (bottom !== follow) setFollow(bottom);
@@ -184,22 +200,21 @@ export default function LogsPage() {
     { key: 'download', icon: <IconDownload />, label: t('logs.download'), testId: 'logs-download', disabled: !shown.length, onClick: download },
     { key: 'wrap', icon: <IconWrapText />, label: t('logs.wrap'), testId: 'logs-wrap', active: wrap, onClick: () => setWrap(!wrap) },
     storage.action,
-  ]);
+  ], true);
   const levels: { key: Level; label: string; count: number }[] = [
     { key: 'all', label: t('logs.all'), count: counts.all },
     { key: 'warn', label: t('logs.warn'), count: counts.warn },
     { key: 'error', label: t('logs.error'), count: counts.error },
   ];
-  const directory = (
-    <AreaList count={shown.length} groups={[
-      { key: 'levels', items: levels.map((l) => ({
-        key: l.key, label: l.label, meta: l.count, active: level === l.key, testId: `logs-level-${l.key}`, onClick: () => setLevel(l.key),
-      })) },
-      // pressing the source shown shows every source again
-      { key: 'sources', label: t('logs.sources'), items: sources.map((x) => ({
-        key: `src:${x}`, label: x, active: src === x, testId: `logs-src-${x}`, onClick: () => setSrc(src === x ? '' : x),
-      })) },
-    ]} />
+  const filters = (
+    <div className="logs-filters">
+      <SegmentedControl value={level} onChange={setLevel} aria-label={t('logs.level')}
+        items={levels.map((l) => ({ key: l.key, label: l.label, count: l.count, testId: `logs-level-${l.key}` }))} />
+      <div className="logs-src-select" data-testid="logs-src">
+        <Select value={src} onChange={(e) => setSrc(e.target.value)}
+          options={[{ value: '', label: t('logs.allSources') }, ...sources.map((x) => ({ value: x, label: x }))]} />
+      </div>
+    </div>
   );
 
   const truncatedHead = live.length > 0 && live[0].seq > 1;
@@ -224,7 +239,7 @@ export default function LogsPage() {
 
   return (
     <div className="hy-page logs-page">
-      {directory}
+      {filters}
       <div className="logs-card">
         <div className="logs-body">
           <div ref={viewRef} className={clsx('logs-view', wrap && 'wrap')} onScroll={onScroll} data-testid="logs-view">

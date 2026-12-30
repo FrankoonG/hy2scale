@@ -520,8 +520,6 @@ export default function OverviewPage() {
     { key: 'wg', label: t('proxies.wireguard'), on: !!wg?.enabled, running: wg?.running, port: portOf(wg?.listen_port), devices: wg?.connected || 0 },
     { key: 'openvpn', label: t('proxies.openvpn'), on: !!ovpn?.enabled, running: ovpn?.running, port: portOf(ovpn?.port), devices: ovpn?.connected || 0 },
   ];
-  // Admin page of a service: WireGuard lives under Endpoints.
-  const svcPage = (key: string) => (key === 'wg' ? '/endpoints' : '/proxies');
   const servicesOn = services.filter((s) => s.on).length;
   const servicesDown = services.filter((s) => s.on && s.running === false);
 
@@ -555,18 +553,20 @@ export default function OverviewPage() {
     return { list, expired, expiring };
   }, [certs]);
 
+  const openCerts = (id?: string) => navigate('/settings', { state: { settingsTab: 'tls', ...(id && { select: id }) } });
+
   // ---- attention ----
-  const issues: { level: 'red' | 'orange'; label: string; count?: number; to: string; state?: NavSelect & { tab?: string } }[] = [];
+  const issues: { level: 'red' | 'orange'; label: string; count?: number; to: string; state?: NavSelect & { tab?: string; settingsTab?: string } }[] = [];
   for (const r of node?.rollback_configs || []) {
-    issues.push({ level: 'orange', label: t('overview.issue.rollbackConfig', { version: r.version, file: r.file }), to: '/logs' });
+    issues.push({ level: 'orange', label: t('overview.issue.rollbackConfig', { version: r.version, file: r.file }), to: '/settings', state: { settingsTab: 'logs' } });
   }
   if (peersOffline.length) issues.push({ level: 'red', label: t('overview.issue.peersOffline'), count: peersOffline.length, to: '/nodes', state: { select: peersOffline.map((p) => p.name) } });
   if (peersBad.length) issues.push({ level: 'orange', label: t('overview.issue.peersIncompat'), count: peersBad.length, to: '/nodes', state: { select: peersBad.map((p) => p.name) } });
-  for (const s of servicesDown) issues.push({ level: 'red', label: t('overview.issue.serviceDown', { name: s.label }), to: svcPage(s.key), state: { tab: s.key } });
+  for (const s of servicesDown) issues.push({ level: 'red', label: t('overview.issue.serviceDown', { name: s.label }), to: '/proxies', state: { tab: s.key } });
   if (!eg4.ok) issues.push({ level: 'orange', label: t('overview.issue.egress', { fam: 'IPv4' }), to: '/interfaces', state: { select: eg4.name } });
   if (!eg6.ok) issues.push({ level: 'orange', label: t('overview.issue.egress', { fam: 'IPv6' }), to: '/interfaces', state: { select: eg6.name } });
-  if (certInfo.expired) issues.push({ level: 'red', label: t('overview.issue.certsExpired'), count: certInfo.expired, to: '/tls', state: { select: certInfo.list.filter((x) => x.days != null && x.days < 0).map((x) => x.c.id) } });
-  if (certInfo.expiring) issues.push({ level: 'orange', label: t('overview.issue.certsExpiring'), count: certInfo.expiring, to: '/tls', state: { select: certInfo.list.filter((x) => x.days != null && x.days >= 0 && x.days <= 30).map((x) => x.c.id) } });
+  if (certInfo.expired) issues.push({ level: 'red', label: t('overview.issue.certsExpired'), count: certInfo.expired, to: '/settings', state: { settingsTab: 'tls', select: certInfo.list.filter((x) => x.days != null && x.days < 0).map((x) => x.c.id) } });
+  if (certInfo.expiring) issues.push({ level: 'orange', label: t('overview.issue.certsExpiring'), count: certInfo.expiring, to: '/settings', state: { settingsTab: 'tls', select: certInfo.list.filter((x) => x.days != null && x.days >= 0 && x.days <= 30).map((x) => x.c.id) } });
   if (userStats.over) issues.push({ level: 'orange', label: t('overview.issue.usersOverQuota'), count: userStats.over, to: '/users', state: { select: userStats.ids.over } });
 
   // ---- sparks ----
@@ -718,7 +718,7 @@ export default function OverviewPage() {
             {services.filter((s) => s.on).map((s) => {
               const dot = s.running === false ? 'bad' : 'ok';
               return (
-                <div key={s.key} className="ov-svc" {...linkProps(() => navigate(svcPage(s.key), { state: { tab: s.key } }))}>
+                <div key={s.key} className="ov-svc" {...linkProps(() => navigate('/proxies', { state: { tab: s.key } }))}>
                   <i className={clsx('ov-dot', dot)} />
                   <span className="ov-svc-name">
                     {s.label}<i className="ov-legend-sq" style={{ color: SVC_COLORS[s.key] }} />
@@ -735,7 +735,7 @@ export default function OverviewPage() {
               <div className="ov-svc-off">
                 <span className="ov-muted">{t('overview.off')}</span>
                 {services.filter((s) => !s.on).map((s) => (
-                  <span key={s.key} className="ov-svc-name" {...linkProps(() => navigate(svcPage(s.key), { state: { tab: s.key } }))}>{s.label}</span>
+                  <span key={s.key} className="ov-svc-name" {...linkProps(() => navigate('/proxies', { state: { tab: s.key } }))}>{s.label}</span>
                 ))}
               </div>
             )}
@@ -831,7 +831,7 @@ export default function OverviewPage() {
 
         {/* Certificates */}
         <Card
-          title={<TitleLink label={t('overview.certs')} onClick={() => navigate('/tls')} />}
+          title={<TitleLink label={t('overview.certs')} onClick={() => openCerts()} />}
           actions={certs.length ? <span className="ov-head-meta">{t('overview.totalOf', { count: certs.length })}</span> : undefined}
         >
           {certInfo.list.length === 0 ? (
@@ -845,7 +845,7 @@ export default function OverviewPage() {
             ]} />
             <div className="hy-kv">
               {certInfo.list.slice(0, 5).map(({ c, days }) => (
-                <KV key={c.id} label={<span className="ov-ellipsis">{c.name || c.id}{c.is_ca && <span className="ov-tag">CA</span>}</span>} onClick={() => navigate('/tls', { state: { select: c.id } })}>
+                <KV key={c.id} label={<span className="ov-ellipsis">{c.name || c.id}{c.is_ca && <span className="ov-tag">CA</span>}</span>} onClick={() => openCerts(c.id)}>
                   {days != null && days < 0
                     ? <Badge variant="red">{t('overview.expired')}</Badge>
                     : days != null && days <= 30
@@ -854,7 +854,7 @@ export default function OverviewPage() {
                 </KV>
               ))}
               {certInfo.list.length > 5 && (
-                <div className="ov-more" {...linkProps(() => navigate('/tls'))}>{t('overview.more', { count: certInfo.list.length - 5 })}</div>
+                <div className="ov-more" {...linkProps(() => openCerts())}>{t('overview.more', { count: certInfo.list.length - 5 })}</div>
               )}
             </div>
             </>

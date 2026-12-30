@@ -13,15 +13,18 @@ import NodesPage from '@/pages/NodesPage';
 import InterfacesPage from '@/pages/InterfacesPage';
 import UsersPage from '@/pages/UsersPage';
 import ProxiesPage from '@/pages/ProxiesPage';
-import EndpointsPage from '@/pages/EndpointsPage';
 import RulesPage from '@/pages/RulesPage';
-import TLSPage from '@/pages/TLSPage';
 import SettingsPage from '@/pages/SettingsPage';
-import LogsPage from '@/pages/LogsPage';
 import ToolsPage from '@/pages/ToolsPage';
 import AuditPage from '@/pages/AuditPage';
 import FeatureGate from '@/components/FeatureGate';
 import PageBoundary from '@/components/PageBoundary';
+
+/** A page that is a sub-page now: its old address, and what it was asked for, still work. */
+function Moved({ to, state }: { to: string; state: Record<string, string> }) {
+  const location = useLocation();
+  return <Navigate to={to} replace state={{ ...(location.state as object | null), ...state }} />;
+}
 
 function AuthenticatedRoutes() {
   const setNode = useNodeStore((s) => s.setNode);
@@ -91,12 +94,12 @@ function AuthenticatedRoutes() {
           <Route path="/interfaces" element={<InterfacesPage />} />
           <Route path="/users" element={<UsersPage />} />
           <Route path="/proxies" element={<ProxiesPage />} />
-          <Route path="/endpoints" element={<EndpointsPage />} />
+          <Route path="/endpoints" element={<Moved to="/proxies" state={{ tab: 'wg' }} />} />
           <Route path="/rules" element={<RulesPage />} />
-          <Route path="/tls" element={<TLSPage />} />
+          <Route path="/tls" element={<Moved to="/settings" state={{ settingsTab: 'tls' }} />} />
           <Route path="/tools" element={<ToolsPage />} />
           <Route path="/audit" element={<FeatureGate feature="audit"><AuditPage /></FeatureGate>} />
-          <Route path="/logs" element={<FeatureGate feature="logs"><LogsPage /></FeatureGate>} />
+          <Route path="/logs" element={<Moved to="/settings" state={{ settingsTab: 'logs' }} />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/overview" replace />} />
         </Routes>

@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { motion } from 'framer-motion';
-import { IconConditionSet, IconPolicySet, IconSearch } from '@hy2scale/ui';
+import { IconConditionSet, IconPlug, IconPolicySet, IconSearch, IconShieldCheck } from '@hy2scale/ui';
 import * as api from '@/api';
 import { getMeshNetworks } from '@/api/mesh';
 import { getPolicy } from '@/api/policy';
@@ -18,11 +18,11 @@ interface Item { key: string; group: string; label: ReactNode; sub?: ReactNode; 
 
 const MAX = 40;
 const FRESH = { staleTime: 30_000, retry: false } as const;
-const PROXIES = ['hy2', 'socks5', 'http', 'ss', 'trojan', 'l2tp', 'ikev2', 'openvpn'];
+const PROXIES = ['hy2', 'socks5', 'http', 'ss', 'trojan', 'l2tp', 'ikev2', 'openvpn', 'wg'];
 const TOOLS = ['ping', 'mtr', 'speed', 'terminal'];
 const SETTINGS: [string, string][] = [
   ['network', 'settings.network'], ['dns', 'settings.dnsTab'], ['public', 'settings.publicTab'], ['nested', 'settings.nestedTab'], ['web', 'settings.web'],
-  ['account', 'settings.account'], ['upgrade', 'settings.upgrade'], ['maintenance', 'settings.maintenance'], ['about', 'settings.about'],
+  ['account', 'settings.account'], ['tls', 'settings.tls'], ['logs', 'settings.logs'], ['upgrade', 'settings.upgrade'], ['maintenance', 'settings.maintenance'], ['about', 'settings.about'],
 ];
 
 /**
@@ -37,7 +37,7 @@ export default function SearchPalette({ page, onClose }: { page: string; onClose
   const navigate = useNavigate();
   const results = useSearchScope((x) => x.results);
   const filter = useSearchScope((x) => x.filter);
-  const pageName = t(`nav.${page}`);
+  const pageName = filter?.name ?? t(`nav.${page}`);
   const [scoped, setScoped] = useState(!!results || !!filter);
   const filters = scoped && !!filter;
   const [q, setQ] = useState(() => filter?.query ?? '');
@@ -63,8 +63,8 @@ export default function SearchPalette({ page, onClose }: { page: string; onClose
     const go = (key: string, state?: unknown) => () => { onClose(); navigate(navPath(key), state ? { state } : undefined); };
     const icon = (key: string) => { const Icon = navIcons[key]; return <Icon size={14} />; };
     const out: Item[] = [];
-    const add = (key: string, id: string, label: string, state: unknown, more: { sub?: string; icon?: ReactNode } = {}) => out.push({
-      key: `${key}:${id}`, group: t(`nav.${key}`), label, sub: more.sub, text: [label, more.sub].filter(Boolean).join(' '), icon: more.icon ?? icon(key), run: go(key, state),
+    const add = (key: string, id: string, label: string, state: unknown, more: { sub?: string; icon?: ReactNode; group?: string } = {}) => out.push({
+      key: `${key}:${id}`, group: more.group ?? t(`nav.${key}`), label, sub: more.sub, text: [label, more.sub].filter(Boolean).join(' '), icon: more.icon ?? icon(key), run: go(key, state),
     });
     for (const k of navKeys) out.push({ key: `page:${k}`, group: t('search.pages'), label: t(`nav.${k}`), text: t(`nav.${k}`), icon: icon(k), run: go(k) });
     if (node) add('nodes', SELF_KEY, node.name || node.node_id, { select: SELF_KEY });
@@ -79,9 +79,9 @@ export default function SearchPalette({ page, onClose }: { page: string; onClose
     for (const s of policy?.policies || []) add('rules', s.id, s.name, { openSet: s.id }, { sub: t('policy.kindPolicy'), icon: <IconPolicySet size={14} /> });
     for (const s of policy?.conditions || []) add('rules', s.id, s.name, { openSet: s.id }, { sub: t('policy.kindCondition'), icon: <IconConditionSet size={14} /> });
     for (const u of users || []) add('users', u.id, u.username, { open: u.id });
-    for (const k of PROXIES) add('proxies', k, t(`proxies.${k}`), { tab: k });
-    for (const p of wg?.peers || []) add('endpoints', p.name, p.name, { select: p.name });
-    for (const c of certs || []) add('tls', c.id, c.name || c.id, { open: c.id });
+    for (const k of PROXIES) add('proxies', k, t(k === 'wg' ? 'proxies.wireguard' : `proxies.${k}`), { tab: k });
+    for (const p of wg?.peers || []) add('proxies', `wg/${p.name}`, p.name, { tab: 'wg', select: p.name }, { group: t('proxies.wireguard'), icon: <IconPlug size={14} /> });
+    for (const c of certs || []) add('settings', `tls/${c.id}`, c.name || c.id, { settingsTab: 'tls', open: c.id }, { group: t('settings.tls'), icon: <IconShieldCheck size={14} /> });
     for (const k of TOOLS) add('tools', k, t(`tools.${k}`), { tab: k });
     for (const [k, label] of SETTINGS) add('settings', k, t(label), { settingsTab: k });
     return out;

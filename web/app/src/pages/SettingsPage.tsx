@@ -18,8 +18,11 @@ import AccountTab from './settings/AccountTab';
 import UpgradeTab from './settings/UpgradeTab';
 import MaintenanceTab from './settings/MaintenanceTab';
 import AboutTab from './settings/AboutTab';
+import TlsTab from './settings/TlsTab';
+import LogsTab from './settings/LogsTab';
+import FeatureGate from '@/components/FeatureGate';
 
-type SettingsTab = 'network' | 'dns' | 'public' | 'nested' | 'web' | 'account' | 'upgrade' | 'maintenance' | 'about';
+type SettingsTab = 'network' | 'dns' | 'public' | 'nested' | 'web' | 'account' | 'tls' | 'logs' | 'upgrade' | 'maintenance' | 'about';
 
 export default function SettingsPage() {
   const { t } = useTranslation();
@@ -38,19 +41,26 @@ export default function SettingsPage() {
   const web = useWebForm(settingsQ);
   const pw = usePasswordForm();
 
-  // One list for the directory and the panel: the slide direction follows it.
-  const pages: [SettingsTab, string][] = [
-    ['network', t('settings.network')],
-    ['dns', t('settings.dnsTab')],
-    ['public', t('settings.publicTab')],
-    ['nested', t('settings.nestedTab')],
-    ['web', t('settings.web')],
-    ['account', t('settings.account')],
-    ['upgrade', t('settings.upgrade')],
-    ['maintenance', t('settings.maintenance')],
-    ['about', t('settings.about')],
+  // The sub-pages under their headings; the panel slides by their order.
+  const groups: { key: string; label: string; pages: [SettingsTab, string][] }[] = [
+    { key: 'node', label: t('settings.groupNode'), pages: [
+      ['network', t('settings.network')],
+      ['dns', t('settings.dnsTab')],
+      ['public', t('settings.publicTab')],
+      ['nested', t('settings.nestedTab')],
+    ] },
+    { key: 'access', label: t('settings.groupAccess'), pages: [
+      ['web', t('settings.web')],
+      ['account', t('settings.account')],
+      ['tls', t('settings.tls')],
+    ] },
+    { key: 'system', label: t('settings.groupSystem'), pages: [
+      ['logs', t('settings.logs')],
+      ['upgrade', t('settings.upgrade')],
+      ['maintenance', t('settings.maintenance')],
+      ['about', t('settings.about')],
+    ] },
   ];
-  const tabs = pages.map(([key, label]) => ({ key, label, disabled: forcePasswordChange && key !== 'account' }));
 
   const panel = () => {
     switch (activeTab) {
@@ -60,6 +70,8 @@ export default function SettingsPage() {
       case 'nested': return <NestedTab sys={sys} />;
       case 'web': return <WebTab web={web} />;
       case 'account': return <AccountTab pw={pw} forcePasswordChange={forcePasswordChange} />;
+      case 'tls': return <TlsTab />;
+      case 'logs': return <FeatureGate feature="logs"><LogsTab /></FeatureGate>;
       case 'upgrade': return <UpgradeTab sys={sys} settings={settingsQ.data} />;
       case 'maintenance': return <MaintenanceTab />;
       case 'about': return <AboutTab />;
@@ -82,12 +94,12 @@ export default function SettingsPage() {
 
   return (
     <div className="hy-page">
-      <AreaList groups={[{ key: 'tabs', items: tabs.map((x) => ({
-        key: x.key, label: x.label, active: x.key === activeTab, disabled: x.disabled, testId: `settings-${x.key}`,
-        onClick: () => setTab(x.key),
-      })) }]} />
+      <AreaList groups={groups.map((g) => ({ key: g.key, label: g.label, items: g.pages.map(([key, label]) => ({
+        key, label, active: key === activeTab, disabled: forcePasswordChange && key !== 'account', testId: `settings-${key}`,
+        onClick: () => setTab(key),
+      })) }))} />
       {actions}
-      <TabPanel fill axis="y" activeKey={activeTab} keys={tabs.map((tb) => tb.key)}>
+      <TabPanel fill axis="y" activeKey={activeTab} keys={groups.flatMap((g) => g.pages.map(([key]) => key))}>
         {panel()}
       </TabPanel>
     </div>

@@ -115,7 +115,8 @@ export function AreaList({ count, groups, empty, selection }: { count?: number; 
   const parent = shown.length === 1 ? shown[0].parent : undefined;
   useEffect(() => { useCrumbs.getState().set({ count, current, parent }); }, [count, current, parent]);
   useEffect(() => () => useCrumbs.getState().set(null), []);
-  const actions = useBarActions((x) => x.actions);
+  const own = useBarActions();
+  const actions = own.sub ? [] : own.actions;
   // the search on this page finds what is listed here
   useScopeResults((q) => groups.flatMap((g) => g.items.filter((it) => it.key !== 'all' && it.check === undefined && it.onClick && !it.disabled
     && [it.label, it.parent, g.label].some((x) => x?.toLowerCase().includes(q))).map((it) => ({

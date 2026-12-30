@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
+import { Button, HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
 import ThemeMenu from '@/components/ThemeMenu';
 import UserMenu from '@/components/UserMenu';
 import { offProps, useBarActions } from '@/store/barActions';
@@ -13,7 +13,7 @@ const PLACE = 32;
  * The bar over the content: the path (the page, then what its directory
  * shows), and at the right the content's own actions. While the directory
  * is not on screen the page's actions come here too, an icon each; those
- * without room fold into a "more" menu. The theme and the account end it.
+ * without room fold into a "more" menu. A sub-page's are always here. The theme and the account end it.
  */
 export default function ContentBar({ title, listShown, narrow, onMenu, search }: {
   title: string;
@@ -31,7 +31,8 @@ export default function ContentBar({ title, listShown, narrow, onMenu, search }:
   const hasList = useColumn((x) => x.lists > 0);
   const setDrawer = useColumn((x) => x.setDrawer);
   const all = useBarActions((x) => x.actions);
-  const actions = listShown ? [] : all;
+  const sub = useBarActions((x) => x.sub);
+  const actions = listShown && !sub ? [] : all;
 
   const bar = useRef<HTMLDivElement>(null);
   const fill = useRef<HTMLSpanElement>(null);
@@ -58,7 +59,9 @@ export default function ContentBar({ title, listShown, narrow, onMenu, search }:
   const shown = loose.length > room ? loose.slice(0, room - 1) : loose;
   const extra = loose.slice(shown.length);
 
-  const icon = (a: (typeof actions)[number]) => (
+  const icon = (a: (typeof actions)[number]) => (sub && a.wide && !narrow) ? (
+    <Button key={a.id} size="sm" icon={a.icon} disabled={a.disabled} onClick={a.onClick} data-testid={a.testId}>{a.label}</Button>
+  ) : (
     <HoverTip key={a.id} label={a.hover ?? a.label}>
       <button type="button" className={clsx('con-icon', a.active && 'active', a.danger && 'danger')} {...offProps(a)}
         aria-label={a.label} onClick={(e) => { if (!a.disabled) a.onClick(e); }} data-testid={a.testId}>{a.icon}</button>

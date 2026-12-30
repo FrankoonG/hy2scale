@@ -12,7 +12,12 @@ export interface ScopeItem {
 }
 
 /** A page's own filter: the search field shows its words, typing drives it. */
-export interface PageFilter { query: string; setQuery: (q: string) => void }
+export interface PageFilter {
+  query: string;
+  setQuery: (q: string) => void;
+  /** what is filtered, when it is a sub-page's list and not the page */
+  name?: string;
+}
 
 interface State {
   /** what the page's directory lists, narrowed by the words typed */
@@ -39,11 +44,11 @@ export function useScopeResults(results: (q: string) => ScopeItem[]) {
 }
 
 /** Lets the search field filter the page while it is shown. */
-export function usePageFilter(query: string, setQuery: (q: string) => void) {
+export function usePageFilter(query: string, setQuery: (q: string) => void, name?: string) {
   const latest = useRef(setQuery);
   latest.current = setQuery;
   useEffect(() => {
-    useSearchScope.setState({ filter: { query, setQuery: (q) => latest.current(q) } });
-  }, [query]);
+    useSearchScope.setState({ filter: { query, setQuery: (q) => latest.current(q), name } });
+  }, [query, name]);
   useEffect(() => () => useSearchScope.setState({ filter: null }), []);
 }
