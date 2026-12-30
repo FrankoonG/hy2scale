@@ -14,8 +14,8 @@ import (
 // rule group, policy.DefaultGroup for the default one; "" is none. Before
 // 1.5.0 those fields named a policy set.
 
-// migrateBackup: the config as it was before MigrateGroups changed it, for
-// going back to an older version.
+// migrateBackup: the config as it was before the start that ran
+// MigrateGroups changed anything in it, for going back to an older version.
 const migrateBackup = ".before-rule-groups"
 
 // entryRefs calls fn with every field of c that refers to a rule group (a
@@ -184,18 +184,29 @@ func groupName(taken map[string]bool, name string) string {
 	return n
 }
 
-// migrateGroups runs MigrateGroups on the node's config, keeping the file as
-// it was when that changes more than the mark.
-func (a *App) migrateGroups() {
+// beforeGroups is the config file while it has yet to go through
+// MigrateGroups (nil = it has, or there is no file).
+func (a *App) beforeGroups() []byte {
+	if a.store.path == "" || a.store.Get().PolicyGrouped {
+		return nil
+	}
+	data, err := os.ReadFile(a.store.path)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// migrateGroups runs MigrateGroups on the node's config, and keeps the file
+// as it was (before) when that changes more than the mark.
+func (a *App) migrateGroups(before []byte) {
 	cfg := a.store.Get()
 	if cfg.PolicyGrouped {
 		return
 	}
-	if probe := cfg; MigrateGroups(&probe) && a.store.path != "" {
-		if data, err := os.ReadFile(a.store.path); err == nil {
-			if err := os.WriteFile(a.store.path+migrateBackup, data, 0600); err != nil {
-				log.Printf("[policy] config not backed up before the change to rule groups: %v", err)
-			}
+	if probe := cfg; MigrateGroups(&probe) && before != nil {
+		if err := os.WriteFile(a.store.path+migrateBackup, before, 0600); err != nil {
+			log.Printf("[policy] config not backed up before the change to rule groups: %v", err)
 		}
 	}
 	if err := a.store.Update(func(c *Config) { MigrateGroups(c) }); err != nil {

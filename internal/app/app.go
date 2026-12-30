@@ -399,6 +399,7 @@ func New(dataDir string) (*App, error) {
 		proxyHandles: make(map[string]*proxyHandle),
 		Sessions:     NewSessionManager(),
 	}
+	before := a.beforeGroups() // the file as an older version left it
 	if c := a.store.Get(); len(c.GraphLayout) > 0 {
 		if err := a.store.Update(func(c *Config) { MigrateGraphLayout(c) }); err != nil {
 			log.Printf("[graph] layout migration not persisted: %v", err)
@@ -420,7 +421,7 @@ func New(dataDir string) (*App, error) {
 			log.Printf("[users] exit kind migration not persisted: %v", err)
 		}
 	}
-	a.migrateGroups() // after the kinds: their rows refer to groups
+	a.migrateGroups(before) // after the kinds: their rows refer to groups
 	userEntry = a.rowLabel
 	a.acc = newAccessState()
 	a.node.SetRestrictedDial(a.restrictedDial)
