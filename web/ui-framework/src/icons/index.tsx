@@ -111,8 +111,8 @@ export const IconMenu = icon('menu', <>
 </>);
 
 // ---- account / preferences ----
-export const IconCircleUser = icon('circle-user', <>
-  <circle cx="12" cy="12" r="10" /><circle cx="12" cy="10" r="3" /><path d="M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662" />
+export const IconIdCard = icon('id-card', <>
+  <path d="M13 19a4 4 0 0 0-8 0" /><path d="M16 10h2" /><path d="M16 14h2" /><circle cx="9" cy="12" r="3" /><rect x="2" y="5" width="20" height="14" rx="2" />
 </>);
 export const IconLanguages = icon('languages', <>
   <path d="m5 8 6 6" /><path d="m4 14 6-6 2-3" /><path d="M2 5h12" /><path d="M7 2h1" />

@@ -1,6 +1,6 @@
 import {
   type IconComponent,
-  IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconCircleUser, IconServer, IconPlug,
+  IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconIdCard, IconServer, IconPlug,
   IconShieldCheck, IconScrollText, IconSettings, IconWrench, IconClipboardList,
 } from '@hy2scale/ui';
 
@@ -11,7 +11,7 @@ export const navIcons: Record<string, IconComponent> = {
   members: IconUsers,              // member networks (as in the client)
   interfaces: IconEthernetPort,    // network interfaces
   rules: IconSplit,                // traffic split by IP / domain
-  users: IconCircleUser,           // sign-in accounts
+  users: IconIdCard,               // sign-in accounts
   proxies: IconServer,             // inbound proxy / VPN services
   endpoints: IconPlug,             // WireGuard endpoints
   tls: IconShieldCheck,            // certificates
