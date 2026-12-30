@@ -41,7 +41,7 @@ type UserConfig struct {
 	// ExitExpand: a bare node name in the exit paths also takes the routes
 	// to it through one other node (nil = only when it is the only path)
 	ExitExpand *bool `yaml:"exit_expand,omitempty" json:"exit_expand,omitempty"`
-	// ExitPolicy: a policy set id; when set, the exit fields above are
+	// ExitPolicy: a rule group id; when set, the exit fields above are
 	// ignored and the user's flows enter that set (core/policy).
 	ExitPolicy   string `yaml:"exit_policy,omitempty" json:"exit_policy"`
 	TrafficLimit int64  `yaml:"traffic_limit" json:"traffic_limit"` // bytes, 0=unlimited
@@ -97,10 +97,10 @@ type UserConfig struct {
 	Sub *UserSub `yaml:"sub,omitempty" json:"sub"`
 
 	// ExitKind: "group" (the exit fields above; "" = group), "policy"
-	// (Rows, each signing in to its own policy set) or "access" (node
+	// (Rows, each signing in to its own rule group) or "access" (node
 	// access: hy2 only, direct here, the node that signs in picks its own
 	// paths) — user_creds.go. Rows are shared between holders; RowPolicy
-	// (row id → policy set id, "" = off here) is this node's own.
+	// (row id → rule group id, "" = off here) is this node's own.
 	ExitKind  string            `yaml:"exit_kind,omitempty" json:"exit_kind"`
 	Rows      []UserRow         `yaml:"rows,omitempty" json:"rows"`
 	RowPolicy map[string]string `yaml:"row_policy,omitempty" json:"row_policy"`
@@ -159,7 +159,7 @@ type ProxyConfig struct {
 	// ExitExpand: a bare node name in the exit paths also takes the routes
 	// to it through one other node (nil = only when it is the only path)
 	ExitExpand *bool `yaml:"exit_expand,omitempty" json:"exit_expand,omitempty"`
-	// ExitPolicy: a policy set id (overrides the exit fields).
+	// ExitPolicy: a rule group id (overrides the exit fields).
 	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"`
 }
 

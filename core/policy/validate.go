@@ -345,13 +345,16 @@ func (c *Config) callPath(from, target string, seen map[string]bool) []string {
 	return nil
 }
 
-// CheckSettings validates max_depth, direct and system.
+// CheckSettings validates max_depth, direct, direct_group and system.
 func CheckSettings(cfg *Config) error {
 	if cfg.MaxDepth != 0 && (cfg.MaxDepth < MinMaxDepth || cfg.MaxDepth > MaxMaxDepth) {
 		return errAt("max_depth", "must be %d-%d", MinMaxDepth, MaxMaxDepth)
 	}
 	if cfg.Direct != "" && cfg.policySet(cfg.Direct) == nil {
 		return errAt("direct", "unknown policy set %q", cfg.Direct)
+	}
+	if e := cfg.checkDirectGroup(); e != nil {
+		return e
 	}
 	for _, s := range []struct {
 		path, v string
@@ -376,11 +379,24 @@ func CheckSettings(cfg *Config) error {
 }
 
 // Validate checks the whole block (paths prefixed conditions[i] /
-// policies[i]); duplicate set ids are refused.
+// policies[i], and groups[i] for the sets of a group); duplicate set ids in
+// a group are refused, and duplicate group ids. Sets that cannot be used
+// (CheckSets) are not an error.
 func (c *Config) Validate() error {
 	if err := CheckSettings(c); err != nil {
 		return err
 	}
+	if e := c.checkSets(); e != nil {
+		return e
+	}
+	if e := c.checkGroups(); e != nil {
+		return e
+	}
+	return nil
+}
+
+// checkSets validates the sets of the default group.
+func (c *Config) checkSets() *Error {
 	seen := map[string]bool{}
 	for i := range c.Conditions {
 		cs := &c.Conditions[i]
@@ -415,6 +431,17 @@ func (c *Config) Normalize() {
 	if c.Policies == nil {
 		c.Policies = []PolicySet{}
 	}
+	for i := range c.Groups {
+		g := &c.Groups[i]
+		if g.Conditions == nil {
+			g.Conditions = []ConditionSet{}
+		}
+		if g.Policies == nil {
+			g.Policies = []PolicySet{}
+		}
+		fillRules(g.Conditions)
+		fillRules(g.Policies)
+	}
 	if c.System.Local.OnStop == "" {
 		c.System.Local.OnStop = OnStopOpen
 	}
@@ -427,14 +454,14 @@ func (c *Config) Normalize() {
 	if c.System.Forward.Sources == nil {
 		c.System.Forward.Sources = []string{}
 	}
-	for i := range c.Conditions {
-		if c.Conditions[i].Rules == nil {
-			c.Conditions[i].Rules = []Rule{}
-		}
-	}
-	for i := range c.Policies {
-		if c.Policies[i].Rules == nil {
-			c.Policies[i].Rules = []Rule{}
+	fillRules(c.Conditions)
+	fillRules(c.Policies)
+}
+
+func fillRules(sets []Set) {
+	for i := range sets {
+		if sets[i].Rules == nil {
+			sets[i].Rules = []Rule{}
 		}
 	}
 }
@@ -446,9 +473,9 @@ type Ref struct {
 	Name string `json:"name"`
 }
 
-// InternalRefs: the references to set id from within the block (policy
-// rules calling it, condition sets / policy rules referencing it, the
-// direct entry).
+// InternalRefs: the references to set id from within the block's own sets
+// (a group's: c.Group) — policy rules calling it, condition sets / policy
+// rules referencing it, being the primary set ("direct").
 func (c *Config) InternalRefs(id string) []Ref {
 	var out []Ref
 	if c.Direct == id && id != "" {

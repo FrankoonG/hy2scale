@@ -101,7 +101,7 @@ type ProxyLink struct {
 	Name  string `json:"name"`
 	Host  string `json:"host"`
 	LAN   bool   `json:"lan,omitempty"`
-	Label string `json:"label,omitempty"` // the row's policy set (policy kind)
+	Label string `json:"label,omitempty"` // the row's rule group (policy kind)
 	URL   string `json:"url"`
 	clash []kv
 }
@@ -214,14 +214,14 @@ func (ep Endpoint) sniFor(host string) string {
 }
 
 // Entrance: how clients reach a node — its public host, LAN addresses,
-// the protocols it serves and (for one user) the policy set of each row
+// the protocols it serves and (for one user) the rule group of each row
 // there. Shared users' holders publish theirs (shared_users.go).
 type Entrance struct {
 	Node string     `json:"node"`
 	Host string     `json:"host,omitempty"`
 	LAN  []string   `json:"lan,omitempty"`
 	Eps  []Endpoint `json:"eps,omitempty"`
-	// Rows: a policy-kind user's rows usable here → the policy set's name.
+	// Rows: a policy-kind user's rows usable here → the rule group's name.
 	Rows map[string]string `json:"rows,omitempty"`
 }
 
@@ -319,12 +319,8 @@ func (a *App) LocalEntrance(u *UserConfig, fallback string) Entrance {
 			if id == "" || pol == nil {
 				continue
 			}
-			if ps := pol.PolicySetByID(id); ps != nil {
-				name := ps.Name
-				if name == "" {
-					name = id
-				}
-				e.Rows[r.ID] = name
+			if pol.HasGroup(id) {
+				e.Rows[r.ID] = groupLabel(pol, id)
 			}
 		}
 	}
@@ -436,7 +432,7 @@ type LinkOptions struct {
 // EntranceLinks: the links of user u at entrance e: each of its passwords
 // usable there (a policy-kind user's rows set there, else the main
 // password) on each protocol, public host first, then the LAN addresses.
-// Names: "<user> [<node>] [<policy set>] <proto> [LAN <ip>]".
+// Names: "<user> [<node>] [<rule group>] <proto> [LAN <ip>]".
 func EntranceLinks(e Entrance, u *UserConfig, opt LinkOptions) []ProxyLink {
 	protos := opt.Protocols
 	if protos == nil {

@@ -148,7 +148,7 @@ func (a *App) ResolveViaExit(ctx context.Context, name, exitVia string) ([]strin
 }
 
 // MsessLive: the live quality / aggregate sessions of a user (optionally
-// only those that entered policy set set), of a WireGuard peer, or (direct)
+// only those that entered rule group set), of a WireGuard peer, or (direct)
 // of the flows with no exit selection of their own — this host's, forwarded,
 // relayed and node-access traffic, which the direct entry decides — grouped
 // by exit group. An owner's own exit group with no live session is still

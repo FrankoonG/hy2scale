@@ -106,8 +106,8 @@ func (a *App) rowLabel(name, row string) string {
 	idx := u.RowIndex(row)
 	label := fmt.Sprintf("#%d", idx)
 	if p := a.store.Get().Policy; p != nil {
-		if ps := p.PolicySetByID(u.RowPolicy[row]); ps != nil && ps.Name != "" {
-			label += " " + ps.Name
+		if id := u.RowPolicy[row]; p.HasGroup(id) {
+			label += " " + groupLabel(p, id)
 		}
 	}
 	return label

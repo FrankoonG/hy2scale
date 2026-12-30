@@ -50,7 +50,7 @@ type IKEv2Config struct {
 	DefaultExit       string   `yaml:"default_exit" json:"default_exit"`                                 // exit_via when user mode off
 	DefaultExitPaths  []string `yaml:"default_exit_paths,omitempty" json:"default_exit_paths,omitempty"` // quality / aggregate candidates
 	DefaultExitMode   string   `yaml:"default_exit_mode,omitempty" json:"default_exit_mode,omitempty"`   // ""|"quality"|"aggregate"
-	DefaultExitPolicy string   `yaml:"default_exit_policy,omitempty" json:"default_exit_policy"`         // a policy set id (overrides default_exit*)
+	DefaultExitPolicy string   `yaml:"default_exit_policy,omitempty" json:"default_exit_policy"`         // a rule group id (overrides default_exit*)
 	// DefaultExitQuality: quality mode's own settings (nil = automatic)
 	DefaultExitQuality *policy.Quality `yaml:"default_exit_quality,omitempty" json:"default_exit_quality,omitempty"`
 	// DefaultExitIface: the exit node's interface ("" = its own choice)

@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"log"
 	"net/netip"
 	"sort"
@@ -105,6 +104,12 @@ func clonePolicy(p *policy.Config) *policy.Config {
 	c := *p
 	c.Conditions = append([]policy.ConditionSet(nil), p.Conditions...)
 	c.Policies = append([]policy.PolicySet(nil), p.Policies...)
+	c.Groups = append([]policy.Group(nil), p.Groups...)
+	for i := range c.Groups {
+		g := &c.Groups[i]
+		g.Conditions = append([]policy.ConditionSet(nil), g.Conditions...)
+		g.Policies = append([]policy.PolicySet(nil), g.Policies...)
+	}
 	c.System.Forward.Interfaces = append([]string{}, p.System.Forward.Interfaces...)
 	c.System.Forward.Sources = append([]string{}, p.System.Forward.Sources...)
 	c.Normalize()
@@ -133,19 +138,30 @@ func (a *App) updatePolicy(fn func(p *policy.Config) error) error {
 
 // PolicySettings is the body of PUT /api/policy/settings (nil = keep).
 type PolicySettings struct {
-	MaxDepth *int           `json:"max_depth"`
-	Direct   *string        `json:"direct"`
-	System   *policy.System `json:"system"`
+	MaxDepth *int    `json:"max_depth"`
+	Direct   *string `json:"direct"` // the default group's primary policy set
+	// DirectGroup: the rule group flows without an exit of their own enter
+	DirectGroup *string        `json:"direct_group"`
+	System      *policy.System `json:"system"`
 }
 
 // UpdatePolicySettings applies a partial settings change.
 func (a *App) UpdatePolicySettings(s PolicySettings) error {
 	return a.updatePolicy(func(p *policy.Config) error {
 		if s.MaxDepth != nil {
-			p.MaxDepth = *s.MaxDepth
+			old := p.EffectiveMaxDepth()
+			if p.MaxDepth = *s.MaxDepth; p.EffectiveMaxDepth() != old {
+				p.KeepRunning = false
+				for i := range p.Groups {
+					p.Groups[i].KeepRunning = false
+				}
+			}
 		}
-		if s.Direct != nil {
-			p.Direct = *s.Direct
+		if s.Direct != nil && *s.Direct != p.Direct {
+			p.Direct, p.KeepRunning = *s.Direct, false
+		}
+		if s.DirectGroup != nil {
+			p.DirectGroup = *s.DirectGroup
 		}
 		if s.System != nil {
 			p.System = *s.System
@@ -160,13 +176,14 @@ func (a *App) DismissPolicyNotice() error {
 	return a.updatePolicy(func(p *policy.Config) error { p.MigratedNotice = false; return nil })
 }
 
-// PutConditionSet creates (id "") or replaces a condition set.
-func (a *App) PutConditionSet(id string, cs policy.ConditionSet) (policy.ConditionSet, error) {
+// PutConditionSet creates (id "") or replaces a condition set of a rule
+// group ("" = the default group).
+func (a *App) PutConditionSet(group, id string, cs policy.ConditionSet) (policy.ConditionSet, error) {
 	if cs.Rules == nil {
 		cs.Rules = []policy.Rule{}
 	}
 	policy.FillRuleIDs(&cs)
-	err := a.updatePolicy(func(p *policy.Config) error {
+	err := a.updateGroup(group, func(p *policy.Config) error {
 		if id == "" {
 			cs.ID = policy.NewID("cs_")
 			p.Conditions = append(p.Conditions, cs)
@@ -183,30 +200,36 @@ func (a *App) PutConditionSet(id string, cs policy.ConditionSet) (policy.Conditi
 	return cs, err
 }
 
-// PutPolicySet creates (id "") or replaces a policy set; warnings describe
-// call cycles through it.
-func (a *App) PutPolicySet(id string, ps policy.PolicySet) (policy.PolicySet, []string, error) {
+// cleanEnds checks the exit modes of a policy set's ends and drops the
+// settings a mode does not use.
+func cleanEnds(ps *policy.PolicySet) (err *policy.Error) {
+	ps.WalkEnds(func(t *policy.Terminal, path string) {
+		if t.Type != policy.TermExit || err != nil {
+			return
+		}
+		m, e := SanitizeExitMode(t.Paths, t.Mode)
+		if e != nil {
+			err = &policy.Error{Path: path + ".mode", Msg: e.Error()}
+			return
+		}
+		t.Mode = m
+		t.Quality = t.Quality.ForMode(m)
+	})
+	return err
+}
+
+// PutPolicySet creates (id "") or replaces a policy set of a rule group (""
+// = the default group); warnings describe call cycles through it.
+func (a *App) PutPolicySet(group, id string, ps policy.PolicySet) (policy.PolicySet, []string, error) {
 	if ps.Rules == nil {
 		ps.Rules = []policy.Rule{}
 	}
 	policy.FillRuleIDs(&ps)
-	var modeErr error
-	ps.WalkEnds(func(t *policy.Terminal, path string) {
-		if t.Type != policy.TermExit || modeErr != nil {
-			return
-		}
-		if m, err := SanitizeExitMode(t.Paths, t.Mode); err != nil {
-			modeErr = &policy.Error{Path: path + ".mode", Msg: err.Error()}
-		} else {
-			t.Mode = m
-			t.Quality = t.Quality.ForMode(m)
-		}
-	})
-	if modeErr != nil {
-		return ps, nil, modeErr
+	if err := cleanEnds(&ps); err != nil {
+		return ps, nil, err
 	}
 	var warnings []string
-	err := a.updatePolicy(func(p *policy.Config) error {
+	err := a.updateGroup(group, func(p *policy.Config) error {
 		if id == "" {
 			ps.ID = policy.NewID("ps_")
 			p.Policies = append(p.Policies, ps)
@@ -226,8 +249,8 @@ func (a *App) PutPolicySet(id string, ps policy.PolicySet) (policy.PolicySet, []
 }
 
 // DeleteConditionSet removes an unreferenced condition set.
-func (a *App) DeleteConditionSet(id string) error {
-	return a.updatePolicy(func(p *policy.Config) error {
+func (a *App) DeleteConditionSet(group, id string) error {
+	return a.updateGroup(group, func(p *policy.Config) error {
 		for i := range p.Conditions {
 			if p.Conditions[i].ID == id {
 				if refs := p.InternalRefs(id); len(refs) > 0 {
@@ -242,12 +265,8 @@ func (a *App) DeleteConditionSet(id string) error {
 }
 
 // DeletePolicySet removes an unreferenced policy set.
-func (a *App) DeletePolicySet(id string) error {
-	cfg := a.store.Get()
-	if refs := a.PolicyRefs(&cfg, id); len(refs) > 0 {
-		return &PolicyRefError{Refs: refs}
-	}
-	err := a.updatePolicy(func(p *policy.Config) error {
+func (a *App) DeletePolicySet(group, id string) error {
+	return a.updateGroup(group, func(p *policy.Config) error {
 		for i := range p.Policies {
 			if p.Policies[i].ID == id {
 				if refs := p.InternalRefs(id); len(refs) > 0 {
@@ -259,72 +278,6 @@ func (a *App) DeletePolicySet(id string) error {
 		}
 		return ErrPolicyNotFound
 	})
-	if err == nil {
-		a.dropRowPolicy(id)
-	}
-	return err
-}
-
-// dropRowPolicy forgets set id in the rows users keep from an earlier
-// policy kind.
-func (a *App) dropRowPolicy(id string) {
-	a.store.Update(func(c *Config) {
-		for i := range c.Users {
-			for row, p := range c.Users[i].RowPolicy {
-				if p == id {
-					delete(c.Users[i].RowPolicy, row)
-				}
-			}
-		}
-	})
-}
-
-// PolicyRefs: every reference to set id — users, proxies, WireGuard peers,
-// VPN defaults, and the block's own (policy, condition, direct).
-func (a *App) PolicyRefs(cfg *Config, id string) []policy.Ref {
-	var out []policy.Ref
-	for _, u := range cfg.Users {
-		used := u.ExitPolicy == id
-		if u.Kind() == KindPolicy { // rows kept from an earlier policy kind refer to nothing
-			for _, p := range u.RowPolicy {
-				used = used || p == id
-			}
-		}
-		if used {
-			out = append(out, policy.Ref{Kind: "user", ID: u.ID, Name: u.Username})
-		}
-	}
-	for _, p := range cfg.Proxies {
-		if p.ExitPolicy == id {
-			out = append(out, policy.Ref{Kind: "proxy", ID: p.ID, Name: p.ID})
-		}
-	}
-	if cfg.WireGuard != nil {
-		for _, p := range cfg.WireGuard.Peers {
-			if p.ExitPolicy == id {
-				out = append(out, policy.Ref{Kind: "wireguard", ID: p.Name, Name: p.Name})
-			}
-		}
-	}
-	if cfg.IKEv2 != nil && cfg.IKEv2.DefaultExitPolicy == id {
-		out = append(out, policy.Ref{Kind: "vpn", ID: "ikev2", Name: "IKEv2"})
-	}
-	if cfg.Policy != nil {
-		out = append(out, cfg.Policy.InternalRefs(id)...)
-	}
-	return out
-}
-
-// CheckExitPolicy: "" or an existing policy set (users, proxies, peers,
-// VPN defaults reference it).
-func (a *App) CheckExitPolicy(id string) error {
-	if id == "" {
-		return nil
-	}
-	if p := a.store.Get().Policy; p != nil && p.PolicySetByID(id) != nil {
-		return nil
-	}
-	return fmt.Errorf("unknown policy set %q", id)
 }
 
 // policyExitPaths: the exit paths policy terminals name (path status,
@@ -334,12 +287,15 @@ func policyExitPaths(cfg *Config) []string {
 		return nil
 	}
 	var out []string
-	for i := range cfg.Policy.Policies {
-		cfg.Policy.Policies[i].WalkEnds(func(t *policy.Terminal, _ string) {
-			if t.Type == policy.TermExit {
-				out = append(out, t.Paths...)
-			}
-		})
+	for _, g := range cfg.Policy.GroupIDs() {
+		sets := cfg.Policy.Group(g).Policies
+		for i := range sets {
+			sets[i].WalkEnds(func(t *policy.Terminal, _ string) {
+				if t.Type == policy.TermExit {
+					out = append(out, t.Paths...)
+				}
+			})
+		}
 	}
 	sort.Strings(out)
 	return out

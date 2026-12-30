@@ -232,7 +232,7 @@ func (s *Server) updateUserAPI(w http.ResponseWriter, r *http.Request) {
 	if !validateTrafficReset(w, &u, &old, s.app.SelfIID()) {
 		return
 	}
-	// a client of the old model clearing the user's policy set: the exit group
+	// a client of the old model clearing the user's rule group: the exit group
 	if v, ok := keys["exit_policy"]; ok && string(v) == `""` && old.SinglePolicy() != "" && u.ExitKind == app.KindPolicy {
 		u.ExitKind = app.KindGroup
 	}
@@ -331,7 +331,7 @@ func (s *Server) resetUserTrafficAPI(w http.ResponseWriter, r *http.Request) {
 
 // normalizeKind checks and completes the exit kind of a user being saved
 // (old: the stored user, nil when new): the kind's fields, its rows, their
-// policy sets here, a usable username, and — for a shared user — members
+// rule groups here, a usable username, and — for a shared user — members
 // that understand exit kinds.
 func (s *Server) normalizeKind(w http.ResponseWriter, u *app.UserConfig, old *app.UserConfig) bool {
 	for _, c := range u.Username {
@@ -340,7 +340,7 @@ func (s *Server) normalizeKind(w http.ResponseWriter, u *app.UserConfig, old *ap
 			return false
 		}
 	}
-	// a client of the old model setting a policy set on the whole user
+	// a client of the old model setting a rule group on the whole user
 	// (every row goes there), or clearing it (back to the exit group)
 	if u.ExitPolicy != "" && (old == nil || u.ExitPolicy != old.SinglePolicy()) {
 		u.ExitKind = app.KindPolicy
@@ -468,7 +468,7 @@ func exitQuality(w http.ResponseWriter, q **policy.Quality, mode string) bool {
 }
 
 // getMsessLive: the live quality / aggregate sessions of ?user=<id>
-// (&set=<policy set id>) or ?wg=<peer name>, grouped by exit group.
+// (&set=<rule group id>) or ?wg=<peer name>, grouped by exit group.
 func (s *Server) getMsessLive(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	writeJSON(w, map[string]any{"groups": s.app.MsessLive(q.Get("user"), q.Get("set"), q.Get("wg"), q.Get("direct") == "1")})

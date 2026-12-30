@@ -62,7 +62,7 @@ type WireGuardPeer struct {
 	// ExitExpand: a bare node name in the exit paths also takes the routes
 	// to it through one other node (nil = only when it is the only path)
 	ExitExpand *bool  `yaml:"exit_expand,omitempty" json:"exit_expand,omitempty"`
-	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"` // a policy set id (overrides the exit fields)
+	ExitPolicy string `yaml:"exit_policy,omitempty" json:"exit_policy"` // a rule group id (overrides the exit fields)
 }
 
 // DefaultWGAddress6 is the server's IPv6 tunnel address when none is set.

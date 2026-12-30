@@ -1,4 +1,5 @@
-// Core: condition sets, policy sets, the direct entry (docs/v1.4.0-policy.md §7).
+// Core: condition sets, policy sets, rule groups, the direct entry
+// (docs/v1.4.0-policy.md §7, docs/rule-groups-design.md).
 
 package api
 
@@ -13,7 +14,8 @@ import (
 
 // policyRoutes: the policy CRUD, settings, notice and test routes. The
 // system-capture routes (capabilities / interfaces / status) are
-// registered by policy_system.go.
+// registered by policy_system.go. The routes of the sets are for the default
+// rule group, or with ?group=<id> for another.
 func (s *Server) policyRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/policy", s.getPolicy)
 	m.HandleFunc("PUT /api/policy/settings", s.putPolicySettings)
@@ -24,27 +26,56 @@ func (s *Server) policyRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/policy/policies", s.putPolicySet)
 	m.HandleFunc("PUT /api/policy/policies/{id}", s.putPolicySet)
 	m.HandleFunc("DELETE /api/policy/policies/{id}", s.deletePolicySet)
+	m.HandleFunc("POST /api/policy/groups", s.putGroup)
+	m.HandleFunc("PUT /api/policy/groups/{id}", s.putGroup)
+	m.HandleFunc("DELETE /api/policy/groups/{id}", s.deleteGroup)
 	m.HandleFunc("POST /api/policy/test", s.testPolicy)
 }
 
 type condSetView struct {
 	policy.ConditionSet
 	Refs []policy.Ref `json:"refs"`
+	// Issue: why the set cannot be used (nil = it can)
+	Issue *policy.SetIssue `json:"issue,omitempty"`
 }
 
 type policySetView struct {
 	policy.PolicySet
-	Refs     []policy.Ref `json:"refs"`
-	Warnings []string     `json:"warnings,omitempty"`
+	Refs     []policy.Ref     `json:"refs"`
+	Warnings []string         `json:"warnings,omitempty"`
+	Issue    *policy.SetIssue `json:"issue,omitempty"`
+}
+
+// groupView is a rule group's rules (the default group's are the top level
+// of policyView too).
+type groupView struct {
+	Direct     string          `json:"direct"` // the primary policy set
+	Conditions []condSetView   `json:"conditions"`
+	Policies   []policySetView `json:"policies"`
+	// Refs: what enters the group (users, proxies, ..., the direct entry).
+	Refs []policy.Ref `json:"refs"`
+	// Unusable: the primary set cannot be used. Flows that enter the group
+	// are rejected, or go on as before the upgrade with KeepRunning, until
+	// the group's sets or the depth limit are changed.
+	Unusable    bool `json:"unusable,omitempty"`
+	KeepRunning bool `json:"keep_running,omitempty"`
+}
+
+type namedGroupView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	groupView
 }
 
 type policyView struct {
-	MaxDepth       int             `json:"max_depth"`
-	Direct         string          `json:"direct"`
-	System         policy.System   `json:"system"`
-	Conditions     []condSetView   `json:"conditions"`
-	Policies       []policySetView `json:"policies"`
-	MigratedNotice bool            `json:"migrated_notice"`
+	MaxDepth int           `json:"max_depth"`
+	System   policy.System `json:"system"`
+	groupView
+	Groups []namedGroupView `json:"groups"` // besides the default one
+	// DirectGroup: the group flows without an exit of their own enter
+	// (policy.DefaultGroup, a group's id, policy.NoGroup).
+	DirectGroup    string `json:"direct_group"`
+	MigratedNotice bool   `json:"migrated_notice"`
 }
 
 func refsOrEmpty(r []policy.Ref) []policy.Ref {
@@ -54,19 +85,65 @@ func refsOrEmpty(r []policy.Ref) []policy.Ref {
 	return r
 }
 
+// groupOf: the view of group id of p.
+func (s *Server) groupOf(cfg *app.Config, p *policy.Config, id string) groupView {
+	g := p.Group(id)
+	is := policy.CheckSets(g)
+	issue := func(m map[string]policy.SetIssue, id string) *policy.SetIssue {
+		if x, ok := m[id]; ok {
+			return &x
+		}
+		return nil
+	}
+	v := groupView{Direct: g.Direct, Conditions: []condSetView{}, Policies: []policySetView{},
+		Refs: refsOrEmpty(s.app.GroupRefs(cfg, id)), Unusable: is.Unusable, KeepRunning: is.Unusable && g.KeepRunning}
+	for _, cs := range g.Conditions {
+		v.Conditions = append(v.Conditions, condSetView{cs, refsOrEmpty(g.InternalRefs(cs.ID)), issue(is.Conditions, cs.ID)})
+	}
+	for _, ps := range g.Policies {
+		v.Policies = append(v.Policies, policySetView{PolicySet: ps, Refs: refsOrEmpty(g.InternalRefs(ps.ID)),
+			Warnings: policy.PolicyCycles(g, ps.ID), Issue: issue(is.Policies, ps.ID)})
+	}
+	return v
+}
+
 func (s *Server) policyView() policyView {
 	cfg := s.app.Store().Get()
 	p := s.app.PolicyConfigCopy()
-	v := policyView{MaxDepth: p.EffectiveMaxDepth(), Direct: p.Direct, System: p.System,
-		Conditions: []condSetView{}, Policies: []policySetView{}, MigratedNotice: p.MigratedNotice}
-	for _, cs := range p.Conditions {
-		v.Conditions = append(v.Conditions, condSetView{cs, refsOrEmpty(p.InternalRefs(cs.ID))})
+	v := policyView{MaxDepth: p.EffectiveMaxDepth(), System: p.System, groupView: s.groupOf(&cfg, p, policy.DefaultGroup),
+		Groups: []namedGroupView{}, DirectGroup: p.DirectGroup, MigratedNotice: p.MigratedNotice}
+	if v.DirectGroup == "" {
+		v.DirectGroup = policy.DefaultGroup
 	}
-	for _, ps := range p.Policies {
-		v.Policies = append(v.Policies, policySetView{PolicySet: ps, Refs: refsOrEmpty(s.app.PolicyRefs(&cfg, ps.ID)),
-			Warnings: policy.PolicyCycles(p, ps.ID)})
+	for _, g := range p.Groups {
+		v.Groups = append(v.Groups, namedGroupView{ID: g.ID, Name: g.Name, groupView: s.groupOf(&cfg, p, g.ID)})
 	}
 	return v
+}
+
+// setView: the view of set id of a group after a change of it.
+func (s *Server) setView(group, id string) (c *condSetView, p *policySetView) {
+	cfg := s.app.Store().Get()
+	v := s.groupOf(&cfg, s.app.PolicyConfigCopy(), group)
+	for i := range v.Conditions {
+		if v.Conditions[i].ID == id {
+			c = &v.Conditions[i]
+		}
+	}
+	for i := range v.Policies {
+		if v.Policies[i].ID == id {
+			p = &v.Policies[i]
+		}
+	}
+	return c, p
+}
+
+// groupParam: the rule group a set's route is for.
+func groupParam(r *http.Request) string {
+	if g := r.URL.Query().Get("group"); g != "" {
+		return g
+	}
+	return policy.DefaultGroup
 }
 
 func (s *Server) getPolicy(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.policyView()) }
@@ -106,12 +183,13 @@ func (s *Server) putPolicySettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		MaxDepth *int            `json:"max_depth"`
 		Direct   *string         `json:"direct"`
+		Group    *string         `json:"direct_group"`
 		System   json.RawMessage `json:"system"`
 	}
 	if !decodePolicyBody(w, r, &body) {
 		return
 	}
-	set := app.PolicySettings{MaxDepth: body.MaxDepth, Direct: body.Direct}
+	set := app.PolicySettings{MaxDepth: body.MaxDepth, Direct: body.Direct, DirectGroup: body.Group}
 	if len(body.System) > 0 && string(body.System) != "null" {
 		// decoded over the current settings: a partial object keeps the
 		// fields it leaves out
@@ -142,13 +220,13 @@ func (s *Server) putConditionSet(w http.ResponseWriter, r *http.Request) {
 	if !decodePolicyBody(w, r, &cs) {
 		return
 	}
-	out, err := s.app.PutConditionSet(r.PathValue("id"), cs)
+	out, err := s.app.PutConditionSet(groupParam(r), r.PathValue("id"), cs)
 	if err != nil {
 		writePolicyErr(w, err)
 		return
 	}
-	p := s.app.PolicyConfigCopy()
-	writeJSON(w, condSetView{out, refsOrEmpty(p.InternalRefs(out.ID))})
+	c, _ := s.setView(groupParam(r), out.ID)
+	writeJSON(w, c)
 }
 
 func (s *Server) putPolicySet(w http.ResponseWriter, r *http.Request) {
@@ -156,17 +234,17 @@ func (s *Server) putPolicySet(w http.ResponseWriter, r *http.Request) {
 	if !decodePolicyBody(w, r, &ps) {
 		return
 	}
-	out, warnings, err := s.app.PutPolicySet(r.PathValue("id"), ps)
+	out, _, err := s.app.PutPolicySet(groupParam(r), r.PathValue("id"), ps)
 	if err != nil {
 		writePolicyErr(w, err)
 		return
 	}
-	cfg := s.app.Store().Get()
-	writeJSON(w, policySetView{PolicySet: out, Refs: refsOrEmpty(s.app.PolicyRefs(&cfg, out.ID)), Warnings: warnings})
+	_, p := s.setView(groupParam(r), out.ID)
+	writeJSON(w, p)
 }
 
 func (s *Server) deleteConditionSet(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeleteConditionSet(r.PathValue("id")); err != nil {
+	if err := s.app.DeleteConditionSet(groupParam(r), r.PathValue("id")); err != nil {
 		writePolicyErr(w, err)
 		return
 	}
@@ -174,7 +252,36 @@ func (s *Server) deleteConditionSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deletePolicySet(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeletePolicySet(r.PathValue("id")); err != nil {
+	if err := s.app.DeletePolicySet(groupParam(r), r.PathValue("id")); err != nil {
+		writePolicyErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]string{"status": "ok"})
+}
+
+// putGroup creates a rule group or changes one: its name, its primary set,
+// all its sets at once (each only when given). Answers its view.
+func (s *Server) putGroup(w http.ResponseWriter, r *http.Request) {
+	var ch app.GroupChange
+	if !decodePolicyBody(w, r, &ch) {
+		return
+	}
+	id, err := s.app.PutGroup(r.PathValue("id"), ch)
+	if err != nil {
+		writePolicyErr(w, err)
+		return
+	}
+	cfg := s.app.Store().Get()
+	p := s.app.PolicyConfigCopy()
+	v := namedGroupView{ID: id, groupView: s.groupOf(&cfg, p, id)}
+	if g := p.GroupByID(id); g != nil {
+		v.Name = g.Name
+	}
+	writeJSON(w, v)
+}
+
+func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
+	if err := s.app.DeleteGroup(r.PathValue("id")); err != nil {
 		writePolicyErr(w, err)
 		return
 	}
@@ -204,5 +311,5 @@ func (s *Server) testPolicy(w http.ResponseWriter, r *http.Request) {
 		fields = map[string]string{}
 	}
 	writeJSON(w, map[string]any{"chain": chain, "terminal": d.Terminal, "reason": d.Reason,
-		"policy": d.Policy, "fields": fields})
+		"group": d.Group, "policy": d.Policy, "fields": fields})
 }

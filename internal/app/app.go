@@ -142,6 +142,9 @@ type Config struct {
 	// Policy: condition sets, policy sets, the direct entry and system
 	// capture (core/policy; docs/v1.4.0-policy.md).
 	Policy *PolicyConfig `yaml:"policy,omitempty" json:"policy,omitempty"`
+	// PolicyGrouped: entries refer to rule groups (MigrateGroups ran); false
+	// in a config of 1.4.x, where they refer to policy sets.
+	PolicyGrouped bool `yaml:"policy_grouped,omitempty" json:"-"`
 	// Interfaces: child interfaces on physical NICs; Egress: where direct
 	// flows leave (nil = never chosen: the system routes, as before 1.4.0);
 	// PublicIP: public address detection. See ifaces.go / egress.go.
@@ -417,6 +420,7 @@ func New(dataDir string) (*App, error) {
 			log.Printf("[users] exit kind migration not persisted: %v", err)
 		}
 	}
+	a.migrateGroups() // after the kinds: their rows refer to groups
 	userEntry = a.rowLabel
 	a.acc = newAccessState()
 	a.node.SetRestrictedDial(a.restrictedDial)

@@ -1,8 +1,8 @@
 package app
 
 // A user's exit kind and the passwords it signs in with: kind "group" (one
-// password, the exit fields), "policy" (rows of password → policy set; the
-// policy set of each row is this node's own) or "access" (node access: one
+// password, the exit fields), "policy" (rows of password → rule group; the
+// rule group of each row is this node's own) or "access" (node access: one
 // hy2 password; traffic leaving here goes direct, the node that signed in
 // picks its own paths).
 
@@ -20,7 +20,7 @@ const (
 )
 
 // UserRow: one password of a policy-kind user (shared between holders; the
-// policy set of each row is per node, UserConfig.RowPolicy).
+// rule group of each row is per node, UserConfig.RowPolicy).
 type UserRow struct {
 	ID       string `yaml:"id" json:"id"`
 	Password string `yaml:"password" json:"password"`
@@ -87,7 +87,7 @@ type Cred struct {
 }
 
 // Creds: the passwords u signs in with on this node: a policy-kind user's
-// rows that have a policy set here, else the main password.
+// rows that have a rule group here, else the main password.
 func (u *UserConfig) Creds() []Cred {
 	if u.Kind() != KindPolicy {
 		if u.Password == "" {
@@ -114,7 +114,7 @@ func (u *UserConfig) CredFor(password string) (row string, ok bool) {
 	return "", false
 }
 
-// SinglePolicy: the policy set every row of a policy-kind user goes to
+// SinglePolicy: the rule group every row of a policy-kind user goes to
 // here ("" = none, or rows going to different sets).
 func (u *UserConfig) SinglePolicy() string {
 	if u.Kind() != KindPolicy {

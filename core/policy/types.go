@@ -1,7 +1,8 @@
 // Package policy is hy2scale's rule model: condition sets (named boolean
 // predicates over a connection), policy sets (ordered rules whose first
-// match picks a terminal) and the direct entry (the policy set that flows
-// without an exit of their own enter). It is platform independent; the
+// match picks a terminal), rule groups (sets that refer only to each other,
+// entered at the group's primary policy set) and the direct entry (the group
+// that flows without an exit of their own enter). It is platform independent; the
 // application implements Runtime (terminal execution) and the capture
 // backend (core/policy/capture) feeds intercepted system flows into it.
 // Spec: docs/v1.4.0-policy.md.
@@ -126,19 +127,20 @@ type lazyFields struct {
 
 // Start is where evaluation begins.
 type Start struct {
-	// Policy: the policy set to enter; "" = direct (the direct entry when
-	// one is set, else the default terminal).
-	Policy string
+	// Group: the rule group to enter, at its primary policy set
+	// (DefaultGroup = the default group); "" = direct (the group of the
+	// direct entry, Config.DirectGroup).
+	Group string
 	// Exit: a fixed exit group (the source's own exit); no policy is
-	// evaluated. Takes precedence over Policy.
+	// evaluated. Takes precedence over Group.
 	Exit *Terminal
 }
 
 // Direct is the start of flows without an exit selection.
 var Direct = Start{}
 
-// AtPolicy starts in the policy set id.
-func AtPolicy(id string) Start { return Start{Policy: id} }
+// AtGroup starts in the rule group id (DefaultGroup = the default group).
+func AtGroup(id string) Start { return Start{Group: id} }
 
 // ViaExit is a fixed exit group start.
 func ViaExit(paths []string, mode string, q *Quality, iface string, expand *bool) Start {
@@ -163,12 +165,17 @@ type Hop struct {
 type Decision struct {
 	Terminal Terminal // never TermCall
 	Chain    []Hop
+	// Group: the rule group entered (DefaultGroup = the default group; ""
+	// = none was).
+	Group string
 	// Policy: the policy set that gave the terminal ("" = none).
 	Policy string
 	// Reason: why the terminal was chosen — ReasonRule, ReasonDefault
-	// (a set's default end), ReasonDirect (no direct entry), ReasonExit
-	// (a fixed exit group), ReasonDepth (call depth exceeded),
-	// ReasonMissing (a set no longer exists).
+	// (a set's default end), ReasonDirect (no rules to enter: no direct
+	// entry, or a group without a primary set), ReasonExit (a fixed exit
+	// group), ReasonDepth (call depth exceeded), ReasonMissing (a set or
+	// group no longer exists), ReasonUnusable (the group's primary set
+	// cannot be used, CheckSets: every flow is rejected).
 	Reason string
 	// Fields: the connection fields evaluation used and their values.
 	Fields map[string]string
@@ -176,12 +183,13 @@ type Decision struct {
 
 // Decision reasons.
 const (
-	ReasonRule    = "rule"
-	ReasonDefault = "default"
-	ReasonDirect  = "direct"
-	ReasonExit    = "exit"
-	ReasonDepth   = "depth"
-	ReasonMissing = "missing"
+	ReasonRule     = "rule"
+	ReasonDefault  = "default"
+	ReasonDirect   = "direct"
+	ReasonExit     = "exit"
+	ReasonDepth    = "depth"
+	ReasonMissing  = "missing"
+	ReasonUnusable = "unusable"
 )
 
 // Runtime evaluates a connection and executes its terminal: exit → the
@@ -201,8 +209,11 @@ type DenyError struct {
 }
 
 func (e *DenyError) Error() string {
-	if e.Reason == ReasonDepth {
+	switch e.Reason {
+	case ReasonDepth:
 		return "denied by policy (depth limit)"
+	case ReasonUnusable:
+		return "denied by policy (rule group cannot be used)"
 	}
 	if e.Reject {
 		return "rejected by policy"
@@ -416,10 +427,21 @@ const (
 // Config is the `policy:` block of the node configuration.
 type Config struct {
 	MaxDepth   int            `yaml:"max_depth" json:"max_depth"`
-	Direct     string         `yaml:"direct" json:"direct"` // a policy set id; "" = none
+	Direct     string         `yaml:"direct" json:"direct"` // the default group's primary policy set; "" = none
 	System     System         `yaml:"system" json:"system"`
 	Conditions []ConditionSet `yaml:"conditions" json:"conditions"`
 	Policies   []PolicySet    `yaml:"policies" json:"policies"`
+	// Groups: the rule groups besides the default one, which is Direct,
+	// Conditions and Policies above.
+	Groups []Group `yaml:"groups,omitempty" json:"groups,omitempty"`
+	// DirectGroup: the group that flows without an exit of their own enter:
+	// a group's id, "" or DefaultGroup = the default group, NoGroup = none.
+	DirectGroup string `yaml:"direct_group,omitempty" json:"direct_group,omitempty"`
+	// KeepRunning: the default group ran before its sets were checked for
+	// use and goes on as it did although CheckSets finds it unusable. Only
+	// an upgrade sets it, never an edit: the host clears it with the next
+	// change to the group's sets or to MaxDepth.
+	KeepRunning bool `yaml:"keep_running,omitempty" json:"keep_running,omitempty"`
 	// MigratedNotice: show the one-time migration notice.
 	MigratedNotice bool `yaml:"migrated_notice,omitempty" json:"migrated_notice"`
 }

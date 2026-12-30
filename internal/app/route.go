@@ -19,8 +19,8 @@ import (
 // Routing of a flow (docs/v1.4.0-policy.md §2.5). Every source has an exit
 // selection:
 //
-//   - a policy set: the flow enters only that set (its default end is the
-//     default terminal); the direct entry is not consulted;
+//   - a rule group: the flow enters only that group, at its primary policy
+//     set; the direct entry is not consulted;
 //   - an exit group (non-empty paths): the flow leaves through it, no policy
 //     is evaluated;
 //   - nothing (direct): the direct entry, when set, else the default
@@ -33,7 +33,7 @@ import (
 
 // exitSel is a source's exit selection.
 type exitSel struct {
-	policy  string // policy set id ("" = none)
+	policy  string // rule group id, policy.DefaultGroup included ("" = none)
 	via     string
 	paths   []string
 	mode    string
@@ -54,7 +54,7 @@ func (s exitSel) set() bool { return s.policy != "" || s.via != "" || len(s.path
 
 func (s exitSel) start() policy.Start {
 	if s.policy != "" {
-		return policy.AtPolicy(s.policy)
+		return policy.AtGroup(s.policy)
 	}
 	paths := s.paths
 	if len(paths) == 0 && s.via != "" {
@@ -69,7 +69,7 @@ func (s exitSel) start() policy.Start {
 func userSel(u *UserConfig) exitSel { return userSelRow(u, "") }
 
 // userSelRow: the selection of user u signed in with row: a policy-kind
-// row's policy set here, direct for node access, else the exit group.
+// row's rule group here, direct for node access, else the exit group.
 func userSelRow(u *UserConfig, row string) exitSel {
 	if u == nil {
 		return exitSel{}
@@ -549,7 +549,7 @@ type PolicyTestDest struct {
 
 // PolicyTest evaluates a described connection without dialling. start:
 // "" (by source: the user's or WireGuard peer's selection, else direct),
-// "direct", or a policy set id.
+// "direct", or a rule group id (policy.DefaultGroup = the default group).
 func (a *App) PolicyTest(ctx context.Context, start string, src PolicyTestSource, dst PolicyTestDest) (policy.Decision, error) {
 	cfg := a.store.Get()
 	c := &policy.Conn{SrcKind: strings.ToLower(src.Kind), SrcNode: src.Node, InIface: src.Iface, SrcMAC: src.MAC,
@@ -624,10 +624,10 @@ func (a *App) PolicyTest(ctx context.Context, start string, src PolicyTestSource
 		}
 		s = sel.start()
 	default:
-		if !a.pol.Program().HasPolicy(start) {
-			return policy.Decision{}, &policy.Error{Path: "start", Msg: "unknown policy set"}
+		if !a.pol.Program().HasGroup(start) {
+			return policy.Decision{}, &policy.Error{Path: "start", Msg: "unknown rule group"}
 		}
-		s = policy.AtPolicy(start)
+		s = policy.AtGroup(start)
 	}
 	return a.pol.Evaluate(ctx, c, s), nil
 }

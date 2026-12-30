@@ -39,7 +39,7 @@ type vpnRoute struct {
 	row       string // the password row it signed in with ("" = the main password)
 	userID    string // the user's internal id ("" = none)
 	shared    bool   // it signed in with the IKEv2 shared key alone: no user
-	policy    string // a policy set selection (overrides the exit fields)
+	policy    string // a rule group selection (overrides the exit fields)
 	exitVia   string
 	exitPaths []string
 	exitMode  string

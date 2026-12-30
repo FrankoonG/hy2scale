@@ -11,7 +11,14 @@ import (
 // Program is a compiled Config, safe for concurrent evaluation.
 type Program struct {
 	maxDepth int
-	direct   string
+	direct   string // the group direct flows enter (NoGroup = none)
+	groups   map[string]*group
+}
+
+// group is a compiled rule group.
+type group struct {
+	direct   string // its primary set
+	unusable bool   // the primary set cannot be used: every flow is rejected
 	conds    map[string]*cset
 	pols     map[string]*pset
 }
@@ -49,18 +56,29 @@ type pset = cset
 // skipped (validation rejects them on save); a leaf left without values
 // never matches.
 func Compile(cfg *Config) *Program {
-	p := &Program{maxDepth: cfg.EffectiveMaxDepth(), conds: map[string]*cset{}, pols: map[string]*pset{}}
+	p := &Program{maxDepth: cfg.EffectiveMaxDepth(), direct: DefaultGroup, groups: map[string]*group{}}
 	if cfg == nil {
 		return p
 	}
-	p.direct = cfg.Direct
-	for i := range cfg.Conditions {
-		p.conds[cfg.Conditions[i].ID] = compileSet(&cfg.Conditions[i], KindCondition)
+	if cfg.DirectGroup != "" {
+		p.direct = cfg.DirectGroup
 	}
-	for i := range cfg.Policies {
-		p.pols[cfg.Policies[i].ID] = compileSet(&cfg.Policies[i], KindPolicy)
+	for _, id := range cfg.GroupIDs() {
+		p.groups[id] = compileGroup(cfg.Group(id))
 	}
 	return p
+}
+
+func compileGroup(c *Config) *group {
+	g := &group{direct: c.Direct, conds: map[string]*cset{}, pols: map[string]*pset{}}
+	g.unusable = !c.KeepRunning && CheckSets(c).Unusable
+	for i := range c.Conditions {
+		g.conds[c.Conditions[i].ID] = compileSet(&c.Conditions[i], KindCondition)
+	}
+	for i := range c.Policies {
+		g.pols[c.Policies[i].ID] = compileSet(&c.Policies[i], KindPolicy)
+	}
+	return g
 }
 
 func compileSet(s *Set, k SetKind) *cset {
@@ -147,26 +165,24 @@ func compileCond(c *Condition) *cnode {
 // MaxDepth is the effective call depth limit.
 func (p *Program) MaxDepth() int { return p.maxDepth }
 
-// Direct is the direct entry ("" = none).
-func (p *Program) Direct() string { return p.direct }
-
-// PolicyName is the name of a policy set ("" = unknown).
-func (p *Program) PolicyName(id string) string {
-	if s := p.pols[id]; s != nil {
-		return s.name
+// Direct is the group flows without an exit of their own enter ("" = they
+// enter no rules: none is chosen, or it has no primary set).
+func (p *Program) Direct() string {
+	if g := p.groups[p.direct]; g != nil && g.pols[g.direct] != nil {
+		return p.direct
 	}
 	return ""
 }
 
-// HasPolicy reports whether a policy set exists.
-func (p *Program) HasPolicy(id string) bool { return p.pols[id] != nil }
+// HasGroup reports whether a rule group exists (DefaultGroup does).
+func (p *Program) HasGroup(id string) bool { return p.groups[id] != nil }
 
 // maxRefDepth bounds nested condition-set references (cycles are refused
 // on save; this is the backstop).
 const maxRefDepth = 64
 
 type evaluator struct {
-	p    *Program
+	g    *group
 	ctx  context.Context
 	c    *Conn
 	memo map[string]bool
@@ -177,22 +193,31 @@ func (p *Program) Evaluate(ctx context.Context, c *Conn, s Start) Decision {
 	if s.Exit != nil {
 		return Decision{Terminal: *s.Exit, Reason: ReasonExit}
 	}
-	id := s.Policy
-	if id == "" {
-		if p.direct == "" || p.pols[p.direct] == nil {
+	gid := s.Group
+	if gid == "" {
+		if gid = p.Direct(); gid == "" {
 			return Decision{Terminal: Terminal{Type: TermDefault}, Reason: ReasonDirect}
 		}
-		id = p.direct
 	}
-	ev := &evaluator{p: p, ctx: ctx, c: c}
-	var d Decision
+	g := p.groups[gid]
+	switch {
+	case g == nil:
+		return Decision{Terminal: Terminal{Type: TermDefault}, Group: gid, Reason: ReasonMissing}
+	case g.unusable:
+		return Decision{Terminal: Terminal{Type: TermDeny, Reject: true}, Group: gid, Reason: ReasonUnusable}
+	case g.direct == "":
+		return Decision{Terminal: Terminal{Type: TermDefault}, Group: gid, Reason: ReasonDirect}
+	}
+	id := g.direct
+	ev := &evaluator{g: g, ctx: ctx, c: c}
+	d := Decision{Group: gid}
 	for depth := 1; ; depth++ {
 		if depth > p.maxDepth {
 			d.Terminal = Terminal{Type: TermDeny, Reject: true}
 			d.Reason = ReasonDepth
 			return ev.finish(d)
 		}
-		ps := p.pols[id]
+		ps := g.pols[id]
 		if ps == nil {
 			d.Terminal = Terminal{Type: TermDefault}
 			d.Policy = id
@@ -266,7 +291,7 @@ func (ev *evaluator) condSet(id string, depth int) bool {
 	if v, ok := ev.memo[id]; ok {
 		return v
 	}
-	cs := ev.p.conds[id]
+	cs := ev.g.conds[id]
 	res := false
 	if cs != nil {
 		if e, ok := ev.run(cs.flow, nil, depth); ok {

@@ -140,7 +140,7 @@ func (a *App) currentSel(orig exitSel, src flowSrc, inbound string) (exitSel, bo
 	return exitSel{}, false
 }
 
-// rowOf: the row of policy-kind user u whose policy set was pol (the row
+// rowOf: the row of policy-kind user u whose rule group was pol (the row
 // the flow signed in with), else its first one.
 func rowOf(u *UserConfig, pol string) string {
 	if u.Kind() != KindPolicy {
