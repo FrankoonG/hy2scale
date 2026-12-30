@@ -68,7 +68,7 @@ function sibling(lines: string[], n: number, keyCol: number, key: string): strin
 
 const COND_KEYS = ['type', 'field', 'values', 'ref', 'items', 'item'];
 const ACTION_KEYS: Record<SetKind, string[]> = {
-  policy: ['type', 'reject', 'paths', 'mode', 'iface', 'src', 'policy', 'rules', 'default'],
+  policy: ['type', 'reject', 'paths', 'mode', 'expand', 'exit_iface', 'iface', 'src', 'policy', 'rules', 'default'],
   condition: ['type', 'result', 'rules', 'default'],
 };
 const ENDS: Record<SetKind, string[]> = {
@@ -118,8 +118,8 @@ export function suggest(text: string, n: number, col: number, d: YamlData): { fr
       case 'ref': options = named(d.conditions); break;
       case 'policy': options = named(d.policies); break;
       case 'mode': options = enums(['quality', 'aggregate']); break;
-      case 'iface': options = enums(d.ifaces); break;
-      case 'enabled': case 'reject': case 'result': options = enums(['true', 'false']); break;
+      case 'iface': case 'exit_iface': options = enums(d.ifaces); break;
+      case 'enabled': case 'expand': case 'reject': case 'result': options = enums(['true', 'false']); break;
     }
     return options.length ? { from, options } : null;
   }

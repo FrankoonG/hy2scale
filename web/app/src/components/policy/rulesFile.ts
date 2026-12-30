@@ -3,6 +3,7 @@
 // so a file moves between nodes. Loaded on demand (with the YAML parser).
 import { parse, stringify } from 'yaml';
 import type { Action, Cond, End, PolicyConfig, PolicySet, Rule } from '@/api/policy';
+import { newId } from './shared';
 
 export interface FileSet { name: string; rules: Rule[]; default?: End }
 export interface RulesFile { version: 1; direct?: string; conditions: FileSet[]; policies: FileSet[] }
@@ -18,18 +19,18 @@ function mapCond(c: Cond, n: Names, miss: string[]): Cond {
     case 'match': return c.field === 'user' ? { ...c, values: c.values.map(n.user) } : c;
   }
 }
-function mapAction(a: Action, n: Names, miss: string[]): Action {
+function mapEnd<T extends Action>(a: T, n: Names, miss: string[]): T {
   if (a.type === 'call') {
     const p = n.policy(a.policy);
     if (p === undefined) miss.push(a.policy);
-    return { type: 'call', policy: p ?? a.policy };
+    return { type: 'call', policy: p ?? a.policy } as T;
   }
-  if (a.type === 'flow') return { ...a, rules: mapRules(a.rules, n, miss) };
+  if (a.type === 'flow') return { ...a, rules: mapRules(a.rules, n, miss), ...(a.default ? { default: mapEnd(a.default, n, miss) } : {}) };
   return a;
 }
 function mapRules(rules: Rule[], n: Names, miss: string[]): Rule[] {
   return rules.map((r) => {
-    const out: Rule = { id: r.id, enabled: r.enabled, then: mapAction(r.then, n, miss) };
+    const out: Rule = { id: r.id, enabled: r.enabled, then: mapEnd(r.then, n, miss) };
     if (r.name) out.name = r.name;
     if (r.when) out.when = mapCond(r.when, n, miss);
     return out;
@@ -37,7 +38,7 @@ function mapRules(rules: Rule[], n: Names, miss: string[]): Rule[] {
 }
 const setOf = (s: PolicySet, n: Names): FileSet => {
   const out: FileSet = { name: s.name, rules: mapRules(s.rules, n, []) };
-  if (s.default) out.default = s.default;
+  if (s.default) out.default = mapEnd(s.default, n, []);
   return out;
 };
 // `enabled` only when false, as in the set dialog's config tab
@@ -61,7 +62,7 @@ export function exportRules(cfg: PolicyConfig, users: { id: string; username: st
 }
 
 const asRules = (v: unknown): Rule[] => (Array.isArray(v) ? v : []).map((r: any) => ({
-  ...r, id: String(r?.id ?? ''), enabled: r?.enabled !== false,
+  ...r, id: r?.id ? String(r.id) : newId(), enabled: r?.enabled !== false,
   ...(r?.then?.type === 'flow' ? { then: { ...r.then, rules: asRules(r.then.rules) } } : {}),
 }));
 
@@ -89,5 +90,6 @@ export function resolveSet(s: FileSet, ids: { cond: Map<string, string>; policy:
   const missing: string[] = [];
   const n: Names = { cond: (v) => ids.cond.get(v), policy: (v) => ids.policy.get(v), user: (v) => ids.user.get(v) ?? v };
   const rules = mapRules(s.rules, n, missing);
-  return { rules, default: s.default, missing: [...new Set(missing)] };
+  const end = s.default && mapEnd(s.default, n, missing);
+  return { rules, default: end, missing: [...new Set(missing)] };
 }

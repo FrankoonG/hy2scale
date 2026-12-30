@@ -51,7 +51,7 @@ export default function FlowEditor({ rules, onRules, def, onDef, ctx, depth = 0,
         renderItem={(r) => (
           <div className={r.enabled ? 'prule' : 'prule off'} data-testid="set-rule">
             <div className="prule-head">
-              <Toggle size="sm" checked={r.enabled} onChange={(e) => update(r.id, { enabled: e.target.checked })} />
+              <Toggle size="sm" checked={r.enabled} onChange={(e) => update(r.id, { enabled: e.target.checked })} aria-label={t('policy.ruleEnabled')} />
               <Input className="prule-name" value={r.name || ''} placeholder={t('policy.ruleName')}
                 onChange={(e) => update(r.id, { name: e.target.value || undefined })} />
             </div>

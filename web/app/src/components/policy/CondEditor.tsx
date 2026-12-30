@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Button, IconButton, Input, MultiSelect, Select, SegmentedControl, IconX } from '@hy2scale/ui';
+import { Button, HoverTip, IconButton, Input, MultiSelect, Select, SegmentedControl, IconX } from '@hy2scale/ui';
 import type { Cond, CondField } from '@/api/policy';
 import { FIELDS, fieldInfo, parseValues } from './shared';
 
@@ -11,6 +11,8 @@ export interface CondContext {
   /** Condition sets that may be referenced (the edited one excluded). */
   conditions: { id: string; name: string }[];
   users: { id: string; name: string }[];
+  /** A GeoIP database is there (country / ASN fields work). */
+  geo: boolean;
 }
 
 /**
@@ -59,7 +61,7 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
         <div className="cond-group-head">
           {!root && notBtn}
           {items.length > 1 && (
-            <SegmentedControl<'all' | 'any'>
+            <SegmentedControl<'all' | 'any'> size="sm"
               items={[{ key: 'all', label: t('policy.all') }, { key: 'any', label: t('policy.any') }]}
               value={inner.type}
               onChange={(k) => setInner({ type: k, items })}
@@ -93,13 +95,17 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
   }
 
   if (inner.type === 'ref') {
+    const known = ctx.conditions.some((c) => c.id === inner.ref);
     return (
       <div className={clsx('cond-leaf', negated && 'negated')} data-testid="cond-ref">
         {notBtn}
         <span className="cond-label">{t('policy.condSet')}</span>
         <div className="cond-value">
           <Select value={inner.ref} onChange={(e) => setInner({ type: 'ref', ref: e.target.value })}
-            options={ctx.conditions.map((c) => ({ value: c.id, label: c.name }))} />
+            options={[
+              ...ctx.conditions.map((c) => ({ value: c.id, label: c.name })),
+              ...(known ? [] : [{ value: inner.ref, label: inner.ref, disabled: true }]),
+            ]} />
         </div>
         {remove}
       </div>
@@ -113,11 +119,26 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
       {notBtn}
       <div className="cond-field">
         <Select value={inner.field} onChange={(e) => setInner({ type: 'match', field: e.target.value as CondField, values: [] })}
-          options={FIELDS.map((f) => ({ value: f.field, label: t(`policy.field.${f.field}`) }))} />
+          options={FIELDS.map((f) => ({
+            value: f.field, label: t(`policy.field.${f.field}`),
+            disabled: f.geo && !ctx.geo && f.field !== inner.field,
+            detail: f.geo && !ctx.geo ? t('policy.needGeoip') : undefined,
+          }))} />
       </div>
       <div className="cond-value">
         {info.input === 'text'
-          ? <ValuesInput values={inner.values} placeholder={info.placeholder} onChange={(v) => setInner({ ...inner, values: v })} />
+          ? (
+            <HoverTip label={info.syntax && (
+              <span className="cond-syntax" data-testid="cond-syntax">
+                {info.syntax.map((x) => <span key={x.ex} className="cond-syntax-row"><code>{x.ex}</code><span>{t(x.key)}</span></span>)}
+                <span className="cond-syntax-foot">{t('policy.syntax.many')}</span>
+              </span>
+            )}>
+              <span className="cond-values-wrap">
+                <ValuesInput values={inner.values} placeholder={info.placeholder} onChange={(v) => setInner({ ...inner, values: v })} />
+              </span>
+            </HoverTip>
+          )
           : (
             <MultiSelect testId="cond-multi"
               options={info.input === 'user'
@@ -128,6 +149,7 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
               placeholder={t(info.input === 'user' ? 'policy.pickUsers' : 'policy.pickValues')}
             />
           )}
+        {info.geo && !ctx.geo && <div className="cond-hint">{t('policy.needGeoip')}</div>}
       </div>
       {remove}
     </div>

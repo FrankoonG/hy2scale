@@ -1,7 +1,8 @@
-// Config-mode editor (lazy chunk, CodeMirror YAML): highlighting,
-// completion from yamlSchema (Enter or Tab accepts; Tab indents otherwise),
-// parse errors linted live, and diagnostics pushed by the caller (server
-// validation, a refused tab switch) until the next edit.
+// YAML editor (lazy chunk, CodeMirror): highlighting, completion from
+// yamlSchema when the caller gives its data (Enter or Tab accepts; Tab
+// indents otherwise), parse errors linted live, and diagnostics pushed by
+// the caller (validation, a refused tab switch) until the next edit. Used
+// by a set's config mode and by the rules file dialog.
 import { useEffect, useRef } from 'react';
 import { EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection } from '@codemirror/view';
@@ -16,11 +17,16 @@ import { suggest, type YamlData } from './yamlSchema';
 
 export interface ConfigEditorProps {
   value: string;
-  onChange: (v: string) => void;
-  data: YamlData;
+  onChange?: (v: string) => void;
+  /** Completion data of a set's config mode (absent = no completion). */
+  data?: YamlData;
   /** Diagnostics from a failed save (offsets into value); cleared on edit. */
-  extra: { from: number; to: number; message: string }[];
+  extra?: { from: number; to: number; message: string }[];
+  readOnly?: boolean;
+  testId?: string;
 }
+
+const NO_DIAGS: { from: number; to: number; message: string }[] = [];
 
 const highlight = HighlightStyle.define([
   { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: 'var(--primary)' },
@@ -43,7 +49,7 @@ const theme = EditorView.theme({
   '.cm-completionDetail': { color: 'var(--text-muted)', marginLeft: '8px' },
 });
 
-export default function ConfigEditor({ value, onChange, data, extra }: ConfigEditorProps) {
+export default function ConfigEditor({ value, onChange, data, extra = NO_DIAGS, readOnly, testId }: ConfigEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const dataRef = useRef(data);
@@ -55,8 +61,10 @@ export default function ConfigEditor({ value, onChange, data, extra }: ConfigEdi
 
   useEffect(() => {
     const complete = (ctx: CompletionContext) => {
+      const data = dataRef.current;
+      if (!data) return null;
       const line = ctx.state.doc.lineAt(ctx.pos);
-      const res = suggest(ctx.state.doc.toString(), line.number - 1, ctx.pos - line.from, dataRef.current);
+      const res = suggest(ctx.state.doc.toString(), line.number - 1, ctx.pos - line.from, data);
       if (!res || (!ctx.explicit && res.from === ctx.pos - line.from && !/[\s:-]$/.test(line.text.slice(0, ctx.pos - line.from)))) return null;
       return {
         from: line.from + res.from,
@@ -80,6 +88,7 @@ export default function ConfigEditor({ value, onChange, data, extra }: ConfigEdi
         extensions: [
           lineNumbers(), history(), drawSelection(), highlightActiveLine(), indentOnInput(), bracketMatching(),
           yamlLang(), syntaxHighlighting(highlight), theme, EditorState.tabSize.of(2),
+          EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly),
           autocompletion({ override: [complete], activateOnTyping: true }),
           linter(lint, { delay: 300 }), lintGutter(),
           // Tab: accept an open completion, else indent.
@@ -87,7 +96,7 @@ export default function ConfigEditor({ value, onChange, data, extra }: ConfigEdi
           EditorView.updateListener.of((u) => {
             if (!u.docChanged) return;
             extraRef.current = [];
-            changeRef.current(u.state.doc.toString());
+            changeRef.current?.(u.state.doc.toString());
           }),
         ],
       }),
@@ -109,5 +118,5 @@ export default function ConfigEditor({ value, onChange, data, extra }: ConfigEdi
     if (v) v.dispatch(setDiagnostics(v.state, lintRef.current(v)));
   }, [extra]);
 
-  return <div ref={host} className="config-editor" data-testid="config-editor" />;
+  return <div ref={host} className="config-editor" data-testid={testId ?? 'config-editor'} />;
 }

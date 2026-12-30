@@ -1,19 +1,20 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Button, FormGrid, FormGroup, Input, Modal, SegmentedControl, Select } from '@hy2scale/ui';
-import { testPolicy, type PolicyConfig, type PolicyTestResult } from '@/api/policy';
+import { Badge, Button, Card, FormGrid, FormGroup, Input, SegmentedControl, Select } from '@hy2scale/ui';
+import { testPolicy, type PolicyConfig, type PolicyTestResult, type Terminal } from '@/api/policy';
 import * as api from '@/api';
-import { SOURCE_KINDS, describeTerminal } from './shared';
+import { ExitViaCell } from '@/components/ExitViaCell';
+import { SOURCE_KINDS, describeTerminal, ruleLabel } from './shared';
 
 const USER_KINDS = new Set(['socks5', 'http', 'ss', 'trojan', 'hy2', 'ikev2', 'l2tp', 'openvpn', 'access']);
 
+const TONE: Record<Terminal['type'], 'blue' | 'green' | 'red' | 'muted'> = { exit: 'blue', default: 'green', deny: 'red', iface: 'blue', call: 'muted' };
+
 /** Dry run: which rules a connection would pass through, and where it ends. */
-export default function TestModal({ open, onClose, animateFrom, cfg }: {
-  open: boolean; onClose: () => void; animateFrom?: { x: number; y: number }; cfg?: PolicyConfig;
-}) {
+export default function TestPane({ cfg }: { cfg?: PolicyConfig }) {
   const { t } = useTranslation();
-  const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: api.getUsers, enabled: open });
+  const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: api.getUsers });
   const [start, setStart] = useState('');
   const [kind, setKind] = useState('socks5');
   const [user, setUser] = useState('');
@@ -50,17 +51,9 @@ export default function TestModal({ open, onClose, animateFrom, cfg }: {
   };
 
   const policyNames = new Map((cfg?.policies || []).map((p) => [p.id, p.name]));
-  // The deciding rule by its name, else its position ("Rule 2.1"); a
-  // default end as "Otherwise" (a nested flow's: "Rule 2 · Otherwise").
-  const ruleLabel = (h: PolicyTestResult['chain'][number]) => {
-    const pos = (h.path || []).join('.');
-    if (h.otherwise) return pos ? `${t('policy.ruleN', { n: pos })} · ${t('policy.otherwise')}` : t('policy.otherwise');
-    return h.rule_name || t('policy.ruleN', { n: pos || h.rule });
-  };
   return (
-    <Modal open={open} onClose={onClose} animateFrom={animateFrom} wide title={t('policy.test')}
-      footer={<><span className="spacer" /><Button onClick={onClose}>{t('app.close')}</Button></>}>
-      <form className="ptest" onSubmit={run} data-testid="test-modal">
+    <Card title={t('policy.test')}>
+      <form className="ptest" onSubmit={run} data-testid="test-pane">
         <FormGrid>
           <FormGroup label={t('policy.testStart')}>
             <Select value={start} onChange={(e) => setStart(e.target.value)}
@@ -104,18 +97,24 @@ export default function TestModal({ open, onClose, animateFrom, cfg }: {
         {err && <div className="pset-error">{err}</div>}
         {res && (
           <div className="ptest-result" data-testid="test-result">
+            <div className="ptest-decision" data-testid="test-terminal">
+              {res.terminal.type === 'exit' ? (
+                <>
+                  <Badge variant="blue">{t('policy.term.exit')}</Badge>
+                  <ExitViaCell exitVia={res.terminal.paths[0]} exitPaths={res.terminal.paths} exitMode={res.terminal.mode} />
+                </>
+              ) : <Badge variant={TONE[res.terminal.type]}>{describeTerminal(res.terminal, t, policyNames)}</Badge>}
+              {res.reason && <span className="muted">({res.reason})</span>}
+            </div>
             <div className="ptest-chain">
               {res.chain.length === 0 && <span className="muted">{t('policy.testNoPolicy')}</span>}
               {res.chain.map((h, i) => (
                 <div key={i} className="ptest-hop">
                   <span className="ptest-depth">{h.depth}</span>
                   <b>{h.policy_name || policyNames.get(h.policy) || h.policy}</b>
-                  <span className="muted">· {ruleLabel(h)}</span>
+                  <span className="muted">› {ruleLabel(t, h.path?.length || h.otherwise ? h.path || [] : [Number(h.rule)], !!h.otherwise, h.rule_name)}</span>
                 </div>
               ))}
-            </div>
-            <div className="ptest-term" data-testid="test-terminal">
-              → {describeTerminal(res.terminal, t, policyNames)}{res.reason && <span className="muted"> ({res.reason})</span>}
             </div>
             {res.fields && Object.keys(res.fields).length > 0 && (
               <div className="ptest-fields muted">
@@ -125,6 +124,6 @@ export default function TestModal({ open, onClose, animateFrom, cfg }: {
           </div>
         )}
       </form>
-    </Modal>
+    </Card>
   );
 }

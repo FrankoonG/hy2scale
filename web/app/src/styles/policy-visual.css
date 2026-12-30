@@ -1,0 +1,80 @@
+/* Visual view of one set (React Flow; loaded with its chunk). Node
+   sizes must match visual/layout.ts. Colour
+   bars are ::before backgrounds so Dark Reader keeps them visible. */
+.pvis{display:flex;height:max(420px,calc(100dvh - 220px));border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;background:var(--bg)}
+.pvis-canvas{position:relative;flex:1;min-width:0}
+.pvis .react-flow{background:var(--bg);--xy-background-pattern-color-props:var(--border)}
+.pvis-topbar{top:8px;left:8px;right:8px}
+.pvis-sep{width:1px;height:18px;background:var(--border);margin:0 2px}
+.pvis .iface-topo-tool:disabled,.pvis .iface-topo-tool:disabled:hover{opacity:.45;cursor:not-allowed;color:var(--text-muted);border-color:var(--border)}
+
+/* nodes */
+.pv-node{position:relative;box-sizing:border-box;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);box-shadow:var(--shadow);font-size:12px;line-height:1.4;cursor:pointer}
+.pv-node.is-sel{border-color:var(--primary);box-shadow:0 0 0 2px var(--focus-ring),0 0 0 1px var(--primary)}
+.pv-ellip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pv-node::before{content:"";position:absolute;pointer-events:none}
+
+.pv-entry{width:220px;height:52px;padding:7px 12px 0;cursor:default}
+.pv-entry::before{left:-1px;right:-1px;top:-1px;height:4px;border-radius:8px 8px 0 0;background-color:#4361ee}
+.pv-entry.is-condition::before{background-color:#8b5cf6}
+.pv-entry-kind{font-size:10.5px;font-weight:600;color:var(--text-secondary)}
+.pv-entry-name{font-size:13px;font-weight:700}
+
+.pv-rule{width:250px;height:62px;padding:9px 12px}
+.pv-rule.is-off{opacity:.55}
+.pv-rule.is-off .pv-rule-title{text-decoration:line-through}
+.pv-rule-head{display:flex;align-items:center;gap:6px;font-weight:600}
+.pv-rule-cond{margin-top:4px;font-size:11.5px;color:var(--text-secondary)}
+.pv-idx{flex-shrink:0;font-family:var(--mono);font-size:10.5px;color:var(--text-muted)}
+.pv-dot{flex-shrink:0;width:7px;height:7px;border-radius:50%;background-color:var(--dot-off)}
+.pv-dot.on{background-color:var(--green)}
+.pv-port{position:absolute;font-size:10px;font-weight:600;color:var(--text-muted);white-space:nowrap;pointer-events:none}
+.pv-port.is-match{left:100%;top:50%;margin:-17px 0 0 8px;color:var(--blue)}
+.pv-port.is-else{top:100%;left:50%;margin:3px 0 0 9px}
+
+.pv-end{display:flex;align-items:center;gap:8px;width:230px;height:38px;padding:0 10px 0 14px;font-family:var(--mono);font-size:11.5px;font-weight:600}
+.pv-end::before{left:0;top:0;bottom:0;width:4px;border-radius:7px 0 0 7px;background-color:#9ca3af}
+.pv-end.is-exit::before{background-color:#3b82f6}
+.pv-end.is-iface::before{background-color:#8b5cf6}
+.pv-end.is-deny{color:var(--c-red-strong)}
+.pv-end.is-deny::before{background-color:#ef4444}
+.pv-end.is-default::before,.pv-end.is-true::before{background-color:#10b981}
+.pv-end.is-false::before{background-color:#9ca3af}
+.pv-end.is-continue{border-style:dashed;color:var(--text-secondary)}
+.pv-end.is-default-end{background:var(--surface-hover)}
+.pv-end-text{flex:1}
+.pv-end-k{flex-shrink:0;font-family:var(--font);font-size:10px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.3px}
+.pv-end-tag{flex-shrink:1;max-width:45%;font-family:var(--font);font-size:10px;font-weight:600;color:var(--text-secondary)}
+
+.pv-ref{width:230px;height:44px;padding:5px 12px 0 14px;border-style:dashed}
+.pv-ref::before{left:0;top:0;bottom:0;width:4px;border-radius:7px 0 0 7px;background-color:#f59e0b}
+.pv-ref.is-cond::before{background-color:#8b5cf6}
+.pv-ref.is-missing{border-color:var(--red)}
+.pv-ref-kind{font-size:10.5px;font-weight:600;color:var(--text-secondary)}
+.pv-ref-name{font-size:12.5px;font-weight:600}
+
+/* handles: shown as dots, not for connecting */
+.pvis .react-flow__handle.pv-h{width:8px;height:8px;min-width:0;min-height:0;border:2px solid var(--surface);border-radius:50%;background-color:#9ca3af;cursor:inherit}
+.pvis .react-flow__handle.pv-h-match{background-color:#3b82f6}
+.pvis .react-flow__handle.pv-h-cond{background-color:#8b5cf6;width:7px;height:7px}
+
+/* edges */
+.pvis .react-flow__edge-path{stroke:#9ca3af;stroke-width:1.6}
+.pvis .react-flow__edge.is-match .react-flow__edge-path{stroke:#3b82f6}
+.pvis .react-flow__edge.is-call .react-flow__edge-path{stroke:#f59e0b;stroke-width:2}
+.pvis .react-flow__edge.is-start .react-flow__edge-path{stroke:#6b7280}
+.pvis .react-flow__edge.is-ref .react-flow__edge-path{stroke:#8b5cf6;stroke-dasharray:2 4;stroke-width:1.4}
+.pvis .react-flow__edge.is-hl .react-flow__edge-path{stroke-width:2.6}
+
+/* inspector */
+.pvis-inspector{display:flex;flex-direction:column;width:400px;max-width:50%;flex-shrink:0;border-left:1px solid var(--border);background:var(--surface)}
+.pvis-inspector-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border-light);font-size:13px;font-weight:700}
+.pvis-inspector-x{display:inline-flex;padding:4px;border:0;border-radius:5px;background:transparent;color:var(--text-secondary);cursor:pointer}
+.pvis-inspector-x:hover{background-color:var(--surface-hover)}
+.pvis-inspector-x svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.pvis-inspector-body{flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px}
+.pvis-inspector-body .hy-form-group{margin:0}
+.pvis-inspector-body .cond-field{width:130px}
+.pvis-inspector-foot{padding:10px 14px;border-top:1px solid var(--border-light);display:flex;justify-content:flex-end}
+.pvis-refname{font-family:var(--mono);font-size:13px}
+@media(max-width:900px){.pvis{flex-direction:column}.pvis-inspector{width:auto;max-width:none;max-height:55%;border-left:none;border-top:1px solid var(--border)}}

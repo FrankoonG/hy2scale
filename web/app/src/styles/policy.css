@@ -1,13 +1,18 @@
 /* Rules: condition sets, policy sets, direct, dry run. */
 .rules-page{gap:16px}
-.policy-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.pset-name{display:inline-flex;align-items:center;gap:8px}
+/* a set's kind by its icon: a signpost (policy set), a decision (condition set) */
+.pset-icon{display:inline-flex;flex:none}
+.pset-icon.policy{color:var(--green)}
+.pset-icon.condition{color:var(--orange)}
+/* its directory entry: what uses it and its rule count */
+.pset-dirmeta{display:inline-flex;align-items:center;gap:8px}
+.pset-refbadge,.pset-rulecount{display:inline-flex;align-items:center;gap:3px;font-size:11px}
+.pset-refs{display:flex;flex-direction:column;gap:2px;max-height:50vh;overflow:hidden}
+/* a card titled by an editable name gives the name the header's room */
+.hy-card-title:has(>.hy-etitle){flex:1 1 auto;min-width:0;font-size:17px;color:var(--text);text-transform:none;letter-spacing:0}
 
-/* set dialog */
+/* set editor */
 .pset{display:flex;flex-direction:column;gap:14px}
-.pset-rules-title{font-size:12px;font-weight:600;color:var(--text-secondary)}
-.pset-refs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px}
-.pset-ref{padding:1px 8px;border-radius:10px;background:var(--bg);color:var(--text-secondary)}
 .pset-error{font-size:13px;color:var(--red)}
 .prule{display:flex;flex-direction:column;gap:10px;flex:1;min-width:0;padding:10px 12px;border:1px solid var(--border-light);border-radius:var(--radius);background:var(--surface)}
 .prule.off{opacity:.55}
@@ -27,6 +32,7 @@
 .cond-group-head{display:flex;align-items:center;gap:8px;min-height:0}
 .cond-group-head:empty{display:none}
 .cond-leaf{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.cond-leaf>.hy-icon-btn{flex:none;margin-top:4px}
 .cond-label{padding-top:8px;font-size:12px;color:var(--text-muted);white-space:nowrap}
 .cond-field{width:150px;flex:none}
 .cond-value{flex:1;min-width:0}
@@ -34,6 +40,14 @@
 .cond-not.on{border-color:var(--red);background:var(--red);color:#fff}
 .cond-leaf.negated .cond-field .hy-select,.cond-leaf.negated .cond-value .hy-input-wrap{border-color:var(--red)}
 .cond-add{display:flex;flex-wrap:wrap;gap:4px}
+.cond-hint{margin-top:4px;font-size:12px;color:var(--c-orange)}
+/* a value field's forms, on hover: it lies over the next rows, so a solid panel */
+.cond-values-wrap{display:block;min-width:0}
+.cond-syntax{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:baseline;white-space:normal}
+.cond-syntax-row{display:contents}
+.cond-syntax code{font-family:var(--mono);font-size:11.5px;font-weight:600}
+.cond-syntax-foot{grid-column:1/-1;margin-top:4px;color:var(--text-muted)}
+.hy-hovertip:has(>.cond-syntax){background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow-pop);padding:8px 12px}
 
 /* terminal editor */
 .term{display:flex;flex-direction:column;gap:8px;min-width:0}
@@ -46,7 +60,7 @@
 .exit-choice{display:flex;flex-direction:column;gap:10px}
 .exit-choice>.hy-seg{align-self:flex-start}
 
-/* direct dialog */
+/* direct */
 .direct{display:flex;flex-direction:column;gap:16px}
 .direct-sec{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--border-light);border-radius:var(--radius)}
 .direct-sec.locked{opacity:.6}
@@ -67,7 +81,7 @@
 .ptest-chain{display:flex;flex-direction:column;gap:4px;font-size:13px}
 .ptest-hop{display:flex;align-items:center;gap:8px}
 .ptest-depth{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--bg);font-size:11px;color:var(--text-muted)}
-.ptest-term{font-weight:600;color:var(--text)}
+.ptest-decision{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
 .ptest-fields{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px}
 .rules-page .muted,.pset .muted,.direct .muted,.ptest .muted{color:var(--text-muted)}
 
@@ -82,3 +96,14 @@
 .pset-tabs{margin-top:2px}
 .config-editor{height:min(60vh,560px);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;background:var(--surface)}
 .config-editor .cm-editor{height:100%}
+/* a set's config grows with its text: the page scrolls, not a box in it */
+.pset .config-editor{height:auto;min-height:240px;overflow:visible}
+.pset .config-editor .cm-editor{height:auto;min-height:240px;border-radius:var(--radius)}
+.pset .config-editor .cm-scroller{overflow-y:hidden;overflow-x:auto}
+.pvis-loading{height:max(420px,calc(100dvh - 220px));border:1px solid var(--border);border-radius:var(--radius);background:var(--bg)}
+
+/* rules file dialogs */
+.pio{display:flex;flex-direction:column;gap:12px}
+.pio .drop-target.pio-drop{margin-top:0;padding:12px;display:flex;align-items:center;justify-content:center;gap:6px}
+.pio .config-editor{height:min(46vh,420px)}
+.pio-opts{display:flex;flex-direction:column;gap:4px}

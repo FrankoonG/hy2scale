@@ -22,8 +22,8 @@ export function useLeave() {
   const { t } = useTranslation();
   const confirm = useConfirm();
   return useCallback(async () => held.size === 0 || confirm({
-    title: t('rules.graph.discard'), message: t('rules.graph.discardConfirm'),
-    confirmText: t('rules.graph.discard'), cancelText: t('app.cancel'), danger: true,
+    title: t('app.discard'), message: t('app.discardConfirm'),
+    confirmText: t('app.discard'), cancelText: t('app.cancel'), danger: true,
   }), [t, confirm]);
 }
 

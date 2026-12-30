@@ -53,6 +53,7 @@ export default function TerminalEditor({ value, onChange, kind, policies, ifaceA
     }
   };
 
+  const callKnown = value?.type === 'call' && policies.some((p) => p.id === value.policy);
   const choices: Choice[] = [
     ...ENDS[kind]
       .filter((k) => k !== 'iface' || ifaceAvailable || cur === 'iface')
@@ -97,7 +98,10 @@ export default function TerminalEditor({ value, onChange, kind, policies, ifaceA
       )}
       {value?.type === 'call' && (
         <Select value={value.policy} onChange={(e) => onChange({ type: 'call', policy: e.target.value })}
-          options={policies.map((p) => ({ value: p.id, label: p.name }))} />
+          options={[
+            ...policies.map((p) => ({ value: p.id, label: p.name })),
+            ...(callKnown || !value.policy ? [] : [{ value: value.policy, label: value.policy, disabled: true }]),
+          ]} />
       )}
     </div>
   );
