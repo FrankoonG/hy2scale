@@ -190,7 +190,7 @@ function useTrigger(child: Child, on: {
     onMouseEnter: (e: unknown) => { call('onMouseEnter', e); on.enter(); },
     onMouseLeave: (e: unknown) => { call('onMouseLeave', e); on.leave(); },
     onFocus: (e: unknown) => { call('onFocus', e); if (!on.menu && (e as { target: Element }).target.matches?.(':focus-visible')) on.enter(); },
-    onBlur: (e: unknown) => { call('onBlur', e); if (!on.menu) on.leave(); },
+    onBlur: (e: unknown) => { call('onBlur', e); if (!on.menu && !(e as { currentTarget: Element }).currentTarget.matches(':hover')) on.leave(); },
     onMouseDown: (e: unknown) => { call('onMouseDown', e); on.press?.(); },
     onClick: (e: unknown) => { call('onClick', e); on.click?.(e as MouseEvent); },
     ...(on.menu && {
@@ -326,5 +326,109 @@ export function HoverCard({ content, children, side = 'bottom', menu, delay = me
         document.body,
       )}
     </>
+  );
+}
+
+/** The element's own text already says it, in full. */
+function saysItself(el: HTMLElement, text: string) {
+  if (!(el.innerText ?? '').replace(/\s+/g, ' ').includes(text.replace(/\s+/g, ' ').trim())) return false;
+  const cut = (x: Element) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).overflowX !== 'visible';
+  for (let x: Element | null = el, n = 0; x && n < 3; x = x.parentElement, n++) if (cut(x)) return false;
+  return ![...el.querySelectorAll('*')].some(cut);
+}
+
+interface Held { el: HTMLElement; text: string; named: boolean; open: boolean }
+
+/**
+ * Shows every `title` in the document as a HoverTip shows its label, in
+ * place of the browser's own tooltip. Mount it once. The attribute is away
+ * from its element only while the pointer (or the focus) is on it.
+ */
+export function TitleTips() {
+  const [tip, setTip] = useState<{ el: HTMLElement; text: string; instant: boolean } | null>(null);
+  useEffect(() => {
+    let cur: Held | null = null;
+    let timer = 0, watch = 0;
+    const seen = new MutationObserver(() => {
+      const text = cur?.el.getAttribute('title');
+      if (!cur || !text) return; // the change is our own
+      cur.el.removeAttribute('title');
+      cur.text = text;
+      if (cur.named) cur.el.setAttribute('aria-label', text);
+      if (cur.open) setTip((v) => v && { ...v, text });
+    });
+    const hide = () => {
+      window.clearTimeout(timer);
+      if (!cur?.open) return;
+      cur.open = false;
+      lastClosed = performance.now();
+      if (shown.label === hide) shown.label = null;
+      setTip(null);
+    };
+    const release = () => {
+      if (!cur) return;
+      hide();
+      seen.disconnect();
+      window.clearInterval(watch);
+      if (!cur.el.hasAttribute('title')) cur.el.setAttribute('title', cur.text);
+      if (cur.named) cur.el.removeAttribute('aria-label');
+      cur = null;
+    };
+    const take = (el: HTMLElement) => {
+      const text = el.getAttribute('title') || '';
+      const mine: Held = { el, text, named: !el.hasAttribute('aria-label') && !el.textContent?.trim(), open: false };
+      cur = mine;
+      el.removeAttribute('title');
+      if (mine.named) el.setAttribute('aria-label', text);
+      seen.observe(el, { attributes: true, attributeFilter: ['title'] });
+      watch = window.setInterval(() => { if (!el.isConnected) release(); }, 300);
+      const instant = warm();
+      timer = window.setTimeout(() => {
+        if (cur !== mine || saysItself(el, mine.text)) return;
+        shown.label?.();
+        shown.label = hide;
+        mine.open = true;
+        setTip({ el, text: mine.text, instant });
+      }, instant ? 0 : OPEN_DELAY);
+    };
+    const at = (target: EventTarget | null) => {
+      const from = target instanceof Element ? target : null;
+      const el = from?.closest<HTMLElement>('[title]:not([title=""])') ?? null;
+      // still on the one held: an outer title does not take over
+      if (cur && from && cur.el.contains(from) && (!el || !cur.el.contains(el))) return;
+      release();
+      if (el instanceof HTMLElement && el.tagName !== 'IFRAME') take(el);
+    };
+    const over = (e: PointerEvent) => { if (e.pointerType !== 'touch') at(e.target); };
+    const focus = (e: FocusEvent) => { if (e.target instanceof Element && e.target.matches(':focus-visible') && e.target.matches('[title]')) at(e.target); };
+    const blur = (e: FocusEvent) => { if (cur && e.target === cur.el && !cur.el.matches(':hover')) release(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') hide(); };
+    const root = document.documentElement;
+    document.addEventListener('pointerover', over);
+    root.addEventListener('pointerleave', release);
+    document.addEventListener('pointerdown', hide, true);
+    document.addEventListener('focusin', focus);
+    document.addEventListener('focusout', blur);
+    window.addEventListener('keydown', esc);
+    window.addEventListener('hy-overlay-open', hide);
+    return () => {
+      release();
+      document.removeEventListener('pointerover', over);
+      root.removeEventListener('pointerleave', release);
+      document.removeEventListener('pointerdown', hide, true);
+      document.removeEventListener('focusin', focus);
+      document.removeEventListener('focusout', blur);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('hy-overlay-open', hide);
+    };
+  }, []);
+  return createPortal(
+    <AnimatePresence>
+      {tip && (
+        <Panel key="title" anchor={tip.el} side={tip.el.closest('.con-panel,.hy-sidebar') ? 'right' : 'bottom'} gap={6} instant={tip.instant}
+          className="hy-hovertip hy-titletip" role="tooltip">{tip.text}</Panel>
+      )}
+    </AnimatePresence>,
+    document.body,
   );
 }

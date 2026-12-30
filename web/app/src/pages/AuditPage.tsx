@@ -14,6 +14,7 @@ import { GeoDetails, IPFlag } from '@/components/CountryFlag';
 import { useGeo, hostOf, isIPLiteral } from '@/hooks/useGeo';
 import { fmtBytes } from '@/hooks/useFormat';
 import { useStorageDialog } from '@/components/StorageCard';
+import { usePageFilter } from '@/store/searchScope';
 import { usePageActions } from '@/store/barActions';
 
 /*
@@ -80,6 +81,7 @@ export default function AuditPage() {
   const [range, setRange] = useStoredState<Range>('hy-audit-range', '24h');
   const [auto, setAuto] = useStoredState('hy-audit-auto', false, boolCodec);
   const [q, setQ] = useState('');
+  usePageFilter(q, setQ);
   // opened from a user's active device: that user, address and inbound (taken once)
   const location = useLocation();
   const navigate = useNavigate();
@@ -215,7 +217,6 @@ export default function AuditPage() {
             value={range}
             onChange={setRange}
           />
-          <Input className="audit-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('audit.search')} data-testid="audit-q" />
           <span className="spacer" />
           <Toggle size="sm" className="audit-auto" checked={auto} onChange={(e) => setAuto(e.target.checked)} label={t('audit.autoRefresh')} />
         </div>

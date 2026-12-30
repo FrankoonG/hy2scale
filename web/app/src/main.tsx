@@ -10,7 +10,7 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './queryClient';
-import { ToastProvider, ConfirmProvider, setImperativeToast, useToast, UiLabelsProvider } from '@hy2scale/ui';
+import { ToastProvider, ConfirmProvider, setImperativeToast, useToast, TitleTips, UiLabelsProvider } from '@hy2scale/ui';
 import { useTranslation } from 'react-i18next';
 import '@hy2scale/ui/css';
 import '@/styles/index.css';
@@ -96,6 +96,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <ConfirmProvider>
             <ToastBridge />
             <LeaveGuard />
+            <TitleTips />
             <UiLabels>
               <App />
             </UiLabels>

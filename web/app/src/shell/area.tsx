@@ -7,6 +7,7 @@ import clsx from 'clsx';
 import { HoverTip, IconCheck } from '@hy2scale/ui';
 import { useColumn, useCrumbs } from '@/store/layout';
 import { offProps, useBarActions } from '@/store/barActions';
+import { useScopeResults } from '@/store/searchScope';
 
 export const PanelContext = createContext<HTMLElement | null>(null);
 
@@ -51,6 +52,11 @@ export function AreaList({ count, groups, empty }: { count?: number; groups: Are
   }, [count, current?.label, current?.parent]);
   useEffect(() => () => useCrumbs.getState().set(null), []);
   const actions = useBarActions((x) => x.actions);
+  // the search on this page finds what is listed here
+  useScopeResults((q) => groups.flatMap((g) => g.items.filter((it) => it.key !== 'all' && it.onClick && !it.disabled
+    && [it.label, it.parent, g.label].some((x) => x?.toLowerCase().includes(q))).map((it) => ({
+    key: `${g.key}:${it.key}`, label: it.label, sub: it.parent ?? g.label, icon: it.lead, run: () => it.onClick!(document.body),
+  }))));
   const closeDrawer = () => useColumn.getState().setDrawer(false);
   return (
     <AreaPanel>

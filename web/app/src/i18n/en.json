@@ -1302,7 +1302,6 @@
   "audit.down": "Download",
   "audit.result": "Result",
   "audit.any": "Any",
-  "audit.search": "Search",
   "audit.autoRefresh": "Auto refresh",
   "audit.refresh": "Refresh",
   "audit.exportCsv": "Export CSV",
@@ -1404,7 +1403,6 @@
   "logs.warn": "Warnings",
   "logs.error": "Errors",
   "logs.sources": "Sources",
-  "logs.search": "Search",
   "logs.download": "Download",
   "logs.wrap": "Wrap lines",
   "logs.empty": "No log lines",
@@ -1691,5 +1689,13 @@
   "pub.needsPermission": "Needs permission",
   "pub.title": "Public rendezvous",
   "pub.unavailable": "Public rendezvous is unavailable.",
-  "pub.use": "Use public services"
+  "pub.use": "Use public services",
+  "search.title": "Search",
+  "search.placeholder": "Search pages, nodes, users, rules",
+  "search.inPage": "Search {{page}}",
+  "search.everywhere": "Search everywhere",
+  "search.clear": "Clear search",
+  "search.none": "No matches",
+  "search.pages": "Pages",
+  "build.platform": "Platform"
 }

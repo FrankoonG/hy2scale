@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { IconDownload, IconRotateCw, IconWrapText, Input, Pager, useStoredState, boolCodec } from '@hy2scale/ui';
+import { IconDownload, IconRotateCw, IconWrapText, Pager, useStoredState, boolCodec } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { LogEntry } from '@/api';
 import { useNodeStore } from '@/store/node';
 import { AreaList } from '@/shell/area';
-import { ContentActions } from '@/shell/ContentActions';
 import { usePageActions } from '@/store/barActions';
+import { usePageFilter } from '@/store/searchScope';
 import { useStorageDialog } from '@/components/StorageCard';
 import { downloadBlob } from '@/utils/download';
 
@@ -121,6 +121,7 @@ export default function LogsPage() {
     return { all: live.length, warn: warn + error, error };
   }, [live]);
   const sources = useMemo(() => [...new Set(live.map((e) => e.src).filter(Boolean))].sort(), [live]);
+  usePageFilter(query, setQuery);
   const q = query.trim().toLowerCase();
   const shown = useMemo(() => live.filter((e) =>
     (level === 'all' || (level === 'warn' ? e.level !== 'info' : e.level === 'error'))
@@ -224,9 +225,6 @@ export default function LogsPage() {
   return (
     <div className="hy-page logs-page">
       {directory}
-      <ContentActions>
-        <Input className="logs-search" value={query} placeholder={t('logs.search')} onChange={(e) => setQuery(e.target.value)} data-testid="logs-search" />
-      </ContentActions>
       <div className="logs-card">
         <div className="logs-body">
           <div ref={viewRef} className={clsx('logs-view', wrap && 'wrap')} onScroll={onScroll} data-testid="logs-view">

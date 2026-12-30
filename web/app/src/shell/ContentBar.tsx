@@ -13,15 +13,15 @@ const PLACE = 32;
  * is not on screen the page's actions come here too, an icon each; those
  * without room fold into a "more" menu.
  */
-export default function ContentBar({ title, listShown, narrow, onMenu, identity }: {
+export default function ContentBar({ title, listShown, narrow, onMenu, search }: {
   title: string;
   /** the directory (with the page's actions) is on screen */
   listShown: boolean;
   narrow: boolean;
   /** opens the navigation drawer (narrow screens) */
   onMenu: () => void;
-  /** this node's name and version, while the directory's head is not there to hold them */
-  identity?: ReactNode;
+  /** the search field, while the directory's head is not there to hold it */
+  search?: ReactNode;
 }) {
   const { t } = useTranslation();
   const crumbs = useCrumbs();
@@ -78,6 +78,7 @@ export default function ContentBar({ title, listShown, narrow, onMenu, identity 
         {crumbs.current && <><IconChevronRight size={14} className="con-crumb-sep" /><span className="con-crumb last" ref={last} title={crumbs.current}>{crumbs.current}</span></>}
       </nav>
       <span className="con-fill" ref={fill} />
+      {search}
       <div className="con-content-actions" ref={setSlot} data-testid="content-actions" />
       <div className="con-actions" ref={row}>
         {shown.map(icon)}
@@ -91,7 +92,6 @@ export default function ContentBar({ title, listShown, narrow, onMenu, identity 
         )}
         {pinned.map(icon)}
       </div>
-      {identity}
     </div>
   );
 }

@@ -28,14 +28,6 @@
 /* ====== Tooltip ====== */
 .hy-tooltip-wrap{position:relative;display:inline-flex}
 .hy-tooltip-wrap:has(> .hy-link-box){display:flex;width:100%}
-/* `white-space: pre-wrap` (was `pre`) lets long unbroken lines soft-wrap
-   instead of overflowing the rounded container; explicit \n / line
-   breaks in the content are still preserved.
-   `max-width` raised from a hard 300px to a viewport-responsive cap so
-   longer conflict messages or mono blocks size to content rather than
-   clipping into a narrow strip. The `min(560px, …)` keeps small
-   screens sane. */
-.hy-tooltip{position:fixed;z-index:99999;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:8px 12px;font-family:var(--mono);font-size:12px;box-shadow:var(--shadow-tip);pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;max-width:min(560px,calc(100vw - 24px));margin-top:2px}
 
 
 /* ====== Dropdown ====== */
@@ -64,6 +56,11 @@
 /* HoverTip / HoverCard */
 .hy-hovertip{z-index:99999;padding:5px 9px;border-radius:6px;background:var(--text);color:var(--surface);font-size:12px;font-weight:500;line-height:1.4;white-space:nowrap;pointer-events:none;box-shadow:var(--shadow-tip)}
 .hy-hovercard{z-index:9999;max-height:calc(100vh - 16px);overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow-pop);padding:5px}
+/* a native title shown as a tip: it may be a sentence or several lines */
+.hy-titletip{white-space:pre-line;overflow-wrap:anywhere;max-width:min(420px,calc(100vw - 16px))}
+/* Tooltip: details in a HoverCard. pre-wrap keeps the content's own line
+   breaks and lets long unbroken ones wrap. */
+.hy-tooltip{padding:8px 12px;border-radius:6px;font-family:var(--mono);font-size:12px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(560px,calc(100vw - 24px));cursor:auto}
 /* ====== Editable title (a dialog or card title that is the item's name) ====== */
 .hy-etitle{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;flex:1}
 .hy-etitle-input{align-self:stretch}

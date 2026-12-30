@@ -1,53 +1,25 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import {
-  HoverTip, Sidebar, useMediaQuery, type IconComponent, IconChevronLeft, IconChevronRight,
-  IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconServer, IconPlug,
-  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconWrench, IconClipboardList,
-} from '@hy2scale/ui';
+import { AnimatePresence } from 'framer-motion';
+import { HoverTip, Sidebar, useMediaQuery, IconChevronLeft, IconChevronRight } from '@hy2scale/ui';
 import { useAuthStore } from '@/store/auth';
-import { useNodeStore } from '@/store/node';
 import { useColumn } from '@/store/layout';
 import UserMenu from '@/components/UserMenu';
-import VersionMenu from '@/components/VersionMenu';
+import LogoMenu from '@/components/LogoMenu';
 import { usePageViewStore, isTopoPage } from '@/store/pageView';
 import BrandLogo from '@/components/login/BrandLogo';
 import ContentBar from '@/shell/ContentBar';
 import { PanelContext } from '@/shell/area';
 import { playAppEnter, takeHandoff } from '@/hooks/authTransition';
-import { SELF_KEY } from '@/utils/nodeKeys';
-
-// Navigation icons: one per page, matching what the page manages.
-const icons: Record<string, IconComponent> = {
-  overview: IconLayoutDashboard,   // dashboard
-  nodes: IconWaypoints,            // mesh peers
-  members: IconShare2,             // member networks
-  interfaces: IconEthernetPort,    // network interfaces
-  rules: IconSplit,                // traffic split by IP / domain
-  users: IconUsers,
-  proxies: IconServer,             // inbound proxy / VPN services
-  endpoints: IconPlug,             // WireGuard endpoints
-  tls: IconShieldCheck,            // certificates
-  tools: IconWrench,               // network tests and a terminal
-  audit: IconClipboardList,        // flow records
-  logs: IconScrollText,
-  settings: IconSettings,
-};
-
-const navGroups: { key: string; label?: string; items: string[] }[] = [
-  { key: 'main', items: ['overview'] },
-  { key: 'network', label: 'nav.groupNetwork', items: ['nodes', 'members', 'interfaces', 'rules'] },
-  { key: 'access', label: 'nav.groupAccess', items: ['users', 'proxies', 'endpoints', 'tls'] },
-];
-const bottomNav = ['tools', 'audit', 'logs', 'settings'];
-const navKeys = [...navGroups.flatMap((g) => g.items), ...bottomNav];
-const navPath = (key: string) => `/${key}`;
+import { bottomNav, navGroups, navIcons, navKeys, navPath } from '@/shell/nav';
+import { SearchField, isMac } from '@/shell/SearchField';
+import SearchPalette from '@/shell/SearchPalette';
 
 /**
- * The frame: an icon rail for the pages, the page's directory (its actions
- * and objects), and the content under its own bar. The directory can be
+ * The frame: an icon rail for the pages, the page's directory (the search,
+ * its actions and objects), and the content under its own bar. The directory can be
  * hidden per page. On narrow screens the rail and the directory are
  * drawers.
  */
@@ -57,7 +29,6 @@ export default function MainLayout({ children }: { children: ReactNode }) {
   useLayoutEffect(() => { const h = takeHandoff('login'); if (h) playAppEnter(h); }, []);
   const navigate = useNavigate();
   const location = useLocation();
-  const node = useNodeStore((s) => s.node);
   const narrow = useMediaQuery('(max-width: 768px)');
   const [navOpen, setNavOpen] = useState(false);
   const [panel, setPanel] = useState<HTMLElement | null>(null);
@@ -84,19 +55,25 @@ export default function MainLayout({ children }: { children: ReactNode }) {
   }, [drawer, setDrawer]);
 
   const navItem = (key: string) => {
-    const Icon = icons[key];
+    const Icon = navIcons[key];
     return { key, label: t(`nav.${key}`), icon: <Icon />, disabled: forcePasswordChange && key !== 'settings' };
   };
 
-  const identity = (
-    <div className="con-identity">
-      {node?.name && (
-        <button type="button" className="node-badge" title={t('app.selectSelfNode')} data-testid="node-badge"
-          onClick={() => { setNavOpen(false); navigate('/nodes', { state: { select: SELF_KEY } }); }}>{node.name}</button>
-      )}
-      {node?.version && <VersionMenu version={node.version} />}
-    </div>
-  );
+  // Ctrl K (⌘K): the search. Not over a dialog, and a terminal keeps its own Ctrl K.
+  const [searching, setSearching] = useState(false);
+  const closeSearch = useCallback(() => setSearching(false), []);
+  useEffect(() => {
+    if (forcePasswordChange) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'k' || e.altKey || e.shiftKey || !(isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+      if ((e.target as Element | null)?.closest?.('.xterm') || document.querySelector('.hy-modal')) return;
+      e.preventDefault();
+      setSearching((v) => !v);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [forcePasswordChange]);
+  const search = (className?: string) => <SearchField className={className} disabled={forcePasswordChange} onSearch={() => setSearching(true)} />;
 
   return (
     <PanelContext.Provider value={panel}>
@@ -109,15 +86,18 @@ export default function MainLayout({ children }: { children: ReactNode }) {
           mobile={narrow && navOpen}
           onClose={() => setNavOpen(false)}
           collapsed={!narrow}
-          logo={narrow ? <><BrandLogo /><div className="hy-brand">HY2 SCALE</div></> : <BrandLogo size={24} />}
-          header={narrow ? identity : undefined}
+          logo={(
+            <LogoMenu side={narrow ? 'bottom' : 'right'} disabled={forcePasswordChange} onNavigate={() => setNavOpen(false)}>
+              {narrow ? <><BrandLogo /><div className="hy-brand">HY2 SCALE</div></> : <BrandLogo size={24} />}
+            </LogoMenu>
+          )}
           footer={<UserMenu side={narrow ? 'top' : 'right'} />}
         />
 
         {narrow && drawer && <div className="hy-modal-overlay con-veil" onClick={() => setDrawer(false)} />}
         {/* always mounted: the page renders its directory into it */}
         <div className={clsx('con-col', !hasList && 'none', hidden && !narrow && 'hidden', narrow && drawer && 'open')} data-testid="area-column">
-          {!narrow && <div className="con-col-bar">{listShown && identity}</div>}
+          {!narrow && <div className="con-col-bar">{listShown && search()}</div>}
           <aside className="con-panel" ref={setPanel} data-testid="area-panel" />
         </div>
 
@@ -131,12 +111,13 @@ export default function MainLayout({ children }: { children: ReactNode }) {
             </HoverTip>
           )}
           <ContentBar title={t(`nav.${page}`)} listShown={listShown} narrow={narrow} onMenu={() => setNavOpen(true)}
-            identity={!listShown && !narrow ? identity : undefined} />
+            search={!listShown ? search('in-bar') : undefined} />
           <div className={clsx('con-content', view === 'topo' && 'full')} ref={content}>
             <div className="page-enter" key={page}>{children}</div>
           </div>
         </div>
       </div>
+      <AnimatePresence>{searching && <SearchPalette key="search" page={page} onClose={closeSearch} />}</AnimatePresence>
     </PanelContext.Provider>
   );
 }

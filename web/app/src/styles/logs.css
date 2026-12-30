@@ -6,7 +6,6 @@
 .logs-card>.hy-card-header{flex-wrap:wrap;row-gap:8px}
 .logs-card>.hy-card-body{flex:1;min-height:0;display:flex;flex-direction:column}
 .logs-src-select{width:150px}
-.logs-search{width:200px;min-width:0}
 .logs-body{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
 .logs-view{flex:1;min-height:0;overflow:auto;padding:0 0 6px;font-family:var(--mono);font-size:12px;line-height:1.55;background:var(--surface)}
 .log-row{display:grid;grid-template-columns:62px 40px minmax(56px,max-content) minmax(0,1fr);gap:10px;padding:1px 20px;border-left:3px solid transparent;white-space:pre}
@@ -33,5 +32,4 @@
   .log-lvl{display:none}
   .log-src{grid-column:2}
   .log-msg{grid-column:1/-1}
-  .logs-search{width:112px}
 }

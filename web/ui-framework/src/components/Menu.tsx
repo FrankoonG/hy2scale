@@ -52,14 +52,16 @@ export interface MenuSubProps {
   icon?: IconComponent;
   label: ReactNode;
   meta?: ReactNode;
-  children: ReactNode;
+  /** The choices; gets close() to shut after one. */
+  children: ReactNode | ((close: () => void) => ReactNode);
+  className?: string;
   testId?: string;
 }
 
 /** A row whose choices open beside it. */
-export function MenuSub({ icon: Icon, label, meta, children, testId }: MenuSubProps) {
+export function MenuSub({ icon: Icon, label, meta, children, className, testId }: MenuSubProps) {
   return (
-    <HoverCard menu side="right" content={children}>
+    <HoverCard menu side="right" className={className} content={children}>
       <button type="button" role="menuitem" className="hy-dropdown-item" data-testid={testId}>
         {Icon && <Icon />}
         <span>{label}</span>

@@ -50,7 +50,7 @@ export { ConfirmProvider, useConfirm } from './components/ConfirmDialog';
 export { ToastProvider, useToast, setImperativeToast, toast } from './components/Toast';
 export { Tooltip } from './components/Tooltip';
 export type { TooltipProps } from './components/Tooltip';
-export { HoverTip, HoverCard } from './components/HoverTip';
+export { HoverTip, HoverCard, TitleTips } from './components/HoverTip';
 export type { HoverTipProps, HoverCardProps, HoverSide } from './components/HoverTip';
 export { MenuItem, MenuRadioItem, MenuSub, MenuSeparator, MenuCheck } from './components/Menu';
 export type { MenuItemProps, MenuSubProps, MenuCheckProps } from './components/Menu';

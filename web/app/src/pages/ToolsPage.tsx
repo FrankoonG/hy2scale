@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { AreaList } from '@/shell/area';
@@ -42,6 +43,10 @@ export default function ToolsPage() {
     setTab(next);
     setSeen((s) => (s.has(next) ? s : new Set(s).add(next)));
   };
+  // another place may ask for one (navigation state { tab })
+  const location = useLocation();
+  const asked = (location.state as { tab?: string } | null)?.tab;
+  useEffect(() => { if (asked && ORDER.includes(asked as Key)) show(asked); }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const panel = (k: Key, node: React.ReactNode) => seen.has(k) && (
     <div key={k} className={`tool-panel ${tab === k ? dir.current : ''}`} hidden={tab !== k} data-testid={`tool-panel-${k}`}>{node}</div>
   );

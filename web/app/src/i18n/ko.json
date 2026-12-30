@@ -1302,7 +1302,6 @@
   "audit.down": "다운로드",
   "audit.result": "결과",
   "audit.any": "전체",
-  "audit.search": "검색",
   "audit.autoRefresh": "자동 새로고침",
   "audit.refresh": "새로고침",
   "audit.exportCsv": "CSV 내보내기",
@@ -1404,7 +1403,6 @@
   "logs.warn": "경고",
   "logs.error": "오류",
   "logs.sources": "소스",
-  "logs.search": "검색",
   "logs.download": "다운로드",
   "logs.wrap": "줄 바꿈",
   "logs.empty": "로그 없음",
@@ -1691,5 +1689,13 @@
   "pub.needsPermission": "허가 필요",
   "pub.title": "공용 랑데부",
   "pub.unavailable": "공용 랑데부를 사용할 수 없습니다.",
-  "pub.use": "공용 서비스 사용"
+  "pub.use": "공용 서비스 사용",
+  "search.title": "검색",
+  "search.placeholder": "페이지, 노드, 사용자, 규칙 검색",
+  "search.inPage": "{{page}} 검색",
+  "search.everywhere": "전체 검색",
+  "search.clear": "검색 지우기",
+  "search.none": "일치 항목 없음",
+  "search.pages": "페이지",
+  "build.platform": "플랫폼"
 }

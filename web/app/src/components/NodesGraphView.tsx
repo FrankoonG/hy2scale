@@ -1915,8 +1915,8 @@ export default function NodesGraphView({ topology, selfId, selfName, onOpenRemot
   })();
 
   // ---------------------------------------------------------------- chrome
-  // ResponsiveActions closes its ⋯ menu on Escape.
-  const closeMore = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  // The ⋯ menu closes on Escape, once the submenu in it is gone.
+  const closeMore = () => { setTimeout(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))); };
   const more: ReactNode = narrow
     ? (geoMode ? <TopoSubmenu {...geoMenuShell} onDone={closeMore}>{(close) => geoMenuBody(close)}</TopoSubmenu> : <CanvasSubmenu {...canvasMenu} onDone={closeMore} />)
     : null;

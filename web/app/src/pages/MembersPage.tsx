@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, Badge, Button, IconLink, IconPlus, Table, Toggle, useConfirm, useModalState, useSelection, useToast, type Column } from '@hy2scale/ui';
 import {
@@ -194,6 +195,14 @@ export default function MembersPage() {
   const net = nets.find((n) => n.id === chosen) || nets[0];
   const [pick, setPick] = useState<{ net: string; device: string; turn: number }>();
   const [member, setMember] = useState<string>();
+  // another place may ask for a network or a member (navigation state { net, member })
+  const location = useLocation();
+  const asked = location.state as { net?: string; member?: string } | null;
+  useEffect(() => {
+    if (!asked?.net) return;
+    setChosen(asked.net);
+    setPick((p) => ({ net: asked.net!, device: asked.member ?? '', turn: (p?.turn ?? 0) + 1 }));
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const gone = (n: MeshNetwork) => n.state === 'removed' || n.state === 'left';
   const items = nets.flatMap((n) => [
     {

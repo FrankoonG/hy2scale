@@ -9,6 +9,7 @@ import { usePolicySets } from '@/components/users/userKind';
 import { AreaList } from '@/shell/area';
 import SelectionBar, { pickRow } from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
+import { useNavSelect } from '@/hooks/useNavSelect';
 import { useImportExport } from '@/components/ImportExport';
 import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
 import { useBulkAction } from '@/hooks/useBulkAction';
@@ -42,6 +43,7 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
   const config = useModalState<WgPeerConfig>();
 
   const selection = useSelection(peers.map((p) => p.name));
+  useNavSelect(peers.map((p) => p.name), selection);
   const selected = pickSelected(peers, selection.selected, (p) => p.name);
   const bulk = useBulkAction(['wireguard']);
   const bulkDelete = () => bulk(selection.selected, (name) => api.deleteWGPeer(name), {
