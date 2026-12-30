@@ -50,6 +50,10 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ msg: string; path?: string } | null>(null);
   const [tab, setTab] = useState<SetTab>(startTab === 'visual' ? 'visual' : 'flow');
+  // what is on screen when a save comes back: the tab may have changed, or the pane be gone
+  const now = useRef<{ tab: SetTab; here: boolean }>({ tab, here: true });
+  now.current.tab = tab;
+  useEffect(() => { const n = now.current; n.here = true; return () => { n.here = false; }; }, []);
   const [text, setText] = useState('');
   const [diags, setDiags] = useState<Diag[]>([]);
   const { data: ifaces = [] } = useQuery({ queryKey: ['systemInterfaces'], queryFn: api.getInterfaces, enabled: tab === 'config' });
@@ -134,7 +138,7 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
       if (res?.warnings?.length) toast.info(res.warnings.join('; '));
       await qc.invalidateQueries({ queryKey: ['policy'] });
       toast.success(t('policy.saved'));
-      onDone(editing?.id ?? res.id, tab);
+      if (now.current.here) onDone(editing?.id ?? res.id, now.current.tab);
     } catch (e: any) {
       const msg = String(e?.message || e);
       const path = e instanceof PolicyValidationError ? e.path : undefined;

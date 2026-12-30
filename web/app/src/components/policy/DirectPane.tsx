@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
@@ -41,6 +41,8 @@ export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone:
   const opened = useRef(JSON.stringify(form));
   const dirty = JSON.stringify(form) !== opened.current;
   const [saving, setSaving] = useState(false);
+  const here = useRef(true); // a save may come back after the pane is gone
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const { direct, depth, sys, sources } = form;
   const setSys = (fn: (s: PolicySystem) => PolicySystem) => setForm((f) => ({ ...f, sys: fn(f.sys) }));
 
@@ -60,7 +62,7 @@ export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone:
       await qc.invalidateQueries({ queryKey: ['policy'] });
       qc.invalidateQueries({ queryKey: ['policyStatus'] });
       toast.success(t('policy.saved'));
-      onDone();
+      if (here.current) onDone();
     } catch (e: any) {
       toast.error(String(e?.message || e));
     } finally {
