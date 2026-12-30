@@ -48,7 +48,11 @@ export const FIELDS: FieldInfo[] = [
     { ex: '*.example.com', key: 'policy.syntax.domainSub' },
     { ex: '~example', key: 'policy.syntax.domainKeyword' },
   ] },
-  { field: 'dst_geo', input: 'text', placeholder: 'JP, DE', geo: true, syntax: [{ ex: 'JP', key: 'policy.syntax.country' }] },
+  { field: 'dst_geo', input: 'text', placeholder: 'JP, DE', geo: true, syntax: [
+    { ex: 'JP', key: 'policy.syntax.country' },
+    { ex: 'DE/Bavaria', key: 'policy.syntax.region' },
+    { ex: 'DE/Bavaria/Munich', key: 'policy.syntax.city' },
+  ] },
   { field: 'dst_asn', input: 'text', placeholder: '13335', geo: true, syntax: [
     { ex: '13335', key: 'policy.syntax.asn' },
     { ex: 'AS13335', key: 'policy.syntax.asnPrefix' },

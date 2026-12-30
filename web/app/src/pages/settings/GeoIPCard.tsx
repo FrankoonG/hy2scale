@@ -29,7 +29,7 @@ export default function GeoIPCard() {
   const auto = status?.auto;
   const checking = mode === 'auto' && auto?.state === 'checking';
 
-  const refresh = () => { clearGeoCache(); qc.invalidateQueries({ queryKey: ['geoStatus'] }); };
+  const refresh = () => { clearGeoCache(); qc.invalidateQueries({ queryKey: ['geoStatus'] }); qc.invalidateQueries({ queryKey: ['geoPlaces'] }); };
   // While an automatic check runs, follow it.
   useEffect(() => {
     if (!checking) return;

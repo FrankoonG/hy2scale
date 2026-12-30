@@ -42,6 +42,8 @@
 .cond-leaf.negated .cond-field .hy-select,.cond-leaf.negated .cond-value .hy-input-wrap{border-color:var(--red)}
 .cond-add{display:flex;flex-wrap:wrap;gap:4px}
 .cond-hint{margin-top:4px;font-size:12px;color:var(--c-orange)}
+.place-pick{display:flex;flex-direction:column;gap:6px;min-width:0}
+.place-wait{margin-top:4px;font-size:12px;color:var(--text-muted)}
 /* a value field's forms, on hover: it lies over the next rows, so a solid panel */
 .cond-values-wrap{display:block;min-width:0}
 .cond-syntax{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:baseline;white-space:normal}

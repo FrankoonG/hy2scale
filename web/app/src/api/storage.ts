@@ -37,6 +37,13 @@ export const deleteGeoDatabase = (kind: GeoKind) => api(`/geoip/${kind}`, { meth
 export const lookupGeo = (ips: string[], lang: string) =>
   api<{ results: Record<string, GeoInfo> }>('/geoip/lookup', { method: 'POST', body: JSON.stringify({ ips, lang }) });
 
+/** A country (key: its code), a region or a city (key: its English name, as rules have it). */
+export interface GeoPlace { key: string; name: string }
+export interface GeoPlaces { state: 'none' | 'building' | 'ready'; items: GeoPlace[] }
+/** One level of the city database's places: countries, a country's regions, or a region's cities. */
+export const getGeoPlaces = (country: string, region: string, lang: string) =>
+  api<GeoPlaces>(`/geoip/places?${new URLSearchParams({ country, region, lang })}`);
+
 /** Uploads a database file (.mmdb, .mmdb.gz, .tar.gz) with progress. */
 export function uploadGeoDatabase(file: File, onProgress?: (pct: number) => void): Promise<{ kind: GeoKind; type: string; build?: string }> {
   return new Promise((resolve, reject) => {

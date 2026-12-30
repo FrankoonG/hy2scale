@@ -49,6 +49,8 @@ export interface MultiSelectProps {
 }
 
 const MAX_HEIGHT = 300;
+/** Rows put into the list at a time: a list may have thousands. */
+const CHUNK = 200;
 
 /**
  * Multiple choice in a select-like box: the chosen values show as small
@@ -62,6 +64,7 @@ export function MultiSelect({
   const L = useUiLabels();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [rows, setRows] = useState(CHUNK);
   const [fit, setFit] = useState(value.length);
   const rootRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -107,6 +110,7 @@ export function MultiSelect({
   const openList = () => {
     if (disabled) return;
     setQuery('');
+    setRows(CHUNK);
     setOpen((o) => !o);
   };
 
@@ -171,11 +175,15 @@ export function MultiSelect({
               {searchable && (
                 <div className="hy-multi-search">
                   <IconSearch size={14} />
-                  <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={L.search}
+                  <input ref={searchRef} value={query} onChange={(e) => { setQuery(e.target.value); setRows(CHUNK); }} placeholder={L.search}
                     data-testid={testId ? `${testId}-search` : undefined} />
                 </div>
               )}
-              <div className="hy-multi-list" role="listbox" aria-multiselectable>
+              <div className="hy-multi-list" role="listbox" aria-multiselectable
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (rows < shown.length && el.scrollTop + el.clientHeight > el.scrollHeight - MAX_HEIGHT) setRows(rows + CHUNK);
+                }}>
                 {!q && actions?.map((a) => (
                   <button key={a.key} type="button" className="hy-multi-item hy-multi-action" data-testid={testId ? `${testId}-${a.key}` : undefined}
                     onClick={() => { setOpen(false); a.onClick(); }}>
@@ -184,7 +192,7 @@ export function MultiSelect({
                   </button>
                 ))}
                 {shown.length === 0 && <div className="hy-multi-empty">{L.noResults}</div>}
-                {shown.map((o) => (
+                {shown.slice(0, rows).map((o) => (
                   <label key={o.value} className={clsx('hy-multi-item', selected.has(o.value) && 'on', o.disabled && 'disabled', detailBelow && o.detail && 'stacked')}>
                     <input type="checkbox" checked={selected.has(o.value)} disabled={o.disabled} onChange={() => toggle(o.value)} />
                     {!q && <OptionTreeLines tree={o.tree} />}

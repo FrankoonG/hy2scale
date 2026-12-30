@@ -4,6 +4,8 @@ import clsx from 'clsx';
 import { Button, HoverTip, IconButton, Input, MultiSelect, Select, SegmentedControl, IconX } from '@hy2scale/ui';
 import type { Cond, CondField } from '@/api/policy';
 import { FIELDS, fieldInfo, parseValues } from './shared';
+import { parsePlaces } from './places';
+import PlacePicker from './PlacePicker';
 
 const MAX_DEPTH = 4;
 
@@ -114,6 +116,20 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
 
   if (inner.type !== 'match') return null;
   const info = fieldInfo(inner.field);
+  const setValues = (values: string[]) => setInner({ ...inner, values });
+  const textInput = (change: (v: string[]) => void) => (
+    <HoverTip label={info.syntax && (
+      <span className="cond-syntax" data-testid="cond-syntax">
+        {info.syntax.map((x) => <span key={x.ex} className="cond-syntax-row"><code>{x.ex}</code><span>{t(x.key)}</span></span>)}
+        <span className="cond-syntax-foot">{t('policy.syntax.many')}</span>
+      </span>
+    )}>
+      <span className="cond-values-wrap">
+        <ValuesInput values={inner.values} placeholder={info.placeholder} onChange={change}
+          parse={inner.field === 'dst_geo' ? parsePlaces : parseValues} />
+      </span>
+    </HoverTip>
+  );
   return (
     <div className={clsx('cond-leaf', negated && 'negated')} data-testid="cond-leaf">
       {notBtn}
@@ -126,26 +142,15 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
           }))} />
       </div>
       <div className="cond-value">
-        {info.input === 'text'
-          ? (
-            <HoverTip label={info.syntax && (
-              <span className="cond-syntax" data-testid="cond-syntax">
-                {info.syntax.map((x) => <span key={x.ex} className="cond-syntax-row"><code>{x.ex}</code><span>{t(x.key)}</span></span>)}
-                <span className="cond-syntax-foot">{t('policy.syntax.many')}</span>
-              </span>
-            )}>
-              <span className="cond-values-wrap">
-                <ValuesInput values={inner.values} placeholder={info.placeholder} onChange={(v) => setInner({ ...inner, values: v })} />
-              </span>
-            </HoverTip>
-          )
-          : (
+        {inner.field === 'dst_geo' && ctx.geo
+          ? <PlacePicker values={inner.values} onChange={setValues} text={textInput} />
+          : info.input === 'text' ? textInput(setValues) : (
             <MultiSelect testId="cond-multi"
               options={info.input === 'user'
                 ? ctx.users.map((u) => ({ value: u.id, label: u.name }))
                 : (info.choices || []).map((c) => ({ value: c, label: inner.field === 'src_kind' ? t(`policy.kind.${c}`) : c.toUpperCase() }))}
               value={inner.values}
-              onChange={(v) => setInner({ ...inner, values: v })}
+              onChange={setValues}
               placeholder={t(info.input === 'user' ? 'policy.pickUsers' : 'policy.pickValues')}
             />
           )}
@@ -157,13 +162,15 @@ function Node({ value, onChange, onRemove, depth, ctx, root }: {
 }
 
 /** Free-text values; the typed text is kept while editing. */
-function ValuesInput({ values, placeholder, onChange }: { values: string[]; placeholder?: string; onChange: (v: string[]) => void }) {
+function ValuesInput({ values, placeholder, onChange, parse }: {
+  values: string[]; placeholder?: string; onChange: (v: string[]) => void; parse: (text: string) => string[];
+}) {
   const [text, setText] = useState(values.join(', '));
   useEffect(() => {
-    if (parseValues(text).join(',') !== values.join(',')) setText(values.join(', '));
+    if (parse(text).join(',') !== values.join(',')) setText(values.join(', '));
   }, [values.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Input value={text} placeholder={placeholder} data-testid="cond-values"
-      onChange={(e) => { setText(e.target.value); onChange(parseValues(e.target.value)); }} />
+      onChange={(e) => { setText(e.target.value); onChange(parse(e.target.value)); }} />
   );
 }
