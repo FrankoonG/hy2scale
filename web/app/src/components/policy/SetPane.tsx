@@ -23,7 +23,7 @@ const loadConfig = () => import('./setConfig');
 const loadVisual = () => import('./visual/VisualEditor');
 const VisualEditor = lazy(loadVisual);
 
-type Tab = 'flow' | 'visual' | 'config';
+export type SetTab = 'flow' | 'visual' | 'config';
 interface Diag { from: number; to: number; message: string }
 
 /**
@@ -31,10 +31,12 @@ interface Diag { from: number; to: number; message: string }
  * a flow (form), a graph (visual) or in config mode (YAML). Leaving config
  * mode and saving from it both require the text to parse.
  */
-export default function SetPane({ kind, editing, cfg, onDone }: {
+export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
   kind: SetKind; editing: ConditionSet | PolicySet | null; cfg?: PolicyConfig;
-  /** after a save (the set's id) or a delete (null) */
-  onDone: (id: string | null) => void;
+  /** the tab it opens with (the one it was saved from) */
+  startTab?: SetTab;
+  /** after a save (the set's id and the tab shown) or a delete (null) */
+  onDone: (id: string | null, tab?: SetTab) => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -47,7 +49,7 @@ export default function SetPane({ kind, editing, cfg, onDone }: {
   const [def, setDef] = useState<End | undefined>(editing?.default);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ msg: string; path?: string } | null>(null);
-  const [tab, setTab] = useState<Tab>('flow');
+  const [tab, setTab] = useState<SetTab>(startTab === 'visual' ? 'visual' : 'flow');
   const [text, setText] = useState('');
   const [diags, setDiags] = useState<Diag[]>([]);
   const { data: ifaces = [] } = useQuery({ queryKey: ['systemInterfaces'], queryFn: api.getInterfaces, enabled: tab === 'config' });
@@ -94,17 +96,22 @@ export default function SetPane({ kind, editing, cfg, onDone }: {
       setDef(body.default);
     }
     setError(null);
-    setTab(k as Tab);
+    setTab(k as SetTab);
   };
 
-  const revert = () => {
+  useEffect(() => { if (startTab === 'config') void switchTab('config'); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const revert = async () => {
     const [n, r, d] = JSON.parse(opened.current) as [string, Rule[], End | null];
     setName(n);
     setRules(r);
     setDef(d ?? undefined);
     setError(null);
     setDiags([]);
-    setTab('flow');
+    if (tab === 'config') {
+      openedText.current = (await loadConfig()).toYaml({ rules: r, default: d ?? undefined }, names);
+      setText(openedText.current);
+    }
   };
 
   const save = async () => {
@@ -127,7 +134,7 @@ export default function SetPane({ kind, editing, cfg, onDone }: {
       if (res?.warnings?.length) toast.info(res.warnings.join('; '));
       await qc.invalidateQueries({ queryKey: ['policy'] });
       toast.success(t('policy.saved'));
-      onDone(editing?.id ?? res.id);
+      onDone(editing?.id ?? res.id, tab);
     } catch (e: any) {
       const msg = String(e?.message || e);
       const path = e instanceof PolicyValidationError ? e.path : undefined;

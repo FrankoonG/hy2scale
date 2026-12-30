@@ -9,7 +9,7 @@ import TopBanner from '@/components/TopBanner';
 import DirectPane from '@/components/policy/DirectPane';
 import { RefsBadge } from '@/components/policy/RefsLine';
 import { useRulesImportExport } from '@/components/policy/RulesImportExport';
-import SetPane from '@/components/policy/SetPane';
+import SetPane, { type SetTab } from '@/components/policy/SetPane';
 import TestPane from '@/components/policy/TestPane';
 import type { SetKind } from '@/components/policy/shared';
 import { AreaList, type AreaItem } from '@/shell/area';
@@ -31,8 +31,8 @@ export default function RulesPage() {
   const io = useRulesImportExport(cfg);
   const leave = useLeave();
   // `turn` changes with every opening: an editor starts from what the node has
-  const [{ pick, turn }, setState] = useState<{ pick: Pick; turn: number }>({ pick: { kind: 'test' }, turn: 0 });
-  const open = (next: Pick) => setState((s) => ({ pick: next, turn: s.turn + 1 }));
+  const [{ pick, turn, tab }, setState] = useState<{ pick: Pick; turn: number; tab?: SetTab }>({ pick: { kind: 'test' }, turn: 0 });
+  const open = (next: Pick, tab?: SetTab) => setState((s) => ({ pick: next, turn: s.turn + 1, tab }));
   const choose = async (next: Pick) => {
     if (JSON.stringify(next) !== JSON.stringify(pick) && await leave()) open(next);
   };
@@ -89,7 +89,7 @@ export default function RulesPage() {
       {pick.kind === 'test' ? <TestPane cfg={cfg} />
         : !cfg ? null
         : pick.kind === 'direct' ? <DirectPane key={turn} cfg={cfg} onDone={() => open(pick)} />
-        : !gone && <SetPane key={turn} kind={pick.kind} editing={set} cfg={cfg} onDone={(to) => open(to ? { kind: pick.kind as SetKind, id: to } : { kind: 'test' })} />}
+        : !gone && <SetPane key={turn} kind={pick.kind} editing={set} cfg={cfg} startTab={tab} onDone={(to, at) => (to ? open({ kind: pick.kind as SetKind, id: to }, at) : open({ kind: 'test' }))} />}
       {io.modal}
     </div>
   );
