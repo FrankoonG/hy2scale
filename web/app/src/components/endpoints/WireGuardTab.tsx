@@ -58,7 +58,7 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
       const to = exitViaSortValue(p.exit_via, p.exit_paths);
       return [to ? { key: `to:${to}`, label: to } : { key: 'direct', label: t('audit.exitKind.direct') }];
     }),
-  ]);
+  ], t('wg.title'));
   const selection = useSelection(shown.map((p) => p.name));
   useNavSelect(shown.map((p) => p.name), selection);
   const selected = pickSelected(shown, selection.selected, (p) => p.name);
