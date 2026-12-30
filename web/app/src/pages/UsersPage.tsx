@@ -4,7 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, Badge, IconPlus, Table, Tooltip, IconCircleAlert, useToast, useSelection, useModalState, type Column,
+  Card, Button, Badge, IconPlus, IconLogOut, IconPencil, IconPower, IconShare2, IconTrash, IconUndo, Table, Tooltip, IconCircleAlert,
+  actionsColumn, useToast, useSelection, useModalState, type Column,
 } from '@hy2scale/ui';
 import type { UserConfig, Session, PasswordConflicts } from '@/api';
 import * as api from '@/api';
@@ -23,7 +24,7 @@ import { ObjectView, useShownObject } from '@/shell/ObjectView';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import UsageMeter from '@/components/UsageMeter';
-import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
+import { BulkButtons, pickSelected } from '@/components/SelectionActions';
 import { boldMarkup } from '@/utils/richText';
 import { userKind, usePolicySets, rowSets } from '@/components/users/userKind';
 
@@ -70,7 +71,6 @@ export default function UsersPage() {
   const selected = pickSelected(users, selection.selected, (u) => u.id);
   const actions = useUserActions();
   const leaving = isLeaving(selected);
-  const one = selected.length === 1 ? selected[0] : null;
 
   // a policy-kind user's exit: the policy sets its rows sign in to here
   const sets = usePolicySets();
@@ -188,6 +188,16 @@ export default function UsersPage() {
       },
       render: (u) => <span className={`cell-small${isPast(u.expiry_date) ? ' text-bad' : ''}`}>{u.expiry_date || '—'}</span>,
     },
+    actionsColumn<UserConfig>((u) => [
+      { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => edit.show(u.id, el) },
+      { key: 'share', icon: IconShare2, label: t('users.share'), onClick: (el) => share.show(u.id, el) },
+      { key: 'toggle', icon: IconPower, label: t(u.enabled ? 'app.bulkDisable' : 'app.bulkEnable'), onClick: () => actions.toggle([u], !u.enabled) },
+      { key: 'reset', icon: IconUndo, label: t('users.bulkResetTraffic'), onClick: () => actions.reset([u]) },
+      u.shared
+        ? { key: 'delete', icon: IconLogOut, label: t('users.leave'), danger: true, onClick: () => actions.remove([u]) }
+        : { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => actions.remove([u]) },
+      u.shared && { key: 'delete-everywhere', icon: IconTrash, label: t('users.deleteEverywhere'), danger: true, onClick: () => actions.deleteEverywhere(u) },
+    ]),
   ];
 
   usePageActions('users', [
@@ -247,15 +257,8 @@ export default function UsersPage() {
         <BulkButtons selected={selected} isEnabled={(u) => u.enabled}
           onToggle={(enabled) => actions.toggle(selected, enabled)} onDelete={() => actions.remove(selected)}
           deleteLabel={leaving ? t('users.leave') : undefined}>
-          <Button size="sm" onClick={() => actions.reset(selected)}>{t('users.bulkResetTraffic')}</Button>
-          {one && <Button size="sm" data-testid="user-share" onClick={(e) => share.show(one.id, e)}>{t('users.share')}</Button>}
-          {one?.shared && (
-            <Button size="sm" variant="danger" data-testid="user-delete-everywhere" onClick={() => actions.deleteEverywhere(one)}>
-              {t('users.deleteEverywhere')}
-            </Button>
-          )}
+          <Button size="sm" icon={<IconUndo size={14} />} onClick={() => actions.reset(selected)} data-testid="bulk-reset">{t('users.bulkResetTraffic')}</Button>
         </BulkButtons>
-        <EditSelectedButton selected={selected} onEdit={(u, e) => edit.show(u.id, e)} />
       </SelectionBar>
       <Card fill={1} noPadding>
         <ListScope selection={selection}>

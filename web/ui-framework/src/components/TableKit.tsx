@@ -235,7 +235,7 @@ export function IndeterminateCheckbox({ checked, indeterminate, onChange }: { ch
   return <input ref={ref} type="checkbox" checked={checked} onChange={onChange} />;
 }
 
-/** A click inside a native control of the row (the control handles it, not the row). */
+/** A click inside a native control of the row, or beside its actions (not the row's own). */
 /**
  * Where a dialog opened by a row click animates from: the content of the
  * row's first data column (usually the name), not the pointer, so every row
@@ -254,7 +254,7 @@ export function isInteractiveDescendant(target: EventTarget | null, row: HTMLEle
   for (let el = target as HTMLElement | null; el && el !== row; el = el.parentElement) {
     const tag = el.tagName;
     if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' ||
-        tag === 'TEXTAREA' || tag === 'LABEL' || el.isContentEditable) {
+        tag === 'TEXTAREA' || tag === 'LABEL' || el.isContentEditable || el.classList.contains('col-actions')) {
       return true;
     }
   }

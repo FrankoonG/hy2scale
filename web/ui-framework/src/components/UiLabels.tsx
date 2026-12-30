@@ -20,6 +20,7 @@ export interface UiLabels {
   replaceFile: string;
   search: string;
   noResults: string;
+  moreActions: string;
 }
 
 const defaults: UiLabels = {
@@ -39,6 +40,7 @@ const defaults: UiLabels = {
   replaceFile: 'Click or drop another file to replace',
   search: 'Search',
   noResults: 'No matches',
+  moreActions: 'More actions',
 };
 
 const Ctx = createContext<UiLabels>(defaults);

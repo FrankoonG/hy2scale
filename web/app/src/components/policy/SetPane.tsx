@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, EditableTitle, Tabs, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, Card, EditableTitle, IconTrash, Tabs, useConfirm, useToast } from '@hy2scale/ui';
 import {
   createCondition, createPolicySet, deleteCondition, deletePolicySet, updateCondition, updatePolicySet,
   getPolicyCapabilities, PolicyValidationError,
@@ -203,7 +203,7 @@ export default function SetPane({ kind, editing, cfg, startTab, onDone }: {
         </div>
       </Card>
       <ContentActions>
-        {editing && <Button size="sm" variant="danger" onClick={remove} data-testid="set-delete">{t('app.delete')}</Button>}
+        {editing && <Button size="sm" variant="danger" icon={<IconTrash size={14} />} onClick={remove} data-testid="set-delete">{t('app.delete')}</Button>}
         <div className="con-save">
           <Button size="sm" onClick={revert} disabled={!dirty || saving} data-testid="set-revert">{t('app.revert')}</Button>
           <Button size="sm" variant="primary" onClick={save} loading={saving} disabled={!dirty} data-testid="set-save">{t('app.save')}</Button>

@@ -8,14 +8,12 @@
 .con-shell:not(.narrow) .hy-sidebar{width:48px}
 .con-shell:not(.narrow) .hy-sidebar-logo{height:44px;flex-shrink:0;min-width:0;padding:0;justify-content:center;border-bottom:1px solid var(--border)}
 .con-shell:not(.narrow) :is(.hy-sidebar-nav,.hy-sidebar-bottom){padding:6px}
-.con-shell:not(.narrow) .hy-sidebar-bottom{padding-bottom:2px}
 .con-shell:not(.narrow) .hy-sidebar.collapsed .hy-sidebar-item{padding:9px 0;gap:0;justify-content:center}
 .con-shell:not(.narrow) .hy-sidebar-label{display:none}
 .con-shell:not(.narrow) .hy-sidebar-section{height:14px;padding-top:6px}
 .con-shell:not(.narrow) .hy-sidebar-section::after{top:6px;left:6px;right:6px}
 .con-shell:not(.narrow) .hy-sidebar-item::before{left:-6px}
 .con-shell:not(.narrow) .hy-sidebar-item{overflow:visible}
-.con-shell .hy-sidebar-footer{padding:0 6px 6px;border-top:none}
 .hy-sidebar-item:focus-visible,.con-icon:focus-visible,.con-col-toggle:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 
 /* ====== Directory ====== */
@@ -92,6 +90,11 @@
 .con-icon svg{width:16px;height:16px}
 .con-icon:hover,.con-icon.active{background:var(--primary-light);color:var(--primary)}
 .con-icon:is(:disabled,[aria-disabled=true]){opacity:.4;cursor:default;background:none;color:var(--text-secondary)}
+/* the theme and the account: always the bar's end */
+.con-account{display:flex;align-items:center;gap:6px;flex:none}
+.con-me{display:grid;place-items:center;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:var(--primary-light);color:var(--primary);box-shadow:0 0 0 1px var(--border);font:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;flex:none}
+.con-me:hover,.con-me[aria-expanded="true"]{box-shadow:0 0 0 2px var(--primary)}
+.con-me:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .con-icon.danger:hover:not(:disabled){background:var(--red-bg);color:var(--red)}
 .con-menu{padding:5px;min-width:170px}
 .con-menu .hy-dropdown-item svg{width:16px;height:16px;flex:none}

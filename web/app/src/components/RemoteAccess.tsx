@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Button, Input, SegmentedControl, Badge, useConfirm } from '@hy2scale/ui';
+import { Button, IconExternalLink, IconPlay, IconSquare, IconTrash, Input, RowActions, SegmentedControl, Badge, useConfirm } from '@hy2scale/ui';
 import { api as request } from '@/api/client';
 import { fmtBytes } from '@/hooks/useFormat';
 
@@ -207,18 +207,14 @@ export default function RemoteAccess({ chain, auth, rfetch }: Props) {
                   <Badge variant={e ? 'blue' : 'muted'}>{protoLabel(x, t('remote.accessWeb'))}</Badge>
                   <span className="mono ra-dst" title={x.target}>{x.target}</span>
                   <span className="spacer" />
-                  {e ? (
-                    <>
-                      {e.mode === 'web' && <Button size="sm" variant="primary" onClick={() => visit(e)} data-testid="ra-visit">{t('remote.accessVisit')}</Button>}
-                      {e.mode === 'port' && x.tcp && (
-                        <Button size="sm" variant="primary" onClick={() => window.open(`http://${host}:${e.port}/`, '_blank')} data-testid="ra-visit-port">{t('remote.accessVisit')}</Button>
-                      )}
-                      <Button size="sm" onClick={() => stop(e)} data-testid="ra-stop">{t('remote.accessStop')}</Button>
-                    </>
-                  ) : (
-                    <Button size="sm" loading={busy === x.id} onClick={() => start(x)} data-testid="ra-start">{t('remote.accessStart')}</Button>
-                  )}
-                  <Button size="sm" variant="ghost" onClick={() => remove(x)} data-testid="ra-delete">{t('app.delete')}</Button>
+                  <RowActions actions={[
+                    e?.mode === 'web' && { key: 'visit', icon: IconExternalLink, label: t('remote.accessVisit'), testId: 'ra-visit', onClick: () => visit(e) },
+                    e?.mode === 'port' && x.tcp && { key: 'visit', icon: IconExternalLink, label: t('remote.accessVisit'), testId: 'ra-visit-port',
+                      onClick: () => { window.open(`http://${host}:${e.port}/`, '_blank'); } },
+                    e ? { key: 'stop', icon: IconSquare, label: t('remote.accessStop'), testId: 'ra-stop', onClick: () => stop(e) }
+                      : { key: 'start', icon: IconPlay, label: t('remote.accessStart'), testId: 'ra-start', disabled: busy === x.id, onClick: () => start(x) },
+                    { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, testId: 'ra-delete', onClick: () => remove(x) },
+                  ]} />
                 </div>
                 {e && (
                   <div className="ra-meta">

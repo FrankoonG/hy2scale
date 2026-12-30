@@ -1,6 +1,6 @@
-import type { MouseEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@hy2scale/ui';
+import { Button, IconPower, IconTrash } from '@hy2scale/ui';
 
 interface BulkProps<T> {
   /** The selected rows. */
@@ -8,36 +8,26 @@ interface BulkProps<T> {
   /** Enable / Disable buttons; shown for rows in the other state. */
   isEnabled?: (row: T) => boolean;
   onToggle?: (enabled: boolean) => void;
-  onDelete?: () => void;
+  onDelete?: (from: HTMLElement) => void;
   /** Overrides the Delete button's text. */
   deleteLabel?: string;
   /** Extra bulk buttons, between Disable and Delete. */
   children?: ReactNode;
 }
 
-/** Enable / Disable / … / Delete for the selected rows of a list. */
+/** What the selected rows have in common: enable, disable, …, delete. A row's own actions are at its end. */
 export function BulkButtons<T>({ selected, isEnabled, onToggle, onDelete, deleteLabel, children }: BulkProps<T>) {
   const { t } = useTranslation();
   if (selected.length === 0) return null;
   const toggles = onToggle && isEnabled;
+  const power = <IconPower size={14} />;
   return (
     <>
-      {toggles && selected.some((r) => !isEnabled(r)) && <Button size="sm" onClick={() => onToggle(true)}>{t('app.bulkEnable')}</Button>}
-      {toggles && selected.some((r) => isEnabled(r)) && <Button size="sm" onClick={() => onToggle(false)}>{t('app.bulkDisable')}</Button>}
+      {toggles && selected.some((r) => !isEnabled(r)) && <Button size="sm" icon={power} onClick={() => onToggle(true)} data-testid="bulk-enable">{t('app.bulkEnable')}</Button>}
+      {toggles && selected.some((r) => isEnabled(r)) && <Button size="sm" icon={power} onClick={() => onToggle(false)} data-testid="bulk-disable">{t('app.bulkDisable')}</Button>}
       {children}
-      {onDelete && <Button size="sm" variant="danger" onClick={onDelete}>{deleteLabel ?? t('app.bulkDelete')}</Button>}
+      {onDelete && <Button size="sm" variant="danger" icon={<IconTrash size={14} />} onClick={(e) => onDelete(e.currentTarget)} data-testid="bulk-delete">{deleteLabel ?? t('app.bulkDelete')}</Button>}
     </>
-  );
-}
-
-/** The Edit button, shown while exactly one row is selected. */
-export function EditSelectedButton<T>({ selected, onEdit }: { selected: T[]; onEdit: (row: T, e: MouseEvent) => void }) {
-  const { t } = useTranslation();
-  if (selected.length !== 1) return null;
-  return (
-    <Button size="sm" variant="success" data-testid="edit-selected-btn" onClick={(e: MouseEvent) => onEdit(selected[0], e)}>
-      {t('app.edit')}
-    </Button>
   );
 }
 

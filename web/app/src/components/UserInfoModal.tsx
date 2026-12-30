@@ -5,8 +5,8 @@ import { useNavigate } from 'react-router-dom';
 import { useStoredFeatures } from './FeatureGate';
 import type { AuditFrom } from '@/pages/AuditPage';
 import {
-  Modal, useInlineDialog, Button, Badge, Table, Tabs, TabPanel, DetailGrid, FieldLabel, FormStack, Hint, IconButton, IconUnplug,
-  useToast, useConfirm, type Column, type DetailItem,
+  Modal, useInlineDialog, Button, Badge, Table, Tabs, TabPanel, DetailGrid, FieldLabel, FormStack, Hint, IconLogOut, IconPencil, IconPower, IconShare2, IconTrash, IconUnplug,
+  actionsColumn, useToast, useConfirm, type Column, type DetailItem, type IconComponent,
 } from '@hy2scale/ui';
 import type { UserConfig, Session } from '@/api';
 import * as api from '@/api';
@@ -70,28 +70,30 @@ export default function UserInfoModal({ open, onClose, user, tab: initialTab, an
   const hasSub = userKind(user) !== 'access' && !!user.sub?.token;
   const shown = tab === 'subscription' && !hasSub ? 'details' : tab;
 
+  // in the content bar the actions carry icons, as everywhere there
+  const mark = (I: IconComponent) => (inline ? <I size={14} /> : undefined);
   const manage = (
     <>
-      <Button data-testid="user-info-toggle" onClick={() => actions.toggle([user], !user.enabled)}>
+      <Button icon={mark(IconPower)} data-testid="user-info-toggle" onClick={() => actions.toggle([user], !user.enabled)}>
         {user.enabled ? t('app.bulkDisable') : t('app.bulkEnable')}
       </Button>
       {onShare && (
-        <Button data-testid="user-info-share" onClick={(ev) => onShare(user, centreOf(ev))}>{t('users.share')}</Button>
+        <Button icon={mark(IconShare2)} data-testid="user-info-share" onClick={(ev) => onShare(user, centreOf(ev))}>{t('users.share')}</Button>
       )}
       {user.shared && (
-        <Button variant="danger" data-testid="user-info-delete-everywhere"
+        <Button variant="danger" icon={mark(IconTrash)} data-testid="user-info-delete-everywhere"
           onClick={async () => { if (await actions.deleteEverywhere(user)) onClose(); }}>
           {t('users.deleteEverywhere')}
         </Button>
       )}
-      <Button variant="danger" data-testid="user-info-delete"
+      <Button variant="danger" icon={mark(isLeaving([user]) ? IconLogOut : IconTrash)} data-testid="user-info-delete"
         onClick={async () => { if (await actions.remove([user])) onClose(); }}>
         {isLeaving([user]) ? t('users.leave') : t('app.bulkDelete')}
       </Button>
     </>
   );
   const editButton = onEdit && (
-      <Button variant="primary" data-testid="user-info-edit" onClick={(ev) => onEdit(user, centreOf(ev))}>
+      <Button variant="primary" icon={mark(IconPencil)} data-testid="user-info-edit" onClick={(ev) => onEdit(user, centreOf(ev))}>
         {t('app.edit')}
       </Button>
   );
@@ -260,13 +262,7 @@ function DetailsTab({ user, sessions, conflicts, onKick }: {
       ),
     },
     { key: 'duration', title: t('devices.duration'), sortValue: (s) => s.duration, render: (s) => fmtDuration(s.duration) },
-    {
-      key: 'actions', title: '', width: '48px',
-      render: (s) => (
-        <IconButton icon={IconUnplug} label={t('devices.kick')} variant="subtle" tone="danger"
-          onClick={(e) => { e.stopPropagation(); onKick?.(s); }} />
-      ),
-    },
+    actionsColumn<Session>((s) => [{ key: 'kick', icon: IconUnplug, label: t('devices.kick'), danger: true, onClick: () => onKick?.(s) }]),
   ] as Column<Session>[]).map((c) => ({ ...c, hideable: false }));
 
   return (

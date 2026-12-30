@@ -6,7 +6,6 @@ import { AnimatePresence } from 'framer-motion';
 import { HoverTip, Sidebar, useMediaQuery, IconChevronLeft, IconChevronRight } from '@hy2scale/ui';
 import { useAuthStore } from '@/store/auth';
 import { useColumn } from '@/store/layout';
-import UserMenu from '@/components/UserMenu';
 import LogoMenu from '@/components/LogoMenu';
 import { usePageViewStore, isTopoPage } from '@/store/pageView';
 import BrandLogo from '@/components/login/BrandLogo';
@@ -91,7 +90,6 @@ export default function MainLayout({ children }: { children: ReactNode }) {
               {narrow ? <><BrandLogo /><div className="hy-brand">HY2 SCALE</div></> : <BrandLogo size={24} />}
             </LogoMenu>
           )}
-          footer={<UserMenu side={narrow ? 'top' : 'right'} />}
         />
 
         {narrow && drawer && <div className="hy-modal-overlay con-veil" onClick={() => setDrawer(false)} />}

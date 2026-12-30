@@ -31,6 +31,7 @@ export function MenuItem({ icon: Icon, children, meta, danger, disabled, onClick
 }
 
 export interface MenuRadioItemProps {
+  icon?: IconComponent;
   checked: boolean;
   children: ReactNode;
   onClick: () => void;
@@ -38,11 +39,12 @@ export interface MenuRadioItemProps {
 }
 
 /** One choice of a set; the current one carries a check mark. */
-export function MenuRadioItem({ checked, children, onClick, testId }: MenuRadioItemProps) {
+export function MenuRadioItem({ icon: Icon, checked, children, onClick, testId }: MenuRadioItemProps) {
   return (
     <button type="button" role="menuitemradio" aria-checked={checked}
       className={clsx('hy-dropdown-item', checked && 'current')} onClick={onClick} data-testid={testId}>
       <span className="hy-dd-check">{checked && <IconCheck />}</span>
+      {Icon && <Icon />}
       <span>{children}</span>
     </button>
   );

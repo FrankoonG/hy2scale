@@ -4,8 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  Card, Button, Badge, Tooltip, TreeTable, TreeCell, IconEye, IconEyeOff, IconPlus, useToast, useConfirm, useSelection,
-  type TreeNode, type TreeColumn, type TreeRowMeta,
+  Card, Button, Badge, Tooltip, TreeTable, TreeCell, IconEye, IconEyeOff, IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
+  IconShare2, IconTrash, IconZap, ActionButtons, actionsColumn, useToast, useConfirm, useSelection,
+  type RowAction, type TreeNode, type TreeColumn, type TreeRowMeta,
 } from '@hy2scale/ui';
 import { ipSortKey } from '@/utils/ipaddr';
 import * as api from '@/api';
@@ -24,6 +25,7 @@ import { usePageActions } from '@/store/barActions';
 import { useViewSwitch } from '@/shell/useViewSwitch';
 import { AreaList, Dot, type AreaItem } from '@/shell/area';
 import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import { BulkButtons } from '@/components/SelectionActions';
 import { PublicIP } from '@/components/CountryFlag';
 
 type Row = { type: 'iface'; iface: IfaceEntry };
@@ -358,68 +360,67 @@ export default function InterfacesPage() {
     },
     { key: 'pub', title: t('iface.publicIp'), className: 'col-iface-pub', render: (r) => (r.type === 'iface' ? pubCell(r.iface) : null),
       sortValue: (r) => (r.type === 'iface' ? ipSortKey(r.iface.public?.ipv4?.ip || r.iface.public?.ipv6?.ip) : null) },
+    actionsColumn<Row>((r) => ifaceActions(r.iface)),
   ];
 
   const cap = data?.capability;
   const capReason = cap && !cap.children ? (cap.reason ? t(`iface.cap.${cap.reason}`, { defaultValue: cap.reason }) : t('iface.cap.unavailable')) : '';
   const parents = list.filter((x) => x.kind === 'physical' && x.can_have_children).sort(byName);
   const detailIface = detail ? list.find((x) => x.name === detail) || null : null;
-  // Selection-driven actions. Bulk actions only apply to a selection of one
-  // kind; a single selection also gets its own shortcuts.
-  const selKinds = new Set(selectedItems.map((x) => x.kind));
-  const selKind = selKinds.size === 1 ? selectedItems[0].kind : null;
-  const selParent = selectedItems.length === 1 && selKind === 'physical' && selectedItems[0].can_have_children && !capReason
+  const selParent = selectedItems.length === 1 && selectedItems[0].kind === 'physical' && selectedItems[0].can_have_children && !capReason
     ? selectedItems[0] : null;
+  const detectable = (x: IfaceEntry) => !!(x.public?.ipv4 || x.public?.ipv6);
+  const refreshOne = (x: IfaceEntry) => { if (!refreshing.has(x.name)) refreshPublic(x.name); };
+  const leased = (x: IfaceEntry) => x.kind === 'child' && x.enabled !== false && x.ipv4?.mode === 'dhcp';
+
+  /** What can be done to one interface: at the end of its row, and in the bar over the topology. */
+  function ifaceActions(x: IfaceEntry): (RowAction | false)[] {
+    const child = x.kind === 'child';
+    const from = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); };
+    return [
+      child && { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); openEdit(x); } },
+      child && { key: 'toggle', icon: IconPower, label: t(x.enabled === false ? 'app.bulkEnable' : 'app.bulkDisable'), onClick: () => toggleEnabled(x) },
+      x.kind === 'physical' && x.can_have_children && !capReason && {
+        key: 'add', icon: IconPlus, label: t('iface.addChild'), onClick: (el) => { from(el); setModal({ parent: x, editing: null }); },
+      },
+      leased(x) && { key: 'renew', icon: IconRotateCw, label: t('iface.renew'), onClick: () => renew(x) },
+      detectable(x) && { key: 'refresh', icon: IconRefreshCw, label: t('iface.refreshPublic'), onClick: () => refreshOne(x) },
+      ...FAMS.map((fam): RowAction | false => (
+        egress[fam] === x.name
+          ? { key: `egress-${fam}`, testId: `egress-clear-${fam}`, icon: IconGlobe, menu: true, disabled: egressBusy,
+            label: t('iface.clearEgressTitle', { fam: FAM_LABEL[fam] }), onClick: () => clearEgress(fam) }
+          : canEgress(x, fam) && { key: `egress-${fam}`, testId: `egress-set-${fam}`, icon: IconGlobe, menu: true, disabled: egressBusy,
+            label: t('iface.egressSet', { fam: FAM_LABEL[fam] }), onClick: () => switchEgress(fam, x.name) }
+      )),
+      punchIface !== null && (punchIface === x.name
+        ? { key: 'punch', testId: 'punch-clear', icon: IconZap, menu: true, disabled: egressBusy, label: t('iface.punchClear'), onClick: () => putPunch('') }
+        : canPunch(x) && { key: 'punch', testId: 'punch-set', icon: IconZap, menu: true, disabled: egressBusy, label: t('iface.punchSet'), onClick: () => putPunch(x.name) }),
+      x.name !== 'lo' && (peerEgress.has(x.name)
+        ? { key: 'offer', testId: 'peer-egress-off', icon: IconShare2, menu: true, disabled: egressBusy, label: t('iface.peerEgressOff'), onClick: () => putPeerEgress(x.name, false) }
+        : { key: 'offer', testId: 'peer-egress-on', icon: IconShare2, menu: true, disabled: egressBusy, label: t('iface.peerEgressOn'), onClick: () => putPeerEgress(x.name, true) }),
+      child && { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: (el) => { from(el); setDeleting([x]); } },
+    ];
+  }
+
+  // Of the selected interfaces, in the content bar: what they have in
+  // common. Over the topology, which has no rows, one selected interface
+  // has its own actions there.
   const selActions = () => {
-    if (!selKind) return null;
-    const one = selectedItems.length === 1 ? selectedItems[0] : null;
-    const pubTargets = selectedItems.filter((x) => x.public?.ipv4 || x.public?.ipv6);
-    const refreshBtn = pubTargets.length > 0 && (
-      <Button size="sm" data-testid="bulk-refresh-public"
-        onClick={() => pubTargets.forEach((x) => { if (!refreshing.has(x.name)) refreshPublic(x.name); })}>
-        {t('iface.refreshPublic')}
-      </Button>
-    );
-    const egressBtns = one && FAMS.map((fam) => (
-      egress[fam] === one.name
-        ? <Button key={fam} size="sm" disabled={egressBusy} data-testid={`egress-clear-${fam}`}
-            onClick={() => clearEgress(fam)}>{t('iface.clearEgressTitle', { fam: FAM_LABEL[fam] })}</Button>
-        : canEgress(one, fam)
-          ? <Button key={fam} size="sm" disabled={egressBusy} data-testid={`egress-set-${fam}`}
-              onClick={() => switchEgress(fam, one.name)}>{t('iface.egressSet', { fam: FAM_LABEL[fam] })}</Button>
-          : null
-    ));
-    const punchBtn = one && punchIface !== null && (
-      punchIface === one.name
-        ? <Button size="sm" disabled={egressBusy} data-testid="punch-clear" onClick={() => putPunch('')}>{t('iface.punchClear')}</Button>
-        : canPunch(one)
-          ? <Button size="sm" disabled={egressBusy} data-testid="punch-set" onClick={() => putPunch(one.name)}>{t('iface.punchSet')}</Button>
-          : null
-    );
-    const peerBtn = one && one.name !== 'lo' && (
-      peerEgress.has(one.name)
-        ? <Button size="sm" disabled={egressBusy} data-testid="peer-egress-off" onClick={() => putPeerEgress(one.name, false)}>{t('iface.peerEgressOff')}</Button>
-        : <Button size="sm" disabled={egressBusy} data-testid="peer-egress-on" onClick={() => putPeerEgress(one.name, true)}>{t('iface.peerEgressOn')}</Button>
-    );
-    if (selKind !== 'child') return <>{egressBtns}{punchBtn}{peerBtn}{refreshBtn}</>;
-    const hasDisabled = selectedItems.some((x) => x.enabled === false);
-    const hasEnabled = selectedItems.some((x) => x.enabled !== false);
-    const dhcp = selectedItems.filter((x) => x.enabled !== false && x.ipv4?.mode === 'dhcp');
-    return <>
-      {hasDisabled && <Button size="sm" onClick={() => setEnabled(selectedItems, true)} data-testid="bulk-enable">{t('app.bulkEnable')}</Button>}
-      {hasEnabled && <Button size="sm" onClick={() => setEnabled(selectedItems, false)} data-testid="bulk-disable">{t('app.bulkDisable')}</Button>}
-      {dhcp.length > 0 && <Button size="sm" onClick={() => dhcp.forEach((x) => renew(x))} data-testid="bulk-renew">{t('iface.renew')}</Button>}
-      {egressBtns}
-      {punchBtn}
-      {peerBtn}
-      {refreshBtn}
-      <Button size="sm" variant="danger" data-testid="bulk-delete"
-        onClick={(e) => { setClickPos(anchorOf(e)); setDeleting(selectedItems); }}>{t('app.bulkDelete')}</Button>
-      {one && (
-        <Button size="sm" variant="success" data-testid="edit-selected-btn"
-          onClick={(e) => openEdit(one, e)}>{t('app.edit')}</Button>
-      )}
+    if (view === 'topo' && selectedItems.length === 1) return <ActionButtons actions={ifaceActions(selectedItems[0])} />;
+    const children = selectedItems.every((x) => x.kind === 'child');
+    const pub = selectedItems.filter(detectable);
+    const dhcp = selectedItems.filter(leased);
+    const extra = <>
+      {children && dhcp.length > 0 && <Button size="sm" icon={<IconRotateCw size={14} />} onClick={() => dhcp.forEach(renew)} data-testid="bulk-renew">{t('iface.renew')}</Button>}
+      {pub.length > 0 && <Button size="sm" icon={<IconRefreshCw size={14} />} onClick={() => pub.forEach(refreshOne)} data-testid="bulk-refresh-public">{t('iface.refreshPublic')}</Button>}
     </>;
+    if (!children) return extra;
+    return (
+      <BulkButtons selected={selectedItems} isEnabled={(x) => x.enabled !== false} onToggle={(on) => setEnabled(selectedItems, on)}
+        onDelete={(el) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); setDeleting(selectedItems); }}>
+        {extra}
+      </BulkButtons>
+    );
   };
 
   const onRowClick = (node: TreeNode<Row>, _meta: unknown, origin: { x: number; y: number }) => {

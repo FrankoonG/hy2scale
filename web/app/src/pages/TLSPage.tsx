@@ -1,14 +1,14 @@
 import { useTranslation } from 'react-i18next';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useQuery } from '@tanstack/react-query';
-import { Card, Badge, IconPlus, IconShieldCheck, Table, useSelection, useModalState, type Column } from '@hy2scale/ui';
+import { Card, Badge, IconPencil, IconPlus, IconShieldCheck, IconTrash, Table, actionsColumn, useSelection, useModalState, type Column } from '@hy2scale/ui';
 import { AreaList } from '@/shell/area';
 import { ObjectView, useShownObject } from '@/shell/ObjectView';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import CertModal from '@/components/CertModal';
 import CaModal from '@/components/CaModal';
-import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
+import { BulkButtons, pickSelected } from '@/components/SelectionActions';
 import { useBulkAction } from '@/hooks/useBulkAction';
 import { ListScope } from '@/hooks/useDeselectOnBlankClick';
 import { isPast } from '@/utils/date';
@@ -31,6 +31,11 @@ export default function TLSPage() {
     confirm: { title: t('app.bulkDelete'), message: t('app.bulkDeleteConfirm', { count: selection.count }), confirmText: t('app.delete'), danger: true },
   });
 
+  const removeOne = (c: CertInfo) => bulk(new Set([c.id]), (id) => api.deleteCert(id), {
+    label: t('app.delete'),
+    confirm: { title: t('app.delete'), message: t('app.deleteConfirm', { name: c.name || c.id }), confirmText: t('app.delete'), danger: true },
+  });
+
   const certColumns: Column<CertInfo>[] = [
     {
       key: 'name', title: t('tls.name'), sortValue: (cert) => cert.name || cert.id, render: (cert) => (
@@ -49,6 +54,10 @@ export default function TLSPage() {
       render: (cert) => <span className="mono">{cert.not_after}</span>,
     },
     { key: 'key', title: t('tls.hasKey'), sortValue: (cert) => cert.key_file ? 1 : 0, render: (cert) => cert.key_file ? <Badge variant="green">{t('app.yes')}</Badge> : <Badge variant="muted">{t('app.no')}</Badge> },
+    actionsColumn<CertInfo>((c) => [
+      { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => edit.show(c, el) },
+      { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => removeOne(c) },
+    ]),
   ];
 
   usePageActions('tls', [
@@ -57,13 +66,6 @@ export default function TLSPage() {
   ]);
   const view = useShownObject<string>();
   const cert = certs.find((c) => c.id === view.shown) ?? null;
-  const removeShown = async () => {
-    if (!cert) return;
-    await bulk(new Set([cert.id]), (id) => api.deleteCert(id), {
-      label: t('app.delete'),
-      confirm: { title: t('app.delete'), message: t('app.bulkDeleteConfirm', { count: 1 }), confirmText: t('app.delete'), danger: true },
-    });
-  };
   const directory = (
     <AreaList count={certs.length} groups={[
       { key: 'all', items: [{ key: 'all', label: t('app.all'), active: !cert, testId: 'item-all', onClick: () => view.show(null) }] },
@@ -84,7 +86,7 @@ export default function TLSPage() {
       <div className="hy-page">
         {directory}
         <ObjectView key={`${cert.id}:${view.turn}`}>
-          <CertModal open onClose={() => view.set(cert.id)} editing={cert} onDelete={removeShown} />
+          <CertModal open onClose={() => view.set(cert.id)} editing={cert} onDelete={() => removeOne(cert)} />
         </ObjectView>
         {dialogs}
       </div>
@@ -96,7 +98,6 @@ export default function TLSPage() {
       {directory}
       <SelectionBar count={selection.count} onClear={selection.clear}>
         <BulkButtons selected={selected} onDelete={bulkDelete} />
-        <EditSelectedButton selected={selected} onEdit={(c, e) => edit.show(c, e)} />
       </SelectionBar>
       <Card fill={1} noPadding>
         <ListScope selection={selection}>

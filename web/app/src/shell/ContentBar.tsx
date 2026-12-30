@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
+import ThemeMenu from '@/components/ThemeMenu';
+import UserMenu from '@/components/UserMenu';
 import { offProps, useBarActions } from '@/store/barActions';
 import { useColumn, useContentBar, useCrumbs } from '@/store/layout';
 
@@ -11,7 +13,7 @@ const PLACE = 32;
  * The bar over the content: the path (the page, then what its directory
  * shows), and at the right the content's own actions. While the directory
  * is not on screen the page's actions come here too, an icon each; those
- * without room fold into a "more" menu.
+ * without room fold into a "more" menu. The theme and the account end it.
  */
 export default function ContentBar({ title, listShown, narrow, onMenu, search }: {
   title: string;
@@ -91,6 +93,10 @@ export default function ContentBar({ title, listShown, narrow, onMenu, search }:
           </HoverCard>
         )}
         {pinned.map(icon)}
+      </div>
+      <div className="con-account">
+        {!narrow && <ThemeMenu />}
+        <UserMenu withTheme={narrow} />
       </div>
     </div>
   );

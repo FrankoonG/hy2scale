@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Modal, useInlineDialog, Button, Input, Textarea, Select, Tabs, TabPanel, FormGroup, FormGrid, FormStack, IconButton,
-  IconWandSparkles, useToast,
+  IconTrash, IconWandSparkles, useToast,
 } from '@hy2scale/ui';
 import { useDialogInit } from '@/hooks/useFormInit';
 import type { CertInfo } from '@/api';
@@ -131,7 +131,7 @@ export default function CertModal({ open, onClose, animateFrom, editing, onDelet
       animateFrom={animateFrom}
       footer={
         <>
-          {inline && onDelete && <Button variant="danger" onClick={onDelete}>{t('app.delete')}</Button>}
+          {inline && onDelete && <Button variant="danger" icon={<IconTrash size={14} />} onClick={onDelete}>{t('app.delete')}</Button>}
           <Button onClick={onClose} disabled={inline && !dirty}>{t(inline ? 'app.revert' : 'app.cancel')}</Button>
           <Button variant="primary" onClick={handleSave} loading={saving} disabled={inline && !dirty}>
             {editMode ? t('app.save') : t('tls.new')}

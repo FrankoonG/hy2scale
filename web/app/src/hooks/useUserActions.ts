@@ -33,7 +33,7 @@ export function useUserActions() {
     confirm: { title: t('users.leave'), message: t('users.leaveConfirm'), confirmText: t('users.leave'), danger: true },
   } : {
     label: t('app.bulkDelete'),
-    confirm: { title: t('app.bulkDelete'), message: t('app.bulkDeleteConfirm', { count: users.length }), confirmText: t('app.delete'), danger: true },
+    confirm: { title: t('app.bulkDelete'), message: users.length === 1 ? t('app.deleteConfirm', { name: users[0].username }) : t('app.bulkDeleteConfirm', { count: users.length }), confirmText: t('app.delete'), danger: true },
   });
 
   const deleteEverywhere = async (u: UserConfig): Promise<boolean> => {

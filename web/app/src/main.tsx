@@ -76,6 +76,7 @@ function UiLabels({ children }: { children: React.ReactNode }) {
     replaceFile: t('app.replaceFile'),
     search: t('app.search'),
     noResults: t('app.noResults'),
+    moreActions: t('app.moreActions'),
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [i18n.language]);
   return <UiLabelsProvider labels={labels}>{children}</UiLabelsProvider>;

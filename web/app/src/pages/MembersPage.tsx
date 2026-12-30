@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Card, Badge, Button, IconLink, IconPlus, Table, Toggle, useConfirm, useModalState, useSelection, useToast, type Column } from '@hy2scale/ui';
+import {
+  Card, Badge, Button, IconCrown, IconEyeOff, IconLink, IconLogOut, IconPlus, IconShield, IconShieldCheck, IconTrash, IconUserPlus, Table,
+  Toggle, actionsColumn, useConfirm, useModalState, useSelection, useToast, type Column,
+} from '@hy2scale/ui';
 import {
   getMeshNetworks, setMeshEnabled, leaveMeshNetwork, setMeshMemberRole, removeMeshMember, forgetMeshMember, transferMeshNetwork,
   getMeshAdmissions, resolveMeshAdmission, type MeshMember, type MeshNetwork,
@@ -78,10 +81,10 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
     try { await op(); selection.clear(); queryClient.invalidateQueries({ queryKey: ['mesh'] }); }
     catch (e: any) { toast.error(String(e.message || e)); }
   };
-  const remove = async () => {
-    const names = removable.map(label).join(', ');
+  const remove = async (ms: MeshMember[]) => {
+    const names = ms.map(label).join(', ');
     if (!await confirm({ title: t('mesh.remove'), message: t('mesh.removeConfirm', { name: names, net: net.name }), confirmText: t('mesh.remove'), danger: true })) return;
-    run(() => Promise.all(removable.map((m) => removeMeshMember(net.id, m.device))));
+    run(() => Promise.all(ms.map((m) => removeMeshMember(net.id, m.device))));
   };
   const transfer = async (m: MeshMember) => {
     if (!await confirm({ title: t('mesh.transfer'), message: t('mesh.transferConfirm', { name: label(m), net: net.name }), confirmText: t('mesh.transfer'), danger: true })) return;
@@ -108,7 +111,7 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
     const author = net.departure && (members.find((m) => m.device === net.departure!.author)?.name || net.departure.author.slice(0, 12));
     return (
       <Card>
-        <ContentActions><Button size="sm" variant="danger" onClick={drop} data-testid={`mesh-delete-${net.id}`}>{t('mesh.deleteLocal')}</Button></ContentActions>
+        <ContentActions><Button size="sm" variant="danger" icon={<IconTrash size={14} />} onClick={drop} data-testid={`mesh-delete-${net.id}`}>{t('mesh.deleteLocal')}</Button></ContentActions>
         <Badge variant="warn">{t(`mesh.state.${net.state}`)}</Badge>
         {net.departure && <p>{t(net.state === 'removed' ? 'mesh.removedDetails' : 'mesh.leftDetails', {
           author, time: new Date(net.departure.at).toLocaleString(),
@@ -137,30 +140,31 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
           : m.no_relay ? <Badge variant="warn">{t('mesh.path.no_relay')}</Badge> : <Badge variant="muted">{t('mesh.path.offline')}</Badge>
       ),
     },
+    actionsColumn<MeshMember>((m) => {
+      const other = m.device !== net.device;
+      const admin = m.role === 'admin';
+      return [
+        other && can(net, 'role') && m.role !== 'creator' && {
+          key: 'role', icon: admin ? IconShield : IconShieldCheck, label: t(admin ? 'mesh.unmakeAdmin' : 'mesh.makeAdmin'),
+          onClick: () => run(() => setMeshMemberRole(net.id, m.device, admin ? 'member' : 'admin')),
+        },
+        canRemove(net, m) && { key: 'remove', icon: IconTrash, label: t('mesh.remove'), danger: true, onClick: () => remove([m]) },
+        other && !m.online && { key: 'forget', icon: IconEyeOff, label: t('mesh.forget'), onClick: () => run(() => forgetMeshMember(net.id, m.device)) },
+        other && can(net, 'transfer') && m.role !== 'creator' && { key: 'transfer', icon: IconCrown, label: t('mesh.transfer'), menu: true, onClick: () => transfer(m) },
+      ];
+    }),
   ];
 
   return (
     <Card noPadding>
       <ContentActions>
         <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear} narrowAt={selection.count ? 1100 : 640}>
-          {one && can(net, 'role') && one.role !== 'creator' && one.device !== net.device && (
-            <Button size="sm" data-testid="mesh-member-role"
-              onClick={() => run(() => setMeshMemberRole(net.id, one.device, one.role === 'admin' ? 'member' : 'admin'))}>
-              {t(one.role === 'admin' ? 'mesh.unmakeAdmin' : 'mesh.makeAdmin')}
-            </Button>
-          )}
-          {one && can(net, 'transfer') && one.role !== 'creator' && one.device !== net.device && (
-            <Button size="sm" data-testid="mesh-member-transfer" onClick={() => transfer(one)}>{t('mesh.transfer')}</Button>
-          )}
-          {one && !one.online && one.device !== net.device && (
-            <Button size="sm" data-testid="mesh-member-forget" onClick={() => run(() => forgetMeshMember(net.id, one.device))}>{t('mesh.forget')}</Button>
-          )}
           {removable.length > 0 && (
-            <Button size="sm" variant="danger" data-testid="mesh-member-remove" onClick={remove}>{t('mesh.remove')}</Button>
+            <Button size="sm" variant="danger" icon={<IconTrash size={14} />} data-testid="mesh-member-remove" onClick={() => remove(removable)}>{t('mesh.remove')}</Button>
           )}
           <Toggle size="sm" checked={net.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} data-testid={`mesh-enable-${net.id}`} />
-          {can(net, 'invite') && <Button size="sm" onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
-          <Button size="sm" variant="danger" disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
+          {can(net, 'invite') && <Button size="sm" icon={<IconUserPlus size={14} />} onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
+          <Button size="sm" variant="danger" icon={<IconLogOut size={14} />} disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
             onClick={leave} data-testid={`mesh-leave-${net.id}`}>{t('mesh.leave')}</Button>
       </ResponsiveActions>
       </ContentActions>

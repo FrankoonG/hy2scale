@@ -2,7 +2,7 @@ import { useCallback, useRef, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Card, IconPlus, Table, Tooltip, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
+import { Card, IconEye, IconPencil, IconPlus, IconTrash, Table, Tooltip, actionsColumn, useToast, useSelection, useModalState, type Column } from '@hy2scale/ui';
 import { ExitViaCell, exitViaSortValue } from '@/components/ExitViaCell';
 import { LiveExitPopover } from '@/components/LiveExitPopover';
 import { usePolicySets } from '@/components/users/userKind';
@@ -11,7 +11,7 @@ import SelectionBar, { pickRow } from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useImportExport } from '@/components/ImportExport';
-import { BulkButtons, EditSelectedButton, pickSelected } from '@/components/SelectionActions';
+import { BulkButtons, pickSelected } from '@/components/SelectionActions';
 import { useBulkAction } from '@/hooks/useBulkAction';
 import { ListScope } from '@/hooks/useDeselectOnBlankClick';
 import * as api from '@/api';
@@ -94,6 +94,14 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
     },
     { key: 'ips', title: t('wg.peerAllowedIPs'), width: '130px', sortValue: (p) => (p.allowed_ips || '').split(',')[0].trim() || null, render: (p) => <span className="mono">{p.allowed_ips}</span> },
     { key: 'ka', title: t('wg.ka'), width: '50px', sortValue: (p) => p.keepalive || null, render: (p) => <>{p.keepalive || '—'}</> },
+    actionsColumn<WireGuardPeer>((p) => [
+      { key: 'config', icon: IconEye, label: t('wg.showConfig'), onClick: (el) => { const r = el.getBoundingClientRect(); showConfig(p.name, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); } },
+      { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => edit.show(p, el) },
+      { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => bulk(new Set([p.name]), (name) => api.deleteWGPeer(name), {
+        label: t('app.delete'),
+        confirm: { title: t('app.delete'), message: t('app.deleteConfirm', { name: p.name }), confirmText: t('app.delete'), danger: true },
+      }) },
+    ]),
   ];
 
   usePageActions('endpoints', [
@@ -114,7 +122,6 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
       <WgServerCard wgQ={wgQ} onAddress={onAddress} noActions={selection.count > 0} />
       <SelectionBar count={selection.count} onClear={selection.clear}>
         <BulkButtons selected={selected} onDelete={bulkDelete} />
-        <EditSelectedButton selected={selected} onEdit={(p, e) => edit.show(p, e)} />
       </SelectionBar>
 
       <Card fill={1} title={t('wg.peers')} count={peers.length} noPadding>

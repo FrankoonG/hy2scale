@@ -1,17 +1,17 @@
 import {
   type IconComponent,
-  IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconServer, IconPlug,
-  IconShieldCheck, IconScrollText, IconSettings, IconShare2, IconWrench, IconClipboardList,
+  IconLayoutDashboard, IconWaypoints, IconEthernetPort, IconSplit, IconUsers, IconCircleUser, IconServer, IconPlug,
+  IconShieldCheck, IconScrollText, IconSettings, IconWrench, IconClipboardList,
 } from '@hy2scale/ui';
 
 /** Navigation icons: one per page, matching what the page manages. */
 export const navIcons: Record<string, IconComponent> = {
   overview: IconLayoutDashboard,   // dashboard
   nodes: IconWaypoints,            // mesh peers
-  members: IconShare2,             // member networks
+  members: IconUsers,              // member networks (as in the client)
   interfaces: IconEthernetPort,    // network interfaces
   rules: IconSplit,                // traffic split by IP / domain
-  users: IconUsers,
+  users: IconCircleUser,           // sign-in accounts
   proxies: IconServer,             // inbound proxy / VPN services
   endpoints: IconPlug,             // WireGuard endpoints
   tls: IconShieldCheck,            // certificates

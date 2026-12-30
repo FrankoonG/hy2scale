@@ -34,7 +34,7 @@
 .hy-sort-btn.active .hy-sort-ind{opacity:1}
 .hy-table tr.hy-row-action{cursor:pointer}
 .hy-table tr.hy-row-action:hover td{background:var(--bg)}
-.hy-table{width:100%;min-width:700px;border-collapse:collapse;user-select:none;-webkit-user-select:none}
+.hy-table{width:100%;min-width:700px;border-collapse:separate;border-spacing:0;user-select:none;-webkit-user-select:none}
 .hy-table th{text-align:left;font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;padding:8px 10px;border-bottom:2px solid var(--border);white-space:nowrap;background:var(--surface)}
 .hy-table th:first-child,.hy-table td:first-child{padding-left:20px}
 .hy-table th:last-child,.hy-table td:last-child{padding-right:20px}
@@ -59,6 +59,14 @@
    misleadingly imply the whole row is a single clickable surface and
    override the nested cursor styles of the leading checkbox cell.
    Click handler stays bound — just the visual cue is dropped. */
+
+/* A row's actions: always at the list's right edge, also while it scrolls sideways */
+.hy-table .col-actions{position:sticky;right:0;z-index:1;width:1%;white-space:nowrap;cursor:default;background-color:var(--surface)}
+.hy-table td.col-actions{padding-top:4px;padding-bottom:4px}
+.hy-row-actions{display:flex;justify-content:flex-end;gap:2px}
+.hy-row-actions .hy-icon-btn:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.hy-row-menu{padding:5px;min-width:160px}
+.hy-row-menu .hy-dropdown-item svg{width:16px;height:16px;flex:none}
 
 /* Bulk action bar */
 .hy-bulk-bar{display:inline-flex;align-items:center;gap:8px;animation:bulkFadeIn .2s ease}
@@ -86,7 +94,7 @@
 /* Dim only the contents of cells (not the cells themselves), so backgrounds stay uniform */
 .hy-table tr.syncing td:not(.col-check)>*{opacity:.45}
 .hy-table tr.syncing{pointer-events:none}
-.hy-table tr.disabled-row td:not(.col-check)>*{opacity:.45}
+.hy-table tr.disabled-row td:not(.col-check,.col-actions)>*{opacity:.45}
 
 /* Row hover — apply to all td including col-check, with !important to win specificity */
 .hy-table tbody tr:hover>td{background-color:var(--bg)!important;transition:background-color .15s}

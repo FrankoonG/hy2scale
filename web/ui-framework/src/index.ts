@@ -54,6 +54,8 @@ export { HoverTip, HoverCard, TitleTips } from './components/HoverTip';
 export type { HoverTipProps, HoverCardProps, HoverSide } from './components/HoverTip';
 export { MenuItem, MenuRadioItem, MenuSub, MenuSeparator, MenuCheck } from './components/Menu';
 export type { MenuItemProps, MenuSubProps, MenuCheckProps } from './components/Menu';
+export { RowActions, ActionButtons, actionsColumn } from './components/RowActions';
+export type { RowAction } from './components/RowActions';
 export { ActionBar } from './components/ActionBar';
 export type { ActionBarProps, ActionBarLabels } from './components/ActionBar';
 

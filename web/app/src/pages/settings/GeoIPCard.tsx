@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, FormStack, Hint, FileDropZone, Progress, Badge, DetailGrid, SegmentedControl,
+  Card, Button, FormStack, Hint, FileDropZone, Progress, Badge, DetailGrid, IconButton, IconTrash, SegmentedControl,
   useConfirm, useToast,
 } from '@hy2scale/ui';
 import {
@@ -137,7 +137,7 @@ export default function GeoIPCard() {
                     d.source ? (SOURCE_NAME[d.source] || t('storage.geoUploadedSrc')) : ''].filter(Boolean).join(' · ')}
                 </span>
                 <span className="spacer" />
-                {mode === 'manual' && <Button size="sm" variant="danger" onClick={() => remove(d)}>{t('app.delete')}</Button>}
+                {mode === 'manual' && <IconButton icon={IconTrash} tone="danger" label={t('app.delete')} onClick={() => remove(d)} data-testid="geo-db-delete" />}
               </div>
             ))}
           </div>

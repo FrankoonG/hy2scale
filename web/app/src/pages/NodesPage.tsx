@@ -3,9 +3,9 @@ import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, Badge, Tooltip, IconChevronRight, IconLink, IconPlus,
-  TreeTable, TreeCell, useToast, useConfirm, useSelection,
-  type TreeNode, type TreeColumn,
+  Card, Button, Badge, Tooltip, IconChevronRight, IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconTrash, IconZap,
+  ActionButtons, actionsColumn, TreeTable, TreeCell, useToast, useConfirm, useSelection,
+  type RowAction, type TreeNode, type TreeColumn, type TreeRowMeta,
 } from '@hy2scale/ui';
 import type { TopologyNode } from '@/api';
 import * as api from '@/api';
@@ -28,6 +28,7 @@ import VersionBadge from '@/components/VersionBadge';
 import { boldMarkup } from '@/utils/richText';
 import { PublicIP } from '@/components/CountryFlag';
 import SelectionBar, { pickRow } from '@/shell/SelectionBar';
+import { BulkButtons } from '@/components/SelectionActions';
 import { AreaList, Dot, type AreaItem } from '@/shell/area';
 import { usePageActions } from '@/store/barActions';
 import { useViewSwitch } from '@/shell/useViewSwitch';
@@ -107,34 +108,6 @@ export default function NodesPage() {
   const openImportLink = (e: { clientX: number; clientY: number }) => {
     setClickPos(at(e));
     setImportOpen(true);
-  };
-
-  // The single source of truth for opening the edit modal is the
-  // top-right Edit button (see `openEditFromBar`/`openEditSelfFromBar`).
-  // Per-row edit buttons and the graph overlay edit button were retired
-  // in favour of select-then-edit.
-  // Anchor the modal animation at the
-  // Edit button itself so the in-modal scale-in still feels purposeful.
-  const editButtonAnchor = (): { x: number; y: number } | undefined => {
-    const btn = document.querySelector('[data-testid="edit-selected-btn"]');
-    if (!btn) return undefined;
-    const r = btn.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  };
-  const openEditFromBar = (key: string, n: TopologyNode) => {
-    setClickPos(editButtonAnchor());
-    // For root-level peers and native servers the key IS the name. For
-    // nested children we still want to edit the configured root entry,
-    // not a sub-peer (which has no editable config), so fall back to
-    // the topology node's display name.
-    const name = key.includes('/') ? n.name : key;
-    setEditingName(name);
-    setPunchFor(null);
-    setModalOpen(true);
-  };
-  const openEditSelfFromBar = () => {
-    setClickPos(editButtonAnchor());
-    setEditSelfOpen(true);
   };
 
   const handleNestedToggle = useCallback(async (n: TopologyNode, qualifiedPath: string) => {
@@ -402,8 +375,7 @@ export default function NodesPage() {
         </>
       ),
     },
-    // Per-row edit column intentionally omitted — selecting a row and
-    // pressing the top-right Edit button is the unified entry point.
+    actionsColumn<TopologyNode, TreeRowMeta>((n, meta) => nodeActions(n, meta.nodeKey)),
   ];
 
   const treeNodes = buildTreeNodes(topology);
@@ -419,10 +391,7 @@ export default function NodesPage() {
     return search(treeNodes);
   };
 
-  // Collect selectable keys. Self is now selectable too — selecting the
-  // self row is the unified way to reach EditSelfModal via the top-right
-  // Edit button. Bulk actions still skip self where they don't apply
-  // (no nested toggle, no enable/disable, no delete on self).
+  // Every row can be selected; what is done to several at once skips this node.
   const selectableKeys: string[] = [];
   const collectKeys = (nodes: TreeNode<TopologyNode>[]) => {
     for (const n of nodes) {
@@ -471,140 +440,85 @@ export default function NodesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
-  const bulkToggleNodes = useCallback(async (disabled: boolean) => {
+  const run = async (keys: string[], label: string, op: (key: string) => Promise<unknown>) => {
     try {
-      const keys = [...selection.selected];
-      await Promise.all(keys.map((key) => {
-        if (key.includes('/')) {
-          // Sub-row: use setPeerDisabled (qualified path) — keeps connection but blocks routing
-          return api.setPeerDisabled(key, disabled);
-        }
-        // Root-level outbound: use disableClient (stops connection)
-        return api.disableClient(key, disabled);
-      }));
-      toast.success(`${!disabled ? t('app.bulkEnable') : t('app.bulkDisable')}: ${keys.length}`);
+      await Promise.all(keys.map(op));
+      toast.success(`${label}: ${keys.length}`);
       queryClient.invalidateQueries({ queryKey: ['topology'] });
     } catch (e: any) { toast.error(String(e.message || e)); }
-  }, [selection, queryClient, toast, t]);
-
-  const bulkNested = useCallback(async (nested: boolean) => {
-    try {
-      await Promise.all([...selection.selected].map((key) => api.setNested(key, nested)));
-      toast.success(`${nested ? t('nodes.bulkEnableNested') : t('nodes.bulkDisableNested')}: ${selection.count}`);
-      queryClient.invalidateQueries({ queryKey: ['topology'] });
-    } catch (e: any) { toast.error(String(e.message || e)); }
-  }, [selection, queryClient, toast, t]);
-
-  const bulkDeleteNodes = useCallback(async () => {
+  };
+  // a node reached through another keeps its connection and is only not
+  // routed to (its full path); one configured here stops connecting
+  const setDisabled = (keys: string[], disabled: boolean) => run(keys, t(disabled ? 'app.bulkDisable' : 'app.bulkEnable'),
+    (key) => (key.includes('/') ? api.setPeerDisabled(key, disabled) : api.disableClient(key, disabled)));
+  const setNestedAll = (keys: string[], nested: boolean) => run(keys, t(nested ? 'nodes.bulkEnableNested' : 'nodes.bulkDisableNested'),
+    (key) => api.setNested(key, nested));
+  const deleteNodes = async (names: string[]) => {
     const ok = await confirm({
-      title: t('app.bulkDelete'), message: t('app.bulkDeleteConfirm', { count: selection.count }),
+      title: t('app.bulkDelete'), message: names.length === 1 ? t('app.deleteConfirm', { name: names[0] }) : t('app.bulkDeleteConfirm', { count: names.length }),
       danger: true, confirmText: t('app.delete'), cancelText: t('app.cancel'),
     });
-    if (!ok) return;
-    try {
-      const rootKeys = [...selection.selected].filter((key) => !key.includes('/'));
-      await Promise.all(rootKeys.map((name) => api.deleteClient(name)));
-      toast.success(`${t('app.bulkDelete')}: ${selection.count}`);
-      queryClient.invalidateQueries({ queryKey: ['topology'] });
-    } catch (e: any) { toast.error(String(e.message || e)); }
-  }, [selection, confirm, queryClient, toast, t]);
+    if (ok) run(names, t('app.bulkDelete'), (name) => api.deleteClient(name));
+  };
+  // Configured on this node: a peer it dials. One that dialled in has its
+  // settings on its own side, one further away on the node before it.
+  const isOwn = (n: TopologyNode, key: string) => !n.is_self && !key.includes('/') && n.direction !== 'inbound';
 
-  // Actions of the selected nodes, in the content bar.
-  // `more`: the topology canvas's own secondary controls (⋯ menu).
-  const actionsFor = (more?: ReactNode) => (
-    <SelectionBar count={selection.count} onClear={selection.clear} more={more || undefined}>
-      {(() => {
-        // Inspect selected nodes to decide which buttons to show.
-        const sel = [...selection.selected];
-        const items = sel.map(findData).filter(Boolean) as TopologyNode[];
-        const onlySelf = sel.length === 1 && items.some((n) => n.is_self);
-        // Self is preserved for the enable/disable affordance per UX
-        // spec, but excluded from nested-toggle and bulk-delete (no
-        // path-keyed Peers entry exists for self, and self can't be
-        // removed from its own config).
-        const peerItems = items.filter((n) => !n.is_self);
-        const peerKeys = sel.filter((k) => k !== SELF_KEY);
-        const rootKeys = peerKeys.filter((k) => !k.includes('/'));
-        const hasDisabled = items.some((n) => n.disabled);
-        const hasEnabled = items.some((n) => !n.disabled);
-        const hasNested = peerItems.some((n) => n.nested);
-        const hasUnnested = peerItems.some((n) => !n.nested);
-        const hasRoot = rootKeys.length > 0;
-        return <>
-          {hasDisabled && <Button size="sm" onClick={() => bulkToggleNodes(false)}>{t('app.bulkEnable')}</Button>}
-          {hasEnabled && <Button size="sm" onClick={() => bulkToggleNodes(true)}>{t('app.bulkDisable')}</Button>}
-          {!onlySelf && hasUnnested && <Button size="sm" onClick={() => bulkNested(true)}>{t('nodes.bulkEnableNested')}</Button>}
-          {!onlySelf && hasNested && <Button size="sm" onClick={() => bulkNested(false)}>{t('nodes.bulkDisableNested')}</Button>}
-          {hasRoot && <Button size="sm" variant="danger" onClick={bulkDeleteNodes}>{t('app.bulkDelete')}</Button>}
-        </>;
-      })()}
-      {(() => {
-        // Edit is a single-select shortcut placed deliberately between
-        // Import (group of catalog actions) and Add Node (the primary
-        // creation action), so it reads as "edit the one I just picked"
-        // and not as part of the multi-select bulk group on the left.
-        // Hidden when more than one row is selected, when nothing is
-        // selected, or when the single selection is a nested sub-peer
-        // (whose config lives on the parent and isn't editable here).
-        const sel = [...selection.selected];
-        if (sel.length !== 1) return null;
-        const key = sel[0];
-        if (key === SELF_KEY) {
-          return (
-            <Button
-              size="sm"
-              variant="success"
-              data-testid="edit-selected-btn"
-              onClick={openEditSelfFromBar}
-            >{t('app.edit')}</Button>
-          );
-        }
-        const selfId = node?.node_id || '';
-        const stripped = selfId && key.startsWith(selfId + '/') ? key.slice(selfId.length + 1) : key;
-        if (stripped.includes('/')) {
-          // A node reached through the mesh, not yet a direct peer: offer
-          // a hole-punched entry signalled along this path.
-          const target = stripped.split('/').pop() || '';
-          const nd = findData(key) || findData(stripped);
-          const selfNode = topology.find((t) => t.is_self);
-          const direct = topology.some((t) => !t.is_self && t.name === target)
-            || !!selfNode?.children?.some((c) => c.name === target);
-          if (!target || direct || target === node?.name || nd?.native) return null;
-          return (
-            <Button
-              size="sm"
-              data-testid="punch-selected-btn"
-              onClick={(e) => {
-                const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-                setEditingName(null);
-                setPunchFor({ name: target, signal: stripped });
-                setModalOpen(true);
-              }}
-            >{t('nodes.punchNode')}</Button>
-          );
-        }
-        const data = findData(key) || findData(stripped);
-        if (!data) return null;
-        // An inbound first-hop peer is one that dialed us — its
-        // configuration lives on the initiator, not on us, so the
-        // Edit modal would have nothing to load and any Save would
-        // either fail or silently overwrite a non-existent client
-        // entry on our side. Suppress the button entirely; bulk
-        // enable/disable on the row still work for the cases (nested
-        // toggle, etc) that ARE locally adjustable.
-        if (data.direction === 'inbound') return null;
-        return (
-          <Button
-            size="sm"
-            variant="success"
-            data-testid="edit-selected-btn"
-            onClick={() => openEditFromBar(stripped, data)}
-          >{t('app.edit')}</Button>
-        );
-      })()}
-    </SelectionBar>
-  );
+  /** What can be done to one node: at the end of its row, and in the bar over the topology. */
+  function nodeActions(n: TopologyNode, key: string): (RowAction | false)[] {
+    const from = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); };
+    if (n.is_self) return [{ key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditSelfOpen(true); } }];
+    const selfId = node?.node_id || '';
+    const path = selfId && key.startsWith(selfId + '/') ? key.slice(selfId.length + 1) : key;
+    const name = path.split('/').pop() || '';
+    // reached through the mesh and not a direct peer yet: a hole-punched
+    // entry can be added, signalled along this path
+    const direct = topology.some((x) => !x.is_self && x.name === name)
+      || !!topology.find((x) => x.is_self)?.children?.some((c) => c.name === name);
+    const canPunch = path.includes('/') && !direct && name !== node?.name && !n.native;
+    const reachable = !n.native && !n.restricted && !n.disabled && n.connected !== false;
+    return [
+      isOwn(n, key) && { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditingName(key); setPunchFor(null); setModalOpen(true); } },
+      // not from inside another node's panel: no further hop from there
+      !(window as any).__PROXY__ && !n.native && {
+        key: 'remote', icon: IconExternalLink, label: t('nodes.openRemote'), disabled: !reachable,
+        onClick: (el) => { from(el); const chain = path.split('/'); setRemoteConnect({ chain, label: chain.join(' / ') }); },
+      },
+      canPunch && {
+        key: 'punch', icon: IconZap, label: t('nodes.punchNode'),
+        onClick: (el) => { from(el); setEditingName(null); setPunchFor({ name, signal: path }); setModalOpen(true); },
+      },
+      { key: 'toggle', icon: IconPower, label: t(n.disabled ? 'app.bulkEnable' : 'app.bulkDisable'), onClick: () => setDisabled([key], !n.disabled) },
+      !n.native && !n.incompatible && !n.conflict && {
+        key: 'nest', icon: IconNetwork, label: t(n.nested ? 'nodes.bulkDisableNested' : 'nodes.bulkEnableNested'), onClick: () => handleNestedToggle(n, key),
+      },
+      isOwn(n, key) && { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => deleteNodes([key]) },
+    ];
+  }
+
+  // Of the selected nodes, in the content bar: what they have in common.
+  // Over the topology, which has no rows, one selected node has its own
+  // actions there. `more`: the canvas's own secondary controls (⋯ menu).
+  const actionsFor = (more?: ReactNode) => {
+    const picked = [...selection.selected].map((key) => ({ key, n: findData(key)! })).filter((x) => x.n);
+    const peers = picked.filter((x) => !x.n.is_self);
+    const own = peers.filter((x) => isOwn(x.n, x.key));
+    const keys = peers.map((x) => x.key);
+    return (
+      <SelectionBar count={selection.count} onClear={selection.clear} more={more || undefined}>
+        {view === 'topo' && picked.length === 1
+          // the canvas's own card opens the remote panel
+          ? <ActionButtons actions={nodeActions(picked[0].n, picked[0].key).filter((a) => a && a.key !== 'remote')} />
+          : (
+            <BulkButtons selected={peers} isEnabled={(x) => !x.n.disabled} onToggle={(on) => setDisabled(keys, !on)}
+              onDelete={own.length ? () => deleteNodes(own.map((x) => x.key)) : undefined}>
+              {peers.some((x) => !x.n.nested) && <Button size="sm" icon={<IconNetwork size={14} />} onClick={() => setNestedAll(keys, true)}>{t('nodes.bulkEnableNested')}</Button>}
+              {peers.some((x) => x.n.nested) && <Button size="sm" icon={<IconNetwork size={14} />} onClick={() => setNestedAll(keys, false)}>{t('nodes.bulkDisableNested')}</Button>}
+            </BulkButtons>
+          )}
+      </SelectionBar>
+    );
+  };
   const actionsEl = actionsFor();
 
   usePageActions('nodes', [
