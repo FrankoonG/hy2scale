@@ -1023,7 +1023,7 @@ func (n *Node) peerSlots(name string) (primary, alt *peer) {
 	return
 }
 
-// PeersAlt returns a snapshot of the secondary-slot peer infos. Pairs
+// PeersAlt returns a snapshot of the secondary-slot peer infos, by name. Pairs
 // with Peers() for the primary side. Topology API merges the two so a
 // mutually-dialed peer surfaces as both top-level outbound and inbound
 // child of self in the rendered tree.
@@ -1051,6 +1051,7 @@ func (n *Node) PeersAlt() []PeerInfo {
 		n.withAttrs(name, &info)
 		result = append(result, info)
 	}
+	sortPeers(result)
 	return result
 }
 
@@ -2288,7 +2289,11 @@ func (n *Node) dialUDPAndStream(ctx context.Context, peerName string, client hyc
 
 // --- Peer queries ---
 
-// Peers returns directly connected peers.
+func sortPeers(peers []PeerInfo) {
+	slices.SortFunc(peers, func(a, b PeerInfo) int { return strings.Compare(a.Name, b.Name) })
+}
+
+// Peers returns directly connected peers, by name.
 func (n *Node) Peers() []PeerInfo {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -2314,6 +2319,7 @@ func (n *Node) Peers() []PeerInfo {
 		n.withAttrs(name, &info)
 		result = append(result, info)
 	}
+	sortPeers(result)
 	return result
 }
 

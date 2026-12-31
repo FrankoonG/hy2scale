@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,11 +168,19 @@ type Tree struct {
 	n      *Node
 	config func() TreeConfig
 
-	mu     sync.RWMutex
-	cache  map[string][]TreePeer // qualified path → flat children
-	kick   chan struct{}
-	limits atomic.Pointer[TreeLimits]
+	mu    sync.RWMutex
+	cache map[string][]TreePeer // qualified path → flat children
+	// refresh's own: when each direct peer last answered, and as whom it
+	// was asked (what is kept of an answer has that node's id left out)
+	answered map[string]time.Time
+	self     string
+	kick     chan struct{}
+	limits   atomic.Pointer[TreeLimits]
 }
+
+// treeHold: a direct peer that is connected but does not answer keeps what
+// it last published this long (about three rounds).
+const treeHold = 25 * time.Second
 
 // NewTree serves list_peers for n from now on; Run keeps the cache fresh.
 // The configuration's nested settings become the node's (IsNestedEnabled),
@@ -306,6 +315,8 @@ func (t *Tree) cacheTree(prefix string, children []TreePeer, ancestors map[strin
 	if len(flat) == 0 {
 		return
 	}
+	// senders before 1.5.0 list their peers in a new order every time
+	slices.SortStableFunc(flat, func(a, b TreePeer) int { return strings.Compare(a.Name, b.Name) })
 	cache[prefix] = flat
 	for _, c := range children {
 		if ancestors[c.Name] || len(c.Children) == 0 {
@@ -350,7 +361,7 @@ func (t *Tree) refresh() {
 	}
 	type fetched struct {
 		name     string
-		children []TreePeer
+		children []TreePeer // nil: no answer
 	}
 	ch := make(chan fetched, len(names))
 	sem := make(chan struct{}, t.Limits().MaxFetchFanOut)
@@ -373,10 +384,13 @@ func (t *Tree) refresh() {
 		case <-time.After(6 * time.Second):
 		}
 	}
+	// The path checks' cache keeps an unanswered path on its own
+	// (ExpirePeersOfCache): it gets this round's answers only.
+	t.feedPeersOf(&cfg, cache)
+	t.keepUnanswered(cfg.SelfID, names, answered, cache)
 	t.mu.Lock()
 	t.cache = cache
 	t.mu.Unlock()
-	t.feedPeersOf(&cfg, cache)
 	// A direct peer that answered with no children: its entry is emptied
 	// rather than left as it was.
 	for _, name := range answered {
@@ -384,6 +398,31 @@ func (t *Tree) refresh() {
 			t.n.SetPeersOfCache(name, []PeerInfo{})
 		}
 	}
+}
+
+// keepUnanswered adds to cache what the peers of asked that did not answer
+// this round last published, for up to treeHold. A peer that is no longer
+// connected or nested was not asked and is not kept.
+func (t *Tree) keepUnanswered(self string, asked, answered []string, cache map[string][]TreePeer) {
+	now := time.Now()
+	last := make(map[string]time.Time, len(asked))
+	for _, name := range answered {
+		last[name] = now
+	}
+	limit := t.Limits().MaxCacheEntries
+	for _, name := range asked {
+		at, ok := t.answered[name]
+		if _, now := last[name]; now || !ok || t.self != self || time.Since(at) > treeHold {
+			continue
+		}
+		last[name] = at
+		for path, children := range t.cache {
+			if len(cache) < limit && (path == name || strings.HasPrefix(path, name+"/")) {
+				cache[path] = children
+			}
+		}
+	}
+	t.answered, t.self = last, self
 }
 
 // feedPeersOf hands the authorised paths to the node's peersOf cache (path
