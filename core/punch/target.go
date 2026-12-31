@@ -222,9 +222,10 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 		return Reply{Reason: gErr.Error()}, nil
 	}
 	// their private addresses only when we look to be on their site
-	theirs = sameSite(theirs, kept, gt.Site)
+	named := theirs
+	theirs = sameSite(named, req.Public, kept, gt.Site)
 	reply := Reply{OK: true, V: Version, Cands: cands, Creds: t.Creds,
-		Symmetric: sym, NoReflector: noRefl && !sym, CertSHA256: t.CertSHA256, Ufrag: pr.ufrag}
+		Symmetric: sym, NoReflector: noRefl && !sym, CertSHA256: t.CertSHA256, Ufrag: pr.ufrag, Public: unnamedPublic(kept)}
 	for _, g := range kept {
 		if len(g.Mapped) > 0 {
 			nat := g.NAT
@@ -338,7 +339,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	}
 	// a hard initiator's packets come from its hard address (its candidates
 	// name none of its mappings)
-	from := candIPs(theirs, sprayTo)
+	from := candIPs(takenFrom(named, theirs, req.Public), sprayTo)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)

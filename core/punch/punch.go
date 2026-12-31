@@ -135,6 +135,11 @@ type Msg struct {
 	NAT      *NAT  `json:"nat,omitempty"`
 	Birthday bool  `json:"birthday,omitempty"`
 	Hard     *Hard `json:"hard,omitempty"`
+	// Public: the requester's public addresses (IPs) that none of its
+	// candidates but predictions names: behind a NAT giving every
+	// destination a port of its own it offers no mapping. They only tell
+	// whether both sides are on one site (sameSite); nothing is sent there.
+	Public []string `json:"public,omitempty"`
 	// probe_back: send check packets with Nonce to Addr (an address this
 	// reflector saw a probe from) from another port
 	Addr string `json:"addr,omitempty"`
@@ -260,6 +265,8 @@ type Reply struct {
 	NAT   *NAT  `json:"nat,omitempty"`
 	Hard  *Hard `json:"hard,omitempty"`
 	Spray bool  `json:"spray,omitempty"`
+	// Public: the target's, as Msg.Public
+	Public []string `json:"public,omitempty"`
 	// CertSHA256: v3: the SHA-256 of the certificate the punched listener
 	// presents (hex): the initiator pins it instead of trusting its own TLS
 	// settings for the target.

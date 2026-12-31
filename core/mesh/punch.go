@@ -444,7 +444,7 @@ func (plane *relay) receivePunch(frame Frame) {
 		if len(candidates) == 0 {
 			return
 		}
-		offered := punch.Msg{Op: "punch", V: punch.Version, From: device, Nonce: req.Nonce, Families: families, Cands: candidates, WindowMS: int(punchWindow.Milliseconds())}
+		offered := punch.Msg{Op: "punch", V: punch.Version, From: device, Nonce: req.Nonce, Families: families, Cands: candidates, Public: req.Public, WindowMS: int(punchWindow.Milliseconds())}
 		if req.Birthday {
 			offered.Birthday, offered.NAT = true, req.NAT
 			if req.Hard != nil && plane.hardAddrUsable(req.Hard.IP) {

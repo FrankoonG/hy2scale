@@ -807,30 +807,74 @@ func publicIPs(cands []Cand, family string) []netip.Addr {
 	return out
 }
 
+// knownPublic: the public addresses a side knows of itself in family, by its
+// candidates (a guessed or predicted address tells nothing) and the
+// addresses it names besides (Msg.Public), at most MaxCandIPs of these.
+func knownPublic(cands []Cand, named []string, family string) []netip.Addr {
+	var known []Cand
+	for _, c := range cands {
+		if c.Kind != KindPredict {
+			known = append(known, c)
+		}
+	}
+	out := publicIPs(known, family)
+	for i, s := range named {
+		if i == MaxCandIPs {
+			break
+		}
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			continue
+		}
+		if a = a.Unmap().WithZone(""); FamilyOf(a) == family && !PrivateAddr(a) && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// mappedIPs: the IPs of g's mappings, once each.
+func (g *Gathered) mappedIPs() []string {
+	var out []string
+	for _, m := range g.Mapped {
+		if a, err := netip.ParseAddrPort(m); err == nil {
+			if ip := a.Addr().Unmap().String(); !slices.Contains(out, ip) {
+				out = append(out, ip)
+			}
+		}
+	}
+	return out
+}
+
+// unnamedPublic: the public addresses of gs' mappings that their candidates
+// do not tell (Msg.Public).
+func unnamedPublic(gs []*Gathered) []string {
+	var out []string
+	for _, g := range gs {
+		told := knownPublic(g.Cands, nil, g.Family)
+		for _, a := range knownPublic(nil, g.mappedIPs(), g.Family) {
+			if !slices.Contains(told, a) && len(out) < MaxCandIPs {
+				out = append(out, a.String())
+			}
+		}
+	}
+	return out
+}
+
 // sameSite keeps the other side's private candidates (filtered) of a
 // family only when both sides look to be on one site: they share a public
-// address, or this side knows none of its own in that family (a network
-// without reflectors). Packets for a request never go to the private
-// networks of a site the requester is not on. Those at an address in site
-// (Gatherer.Site) are kept always: one LAN may have several public addresses,
-// or only one of the two learnt its own.
-func sameSite(theirs []Cand, ours []*Gathered, site []netip.Addr) []Cand {
+// address (public: those the other side names besides its candidates), or
+// this side knows none of its own in that family (a network without
+// reflectors). Packets for a request never go to the private networks of a
+// site the requester is not on. Those at an address in site (Gatherer.Site)
+// are kept always: one LAN may have several public addresses, or only one of
+// the two learnt its own.
+func sameSite(theirs []Cand, public []string, ours []*Gathered, site []netip.Addr) []Cand {
 	keep := map[string]bool{}
 	for _, g := range ours {
-		var known []Cand // a guessed address (Gatherer.Guesses) tells nothing
-		for _, c := range g.Cands {
-			if c.Kind != KindPredict {
-				known = append(known, c)
-			}
-		}
-		mine := publicIPs(known, g.Family) // a prediction's IP is among g.Mapped
-		for _, m := range g.Mapped {
-			if a, err := netip.ParseAddrPort(m); err == nil && !PrivateAddr(a.Addr()) && !slices.Contains(mine, a.Addr().Unmap()) {
-				mine = append(mine, a.Addr().Unmap())
-			}
-		}
+		mine := knownPublic(g.Cands, g.mappedIPs(), g.Family) // a prediction's IP is among g.Mapped
 		keep[g.Family] = len(mine) == 0
-		for _, ip := range publicIPs(theirs, g.Family) {
+		for _, ip := range append(publicIPs(theirs, g.Family), knownPublic(nil, public, g.Family)...) {
 			if slices.Contains(mine, ip) {
 				keep[g.Family] = true
 			}
@@ -842,6 +886,21 @@ func sameSite(theirs []Cand, ours []*Gathered, site []netip.Addr) []Cand {
 			continue
 		}
 		out = append(out, c)
+	}
+	return out
+}
+
+// takenFrom: the candidates check packets are taken from: kept (sameSite's),
+// and in a family the other side knows no public address of its own in, all
+// it named. It cannot tell the sites apart and sends to our private
+// addresses; on one LAN its packets come from its own. Nothing is sent there
+// before a packet with the attempt's key came.
+func takenFrom(named, kept []Cand, public []string) []Cand {
+	out := slices.Clone(kept)
+	for _, c := range named {
+		if a, err := netip.ParseAddrPort(c.Addr); err == nil && !slices.Contains(kept, c) && len(knownPublic(named, public, FamilyOf(a.Addr()))) == 0 {
+			out = append(out, c)
+		}
 	}
 	return out
 }

@@ -146,6 +146,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			noRefl = false
 		}
 	}
+	msg.Public = unnamedPublic(gs)
 	if len(msg.Cands) == 0 {
 		closeAll(nil)
 		if sym {
@@ -258,19 +259,36 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		families = append(families, g.Family)
 	}
 	// a target's private addresses only when it looks to be on our site
-	theirs := sameSite(FilterCands(rep.Cands, families, in.AllowLoopback), gs, in.Site)
+	named := FilterCands(rep.Cands, families, in.AllowLoopback)
+	theirs := sameSite(named, rep.Public, gs, in.Site)
+	taken := takenFrom(named, theirs, rep.Public)
+	hardIP := func(h *Hard) netip.Addr {
+		if h == nil || in.Birthday.Disable {
+			return netip.Addr{}
+		}
+		a, err := netip.ParseAddr(h.IP)
+		if err != nil || !UsableAddr(netip.AddrPortFrom(a, 1), in.AllowLoopback) {
+			return netip.Addr{}
+		}
+		return a.Unmap().WithZone("")
+	}
+	hardAt := hardIP(rep.Hard)
 	stop := make(chan struct{})
 	pkt := key.packets(DirToTarget)
 	var socks []net.PacketConn
 	var fams []*Gathered
 	for _, g := range gs {
+		// a hard target names its private addresses only (its ports differ
+		// per destination), one that knows no mapping may send to us
 		to := candAddrs(theirs, g.Family)
-		if len(to) == 0 {
+		if len(to) == 0 && len(candAddrs(taken, g.Family)) == 0 && !(hardAt.IsValid() && FamilyOf(hardAt) == g.Family) {
 			continue
 		}
 		socks = append(socks, g.Sock)
 		fams = append(fams, g)
-		go Spray(g.Sock, to, pkt, window, stop)
+		if len(to) > 0 {
+			go Spray(g.Sock, to, pkt, window, stop)
+		}
 	}
 	famOf := func(a netip.Addr) *Gathered {
 		for _, g := range fams {
@@ -279,16 +297,6 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 			}
 		}
 		return nil
-	}
-	hardIP := func(h *Hard) netip.Addr {
-		if h == nil {
-			return netip.Addr{}
-		}
-		a, err := netip.ParseAddr(h.IP)
-		if err != nil || !UsableAddr(netip.AddrPortFrom(a, 1), in.AllowLoopback) {
-			return netip.Addr{}
-		}
-		return a.Unmap().WithZone("")
 	}
 	expect := Expect{Key: key, Dir: DirToInitiator, To: candPorts(msg.Cands), Answers: candPorts(theirs)}
 	dur := in.Birthday.duration()
@@ -299,7 +307,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 	case in.Birthday.Disable:
 	case rep.Hard != nil:
 		// the target listens on many sockets: random ports of its address
-		if a := hardIP(rep.Hard); a.IsValid() {
+		if a := hardAt; a.IsValid() {
 			if g := famOf(a); g != nil {
 				targetHard = a
 				expect.Answers = append(expect.Answers, netip.AddrPortFrom(a, 0))
@@ -333,7 +341,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		close(stop)
 		return nil, fmt.Errorf("%w: no common family", ErrNoRoute)
 	}
-	expect.From = candIPs(theirs, targetHard)
+	expect.From = candIPs(taken, targetHard)
 	all := append(append([]net.PacketConn(nil), socks...), hard...)
 	i, from, answer, err := await(ctx, all, expect, window+time.Second)
 	if err == nil {
@@ -367,7 +375,7 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 			g.Close()
 		}
 		res := &Result{Sock: sock, Addr: from, Family: hardFam.Family, Kind: KindBirthday,
-			Ours: hardFam.Cands, Theirs: theirs, stop: stop}
+			Ours: hardFam.Cands, Theirs: taken, stop: stop}
 		res.once.Do(func() {}) // stopped already
 		return res, nil
 	}
@@ -378,12 +386,12 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 			g.Close()
 		}
 	}
-	kind := kindOf(theirs, from)
+	kind := kindOf(taken, from)
 	if kind == "" && targetHard.IsValid() && from.AddrPort().Addr().Unmap() == targetHard {
 		kind = KindBirthday
 	}
 	res := &Result{Sock: win.Sock, Addr: from, Family: win.Family, Kind: kind,
-		Ours: win.Cands, Theirs: theirs, stop: stop, release: win.Release}
+		Ours: win.Cands, Theirs: taken, stop: stop, release: win.Release}
 	res.once.Do(func() {}) // stopped already
 	return res, nil
 }

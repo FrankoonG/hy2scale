@@ -418,7 +418,7 @@ func (s *seat) serve(open *seatSession, sender mesh.Tag, asked request, now time
 // ordinary window, no token.
 func cleaned(msg punch.Msg) punch.Msg {
 	return punch.Msg{Op: "punch", P: msg.P, V: msg.V, Families: msg.Families, Cands: msg.Cands, Nonce: msg.Nonce,
-		NAT: msg.NAT, Ufrag: msg.Ufrag, WindowMS: 5000, CredsOnly: true}
+		NAT: msg.NAT, Public: msg.Public, Ufrag: msg.Ufrag, WindowMS: 5000, CredsOnly: true}
 }
 
 // refuses: the reply is a refusal, which is not told: every message costs
