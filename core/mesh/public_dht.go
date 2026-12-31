@@ -84,7 +84,7 @@ type dhtObservation struct {
 // based on reflected addresses. Its socket is owned exclusively by the directory.
 type DHTDirectory struct {
 	conn          atomic.Pointer[net.UDPConn] // replaced by Rebind
-	id            [20]byte
+	id            atomic.Pointer[[20]byte]      // likewise
 	permitPrivate bool
 	now           func() time.Time
 	save          func([]DHTNode) error
@@ -120,7 +120,7 @@ func NewDHTDirectory(options DHTOptions) (*DHTDirectory, error) {
 		nextSend: make(map[netip.Addr]time.Time), pending: make(map[dhtTransaction]chan dhtDict),
 		publishing: make(map[[20]byte]dhtPublication), observed: make(map[[20]byte]dhtObservation),
 	}
-	rand.Read(directory.id[:])
+	directory.renew()
 	directory.AddBootstrap(options.Bootstrap...)
 	if options.LoadRoutingTable != nil {
 		nodes, err := options.LoadRoutingTable()
@@ -153,8 +153,16 @@ func listenDHT() (*net.UDPConn, error) {
 	return conn.(*net.UDPConn), nil
 }
 
-// Rebind moves the directory to a new socket (see SetPublicControl); what
-// was asked from the old one goes unanswered.
+// renew takes a new node ID.
+func (directory *DHTDirectory) renew() {
+	var id [20]byte
+	rand.Read(id[:])
+	directory.id.Store(&id)
+}
+
+// Rebind moves the directory to a new socket (see SetPublicControl), under a
+// new node ID: who sees the device in two networks is not told by it that it
+// is the same one. What was asked from the old socket goes unanswered.
 func (directory *DHTDirectory) Rebind() error {
 	directory.sendMu.Lock()
 	defer directory.sendMu.Unlock()
@@ -167,6 +175,10 @@ func (directory *DHTDirectory) Rebind() error {
 	if err != nil {
 		return err
 	}
+	directory.renew()
+	directory.mu.Lock()
+	clear(directory.votes) // of the old socket's address
+	directory.mu.Unlock()
 	return directory.conn.Swap(conn).Close()
 }
 
@@ -389,7 +401,7 @@ func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, m
 		delete(directory.pending, transaction)
 		directory.mu.Unlock()
 	}()
-	args["id"] = directory.id[:]
+	args["id"] = directory.id.Load()[:]
 	// no "v": claiming a client (libtorrent) whose other traits (BEP 42 node
 	// id, not read-only) this directory does not have would stand out more
 	// than a read-only node (BEP 43) without a version

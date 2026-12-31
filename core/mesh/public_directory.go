@@ -156,6 +156,11 @@ func (manager *Manager) NetworkChanged() {
 		}
 		manager.addressNext = manager.addressNext.Add(addressSpacing)
 		manager.addressPending = false
+		if public := manager.publicLanes.Load(); public != nil {
+			if directory := public.directory.Load(); directory != nil {
+				_ = directory.Rebind()
+			}
+		}
 		manager.addressGeneration.Add(1)
 	}
 	wait := time.Until(manager.addressNext.Add(-addressSpacing))

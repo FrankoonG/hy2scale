@@ -212,7 +212,7 @@ func (directory *DHTDirectory) Refresh(ctx context.Context) error {
 		return err
 	}
 	defer done()
-	if len(directory.walk(ctx, directory.id, "find_node")) != 0 {
+	if len(directory.walk(ctx, *directory.id.Load(), "find_node")) != 0 {
 		return nil
 	}
 	return directory.operationError(ctx, ErrDHTUnavailable)
