@@ -65,7 +65,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"token": token, "force_password_change": forceChange})
 }
 
-// relayPassthroughToken issues a session token to a caller that has
+// relayPassthroughToken answers a sign-in without a password of a caller that has
 // already authenticated with our system password on the relay-API
 // stream — but only when RelayAdminPassthrough is on. This lets a
 // trusted upstream peer (the operator's hub) open this node's web UI
@@ -84,7 +84,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 //  3. Operator hasn't opted in to RelayAdminPassthrough on THIS node:
 //     rejected with 403, regardless of who's calling.
 //
-// Only when all three pass do we mint and return a session token.
+// Only when all three pass does it answer (with a token that is no session).
 func (s *Server) relayPassthroughToken(w http.ResponseWriter, r *http.Request) {
 	// Gate 1: the relay-context value MUST be present. Absence proves
 	// the request came in on the public listener, never the apiBridge,
@@ -109,11 +109,15 @@ func (s *Server) relayPassthroughToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "passthrough disabled", 403)
 		return
 	}
-	token := s.generateToken()
-	s.mu.Lock()
-	s.sessions[token] = time.Now().Add(s.sessionTimeout())
-	s.mu.Unlock()
-	writeJSON(w, map[string]any{"token": token})
+	if !s.mayManage(authID) {
+		http.Error(w, "forbidden", 403)
+		return
+	}
+	// Not a session: requests of this caller come over the relay as this one
+	// did and pass by that trust (mayManage) for as long as it lasts. The
+	// panel only wants something to keep as its sign-in; on the public
+	// listener it opens nothing.
+	writeJSON(w, map[string]any{"token": s.generateToken()})
 }
 
 func (s *Server) sessionTimeout() time.Duration {
@@ -140,7 +144,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		// auth path, which 401s the API or SPA-redirects to /login —
 		// so a regular VPN user can never escalate to admin via
 		// `_relay_api_:0` even with the toggle on.
-		if trustedRelay(relayAuthID(r.Context())) && s.app.Store().Get().RelayAdminPassthrough {
+		if s.mayManage(relayAuthID(r.Context())) {
 			next.ServeHTTP(w, r)
 			return
 		}

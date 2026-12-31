@@ -121,6 +121,11 @@ func (a *App) accessMode(user string) string {
 	return proto.ModeRestricted
 }
 
+// FullAccess: user has full node access and may sign in now.
+func (a *App) FullAccess(user string) bool {
+	return a.accessMode(user) == proto.ModeFull && a.hy2UserUsable("user:"+user) == nil
+}
+
 // accessGrants: node access of user credentials for the server
 // (core/server.Access).
 type accessGrants struct{ a *App }

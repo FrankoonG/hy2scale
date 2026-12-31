@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/audit"
@@ -73,7 +74,7 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	switch {
 	case full && addr == proto.StreamAPI:
 		// management of this node (the relay-trust setting applies)
-		return o.relayPipe(addr, peerAddr, AccessAuthID(user)), nil
+		return o.whileFull(authID, o.relayPipe(addr, peerAddr, AccessAuthID(user))), nil
 	case full && addr == proto.StreamSpeed:
 		return o.relayPipe(addr, peerAddr, ""), nil
 	case addr == proto.StreamPunch:
@@ -118,7 +119,11 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 			go o.n.HandleStream(o.ctx, fwd, &PeerAddrConn{Conn: c1, Peer: peerAddr, Punch: peerAddr != ""})
 			return o.stampPunch(c2, user, g.Mode != proto.ModeFull), nil
 		}
-		return o.relayPipe(fwd, peerAddr, ""), nil // control stream: not metered
+		c := o.relayPipe(fwd, peerAddr, "") // control stream: not metered
+		if t == proto.StreamAPI {
+			return o.whileFull(authID, c), nil
+		}
+		return c, nil
 	}
 	if _, t, _ := proto.ParseVia(fwd); t == proto.StreamReflect {
 		// the reflector further away rates this user's requests, not the
@@ -130,6 +135,43 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 		return acc.Meter(authID, peerAddr, o.stampRoom(o.relayPipeAs(fwd, peerAddr, "", user), user)), nil
 	}
 	return acc.Meter(authID, peerAddr, o.relayPipeAs(fwd, peerAddr, "", user)), nil
+}
+
+// whileFull ends a management stream of authID, of this node or of one
+// further away (which knows this node only), within grantCheck of the user
+// losing full node access: disabled, removed, expired, over its limit, or
+// restricted now.
+func (o *outbound) whileFull(authID string, c net.Conn) net.Conn {
+	h := &heldConn{Conn: c, closed: make(chan struct{})}
+	go func() {
+		ticker := time.NewTicker(grantCheck)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.closed:
+				return
+			case <-ticker.C:
+				if g, ok, err := o.cfg.Access.Grant(authID); !ok || err != nil || g.Mode != proto.ModeFull {
+					h.Close()
+					return
+				}
+			}
+		}
+	}()
+	return h
+}
+
+const grantCheck = 3 * time.Second
+
+type heldConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (h *heldConn) Close() error {
+	h.once.Do(func() { close(h.closed) })
+	return h.Conn.Close()
 }
 
 // accessUDP serves a via-encoded UDP request of a user with node access.

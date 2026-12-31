@@ -52,11 +52,22 @@ func relayConnContext(ctx context.Context, c net.Conn) context.Context {
 // if the request didn't arrive via apiBridge (or arrived without an
 // auth-tagged conn). authMiddleware uses this to decide whether to apply
 // RelayAdminPassthrough.
-// trustedRelay: a relay-delivered API request whose connection is trusted
-// for management — a peer node (system password) or a node-access user in
+// trustedRelay: a relay-delivered API request whose connection may be trusted
+// for management (mayManage: is now) — a peer node (system password) or a node-access user in
 // full mode (the gateway tags its streams "access:<user>").
 func trustedRelay(authID string) bool {
 	return authID == "system" || strings.HasPrefix(authID, "access:")
+}
+
+// mayManage: a request delivered through the relay as authID manages this
+// node without a password now: the operator allows it, and a node-access user
+// still has full access. Asked at every request, not once per connection.
+func (s *Server) mayManage(authID string) bool {
+	if !trustedRelay(authID) || !s.app.Store().Get().RelayAdminPassthrough {
+		return false
+	}
+	user, access := strings.CutPrefix(authID, "access:")
+	return !access || s.app.FullAccess(user)
 }
 
 func relayAuthID(ctx context.Context) string {
