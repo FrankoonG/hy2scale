@@ -60,7 +60,8 @@ func (e *Engine) joinPunched(ctx context.Context, gs *gatewayState, tlsCfg hycli
 			pathErr = fmt.Errorf("%w: %s: %v", punch.ErrNoPath, signal, err)
 			continue
 		}
-		if len(path) > 1 && e.node.IsRestricted(path[0]) {
+		// in either mode the gateway passes a punch on only to such a node
+		if len(path) > 1 {
 			if peer, known := e.exit.NodeInfoAt(path); known && peer.Attrs[proto.AttrPunchCreds] == nil {
 				credsErr = fmt.Errorf("%w: %s does not advertise punch credentials", punch.ErrNoCreds, signal)
 				continue
