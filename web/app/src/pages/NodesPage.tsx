@@ -3,19 +3,20 @@ import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Button, IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconTrash, IconZap,
+  Button, IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconShare2, IconTrash, IconZap,
   ActionButtons, useToast, useConfirm, useSelection, type RowAction,
 } from '@hy2scale/ui';
 import type { TopologyNode } from '@/api';
 import * as api from '@/api';
 import { useNodeStore } from '@/store/node';
-import { SELF_KEY } from '@/utils/nodeKeys';
+import { SELF_KEY, isOwnNode } from '@/utils/nodeKeys';
 import { fmtRate } from '@/hooks/useFormat';
 import NodeModal from '@/components/NodeModal';
 import NodeImportModal from '@/components/NodeImportModal';
 import EditSelfModal from '@/components/EditSelfModal';
 import RemoteModal from '@/components/RemoteModal';
 import NodeDetailModal from '@/components/NodeDetailModal';
+import NodeShareModal from '@/components/NodeShare';
 import { useImportExport } from '@/components/ImportExport';
 import NodesGraphView from '@/components/NodesGraphView';
 import { useDeselectOnBlankClick } from '@/hooks/useDeselectOnBlankClick';
@@ -76,6 +77,10 @@ export default function NodesPage() {
     setDetailKey(key);
     setDetailOpen(true);
   };
+  // The share dialog's node (SELF_KEY or one configured here), kept like the key above.
+  const [shareKey, setShareKey] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const openShare = (key: string) => { setShareKey(key); setShareOpen(true); };
   // Poll topology every 2s
   useQuery({
     queryKey: ['topology'],
@@ -191,14 +196,11 @@ export default function NodesPage() {
     });
     if (ok) run(names, t('app.bulkDelete'), (name) => api.deleteClient(name));
   };
-  // Configured on this node: a peer it dials. One that dialled in has its
-  // settings on its own side, one further away on the node before it.
-  const isOwn = (n: TopologyNode, key: string) => !n.is_self && !key.includes('/') && n.direction !== 'inbound';
-
   /** What can be done to one node: in its menu in the directory, and in the bar while it is selected. */
   function nodeActions(n: TopologyNode, key: string): (RowAction | false)[] {
     const from = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setClickPos({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); };
-    if (n.is_self) return [{ key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditSelfOpen(true); } }];
+    const share: RowAction = { key: 'share', icon: IconShare2, label: t('share.open'), onClick: (el) => { from(el); openShare(key); } };
+    if (n.is_self) return [{ key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditSelfOpen(true); } }, share];
     const selfId = node?.node_id || '';
     const path = selfId && key.startsWith(selfId + '/') ? key.slice(selfId.length + 1) : key;
     const name = path.split('/').pop() || '';
@@ -209,7 +211,7 @@ export default function NodesPage() {
     const canPunch = path.includes('/') && !direct && name !== node?.name && !n.native;
     const reachable = !n.native && !n.restricted && !n.disabled && n.connected !== false;
     return [
-      isOwn(n, key) && { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditingName(key); setPunchFor(null); setModalOpen(true); } },
+      isOwnNode(n, key) && { key: 'edit', icon: IconPencil, label: t('app.edit'), onClick: (el) => { from(el); setEditingName(key); setPunchFor(null); setModalOpen(true); } },
       // not from inside another node's panel: no further hop from there
       !(window as any).__PROXY__ && !n.native && {
         key: 'remote', icon: IconExternalLink, label: t('nodes.openRemote'), disabled: !reachable,
@@ -223,7 +225,8 @@ export default function NodesPage() {
       !n.native && !n.incompatible && !n.conflict && {
         key: 'nest', icon: IconNetwork, label: t(n.nested ? 'nodes.bulkDisableNested' : 'nodes.bulkEnableNested'), onClick: () => handleNestedToggle(n, key),
       },
-      isOwn(n, key) && { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => deleteNodes([key]) },
+      isOwnNode(n, key) && share,
+      isOwnNode(n, key) && { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => deleteNodes([key]) },
     ];
   }
 
@@ -232,7 +235,7 @@ export default function NodesPage() {
   const actionsFor = (more?: ReactNode) => {
     const picked = [...selection.selected].map((key) => ({ key, n: findData(key)! })).filter((x) => x.n);
     const peers = picked.filter((x) => !x.n.is_self);
-    const own = peers.filter((x) => isOwn(x.n, x.key));
+    const own = peers.filter((x) => isOwnNode(x.n, x.key));
     const keys = peers.map((x) => x.key);
     return (
       <SelectionBar count={selection.count} onClear={selection.clear} more={more || undefined}>
@@ -373,7 +376,14 @@ export default function NodesPage() {
           if (anchor) setClickPos(anchor);
           setRemoteConnect({ chain, label: chain.join(' / ') });
         }}
+        onShare={(target, anchor) => {
+          setDetailOpen(false);
+          setClickPos(anchor);
+          openShare(target);
+        }}
       />
+
+      <NodeShareModal open={shareOpen} onClose={() => setShareOpen(false)} target={shareKey} animateFrom={clickPos} />
 
       <RemoteModal
         open={!!remoteConnect}

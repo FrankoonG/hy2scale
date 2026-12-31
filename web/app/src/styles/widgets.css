@@ -194,3 +194,20 @@
 .pub-error{color:var(--red)}
 .pub-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-light);font-size:12.5px}
 .pub-list .hy-btn{margin-left:auto}
+
+/* ====== Share dialog ====== */
+/* a node as a link: the code beside what it holds */
+.share-body{display:flex;gap:20px;align-items:flex-start}
+.share-side{display:flex;flex-direction:column;align-items:flex-start;gap:12px;flex:1;min-width:0}
+.share-side > .hy-form-group{width:100%}
+.share-code{flex:none;padding:0;border:1px solid var(--border);border-radius:var(--radius-sm);background:#fff;overflow:hidden;line-height:0;cursor:pointer}
+.share-code:hover{border-color:var(--primary)}
+.share-code canvas{display:block}
+.share-code.empty{width:222px;height:222px;padding:16px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:var(--surface-hover);color:var(--text-muted);font-size:12.5px;line-height:1.4;text-align:center;cursor:default}
+.share-ways{width:100%;display:flex;flex-direction:column}
+.share-ways .mono,.share-link{font-family:var(--mono);font-size:12px}
+.share-link{width:100%;padding:7px 10px;border:none;border-radius:var(--radius-sm);background:var(--surface-hover);color:var(--text-secondary);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.share-link:hover{color:var(--primary)}
+.share-note{font-size:12px;color:var(--text-muted)}
+.share-card{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px}
+@media (max-width:560px){.share-body{flex-direction:column;align-items:center}.share-side{width:100%}}

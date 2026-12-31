@@ -1,12 +1,10 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
-import { Modal, Button, Input, PasswordInput, Select, Toggle, FormGroup, FormGrid, useToast, SectionDivider } from '@hy2scale/ui';
+import { Modal, Button, Input, PasswordInput, Select, FormGroup, useToast, SectionDivider } from '@hy2scale/ui';
 import * as api from '@/api';
 import { useNodeStore } from '@/store/node';
 import { useDialogInit } from '@/hooks/useFormInit';
-import { canExportAsHy2Url, copyToClipboard } from '@/utils/buildHy2Url';
-import { buildScaleLink } from '@/utils/nodeLink';
 
 // IPv6 hosts are kept bare in the inputs ("::", "2001:db8::1") and
 // bracketed only when joined with a port.
@@ -16,10 +14,6 @@ function bareHost(h: string): string {
 function joinHostPort(h: string, port: string): string {
   const b = bareHost(h);
   return `${b.includes(':') ? `[${b}]` : b}:${port}`;
-}
-function isWildcardHost(h: string): boolean {
-  const b = bareHost(h);
-  return b === '' || b === '0.0.0.0' || (b.includes(':') && /^[0:]+$/.test(b));
 }
 
 interface Props {
@@ -40,19 +34,6 @@ export default function EditSelfModal({ open, onClose, animateFrom }: Props) {
   const [listenPort, setListenPort] = useState('');
   const [password, setPassword] = useState('');
   const [tlsCertId, setTlsCertId] = useState('');
-  // Share host for the exported link; empty = this node's public egress
-  // addresses (never the browser's host: through a remote session that is
-  // the managing node's).
-  const [shareHost, setShareHost] = useState('');
-  const topology = useNodeStore((s) => s.topology);
-  const self = topology.find((n) => n.is_self);
-  const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: api.getUISettings, enabled: open });
-  // the public host setting (Settings → Network), else every public egress address
-  const publicHosts = settings?.public_host ? [settings.public_host]
-    : [self?.egress?.ipv4, self?.egress?.ipv6].filter((f) => f?.ok && f.ip).map((f) => f!.ip);
-  // Exported URL: skip certificate verification by default — a node without
-  // a TLS certificate from the TLS page serves a self-signed one.
-  const [exportInsecure, setExportInsecure] = useState(true);
 
   // Fetch TLS certs for dropdown
   const { data: certs } = useQuery({
@@ -73,7 +54,6 @@ export default function EditSelfModal({ open, onClose, animateFrom }: Props) {
 
   // Seed on open (or once node info arrives) — not on every ['node'] refetch.
   useDialogInit(open, node ? 'ready' : null, () => {
-    setExportInsecure(true);
     if (node) {
       setNodeId(node.node_id || '');
       const listen = node.server?.listen || '0.0.0.0:5565';
@@ -82,47 +62,12 @@ export default function EditSelfModal({ open, onClose, animateFrom }: Props) {
       setListenIp(ip);
       setListenPort(match ? match[2] : '5565');
       setPassword(node.server?.password || '');
-      // a specific bound address is the share host; otherwise the public addresses
-      setShareHost(isWildcardHost(ip) ? '' : ip);
       // tls_cert is a path in the node's TLS store: <data>/tls/{id}.crt → id
       const certPath = node.server?.tls_cert || '';
       const certMatch = certPath.match(/\/tls\/([^/]+)\.crt$/);
       setTlsCertId(certMatch ? certMatch[1] : '');
     }
   });
-
-  // Nodes this one is connected to: an importer can signal a punch through
-  // them (only when this node accepts punched connections).
-  const punchVia = () => {
-    if (!settings?.accept_punch) return [];
-    const direct = [...(self?.children || []), ...topology.filter((n) => !n.is_self)];
-    return [...new Set(direct.filter((n) => n.connected && !n.native && !n.disabled).map((n) => n.name))].slice(0, 8);
-  };
-
-  const handleExport = async () => {
-    const port = listenPort.trim();
-    const hosts = shareHost.trim() ? [shareHost.trim()] : publicHosts;
-    const addrs = port ? hosts.map((h) => joinHostPort(h, port)).filter((a) => canExportAsHy2Url(a)) : [];
-    const via = punchVia();
-    if (!addrs.length && !via.length) {
-      toast.error(t('nodes.exportNotShareable'));
-      return;
-    }
-    if (!password) {
-      toast.error(t('nodes.passRequired'));
-      return;
-    }
-    const url = buildScaleLink({
-      name: nodeId.trim() || node?.name || 'self',
-      addrs,
-      password,
-      insecure: exportInsecure || undefined,
-      punch: via.length ? { via } : undefined,
-    });
-    const ok = await copyToClipboard(url);
-    if (ok) toast.success(t('nodes.exportCopied'));
-    else toast.error(t('nodes.exportFailed'));
-  };
 
   const handleSave = async () => {
     if (!nodeId.trim()) {
@@ -180,9 +125,6 @@ export default function EditSelfModal({ open, onClose, animateFrom }: Props) {
       footer={
         <>
           <Button onClick={onClose}>{t('app.cancel')}</Button>
-          <Button onClick={handleExport} data-testid="export-self-hy2-url">
-            {t('nodes.exportUrl')}
-          </Button>
           <Button variant="primary" onClick={handleSave} loading={loading}>{t('app.save')}</Button>
         </>
       }
@@ -218,22 +160,6 @@ export default function EditSelfModal({ open, onClose, animateFrom }: Props) {
             onGenerate={setPassword}
           />
         </FormGroup>
-
-        <FormGrid>
-          <FormGroup label={t('nodes.shareHost')}>
-            <Input
-              value={shareHost}
-              onChange={(e) => setShareHost(e.target.value)}
-              placeholder={publicHosts.join(', ') || t('nodes.shareHostNone')}
-              data-testid="share-host"
-            />
-          </FormGroup>
-          <FormGroup label={t('nodes.skipVerify')}>
-            <div style={{ paddingTop: 6 }}>
-              <Toggle checked={exportInsecure} onChange={(e) => setExportInsecure(e.target.checked)} />
-            </div>
-          </FormGroup>
-        </FormGrid>
 
         <FormGroup label={t('settings.tlsCert')}>
           <Select

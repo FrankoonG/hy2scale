@@ -8,12 +8,14 @@ import { useNodeStore } from '@/store/node';
 import { useExitPaths } from '@/hooks/useExitPaths';
 import { fmtRate } from '@/hooks/useFormat';
 import { copyToClipboard } from '@/utils/clipboard';
+import { isOwnNode } from '@/utils/nodeKeys';
 import { versionAtLeast } from '@/utils/version';
 import { latencyClass, pathLatencyClass } from '@/utils/latency';
 import { fmtPunchAddr, punchesFor } from '@/utils/punch';
 import VersionBadge from '@/components/VersionBadge';
 import { PublicIP } from '@/components/CountryFlag';
 import { buildGraph, type GraphEdge } from './topo/graphModel';
+import { NodeShareButton } from './NodeShare';
 import { PathInfoExpand, type PathInfoExpandProps, type Precision } from './PathInfoExpand';
 
 type Pos = { x: number; y: number };
@@ -28,6 +30,8 @@ interface Props {
   renderStatus: (n: TopologyNode, key: string) => ReactNode;
   /** Opens the remote-connect flow; undefined = not offered here. */
   onRemoteConnect?: (chain: string[], anchor?: Pos) => void;
+  /** Opens the share dialog: this node and those configured on it. */
+  onShare?: (target: string, anchor?: Pos) => void;
 }
 
 /** The topology entry a row / graph key points at. */
@@ -66,7 +70,7 @@ function historyProps(snap: api.DiagPeerHistory | undefined): Pick<PathInfoExpan
   };
 }
 
-export default function NodeDetailModal({ open, onClose, qpath, animateFrom, renderStatus, onRemoteConnect }: Props) {
+export default function NodeDetailModal({ open, onClose, qpath, animateFrom, renderStatus, onRemoteConnect, onShare }: Props) {
   const { t } = useTranslation();
   const toast = useToast();
   const { node: self, topology } = useNodeStore();
@@ -234,6 +238,7 @@ export default function NodeDetailModal({ open, onClose, qpath, animateFrom, ren
         <>
           <span className="spacer" />
           <Button onClick={onClose}>{t('app.close')}</Button>
+          {onShare && n && (isSelf || isOwnNode(n, key)) && <NodeShareButton target={key} onOpen={(at) => onShare(key, at)} />}
           {showRemote && (
             <Button
               variant="primary"
