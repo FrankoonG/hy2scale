@@ -550,6 +550,14 @@ func (manager *Manager) Close() {
 	for _, current := range networks {
 		current.membershipIO.Lock()
 		current.membershipIO.Unlock()
+		current.mu.Lock()
+		link := current.link
+		current.mu.Unlock()
+		if link != nil { // its direct paths say that this device leaves (directGone)
+			link.mu.Lock() // a path being added is counted
+			link.mu.Unlock()
+			link.pathWorkers.Wait()
+		}
 	}
 	close(manager.closeDone)
 }

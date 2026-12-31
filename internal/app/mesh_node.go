@@ -428,7 +428,8 @@ func (a *App) startMesh(ctx context.Context) {
 	a.mesh = m
 	go m.reconcileLoop(ctx)
 	go m.publicAddrsLoop(ctx)
-	go func() { <-ctx.Done(); m.mgr.Close() }()
+	a.persisters.Add(1) // the other members are told that this one goes
+	go func() { defer a.persisters.Done(); <-ctx.Done(); m.mgr.Close() }()
 }
 
 // Mesh is the member-network state (nil before Run).
