@@ -19,8 +19,10 @@ import (
 //	a via chain the gateway can see, to a real target, a msess subflow or a
 //	  legacy bond stream;
 //	a real target, a msess subflow or a bond stream at the gateway itself;
+//	StreamPunch, directly and as the target of a via chain, for a punch that
+//	  keeps to the user's own credentials (in every mode);
 //
-// in mode full also StreamAPI (management), StreamPunch and StreamSpeed,
+// in mode full also StreamAPI (management) and StreamSpeed,
 // directly and as the target of a via chain, and StreamListPeer through a
 // chain.
 //

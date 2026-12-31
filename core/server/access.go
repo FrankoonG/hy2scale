@@ -79,9 +79,10 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 		return o.relayPipe(addr, peerAddr, ""), nil
 	case addr == proto.StreamPunch:
 		// any mode; the request names its user (the target's limits key on
-		// it); restricted: the punch keeps to the user's own credentials
-		// (this node's target honours creds_only)
-		return o.stampPunch(o.relayPipeAs(addr, peerAddr, "", user), user, !full), nil
+		// it) and the punch keeps to the user's own credentials: with a
+		// one-time token it would be signed in as a node, which the end of
+		// its access does not reach
+		return o.stampPunch(o.relayPipeAs(addr, peerAddr, "", user), user, true), nil
 	case addr == proto.StreamHello:
 		c1, c2 := net.Pipe()
 		go o.serveHello(authID, peerAddr, g, c1)
@@ -117,7 +118,7 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 			// (core/node punchstamp.go)
 			c1, c2 := net.Pipe()
 			go o.n.HandleStream(o.ctx, fwd, &PeerAddrConn{Conn: c1, Peer: peerAddr, Punch: peerAddr != ""})
-			return o.stampPunch(c2, user, g.Mode != proto.ModeFull), nil
+			return o.stampPunch(c2, user, true), nil
 		}
 		c := o.relayPipe(fwd, peerAddr, "") // control stream: not metered
 		if t == proto.StreamAPI {
@@ -246,9 +247,9 @@ func (o *outbound) serveHello(authID, peerAddr string, g Grant, c net.Conn) {
 // the chain must be one this node shows (a direct peer, then the
 // nested-authorised children it caches, no node twice, neither this node
 // nor the client), the target a real address, a msess subflow or a bond
-// stream (full mode: also management, punching and nested lists further
-// away). The user's restrictions are added as a tag when every node on the
-// chain understands it.
+// stream (full mode: also management and nested lists further away), or a
+// punch that keeps to the user's own credentials. The user's restrictions
+// are added as a tag when every node on the chain understands it.
 func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, error) {
 	full := g.Mode == proto.ModeFull
 	hops := strings.Split(chain, "/")
@@ -309,14 +310,14 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 	case (base == proto.StreamRoom || base == proto.StreamReflect) && g.ClientChannel:
 		// the client channel, at a DERP node further away (which decides)
 		return proto.BuildViaAddr(chain, base), nil
-	case base == proto.StreamPunch && !full:
-		// restricted: only to a target that keeps the punch to the user's
-		// own credentials (no token, which would log in as a full node)
+	case base == proto.StreamPunch:
+		// only to a target that keeps the punch to the user's own
+		// credentials (no token, which would log in as a full node)
 		if p, _ := o.ex.NodeInfoAt(parts); p.Attrs == nil || p.Attrs[proto.AttrPunchCreds] == nil {
 			return "", fmt.Errorf("%s does not keep a punch to credentials: %w", strings.Join(parts, "/"), ErrAccessRefused)
 		}
 		return proto.BuildViaAddr(chain, base), nil
-	case full && (base == proto.StreamAPI || base == proto.StreamPunch || base == proto.StreamListPeer ||
+	case full && (base == proto.StreamAPI || base == proto.StreamListPeer ||
 		base == proto.StreamSpeed):
 		return proto.BuildViaAddr(chain, base), nil
 	case proto.IsRelayStream(base):
@@ -364,8 +365,8 @@ func refuseChannel(addr string) net.Conn {
 
 // stampPunch hands a user's punch stream on (up: the stream to the target)
 // with its request (core/punch.Msg) naming the user (Requester:
-// user:<name>@<this node>, whatever the user wrote replaced) and, for a
-// restricted user, CredsOnly set. The request is decoded strictly into the
+// user:<name>@<this node>, whatever the user wrote replaced) and, with
+// credsOnly, CredsOnly set. The request is decoded strictly into the
 // struct and the struct re-encoded, so no key the user wrote can stand
 // beside the stamped fields. Then it copies both ways.
 func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn {
