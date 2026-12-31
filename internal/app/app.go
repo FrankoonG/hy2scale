@@ -1067,6 +1067,7 @@ func (a *App) UpdateUser(id string, u UserConfig) error {
 	var oldCreds string
 	var oldProxyDisabled []string
 	var oldUsername string
+	var disabled bool
 	err := a.store.Update(func(c *Config) {
 		for i, existing := range c.Users {
 			if existing.ID == id {
@@ -1074,6 +1075,7 @@ func (a *App) UpdateUser(id string, u UserConfig) error {
 				oldCreds = existing.Kind() + fmt.Sprint(existing.Creds())
 				oldProxyDisabled = existing.ProxyDisabled
 				oldUsername = existing.Username
+				disabled = existing.Enabled && !u.Enabled
 				u.TrafficUsed = existing.TrafficUsed
 				// server-managed fields
 				u.TrafficResetAt = existing.TrafficResetAt
@@ -1115,15 +1117,43 @@ func (a *App) UpdateUser(id string, u UserConfig) error {
 			if n := a.Sessions.KickUser(oldUsername); n > 0 {
 				log.Printf("[users] credentials changed for %s, kicked %d sessions", u.Username, n)
 			}
+		} else if disabled {
+			a.endUserFlows(u.Username)
 		}
 	}
 	return err
 }
 
+// endUserFlows ends the open connections of a user that was removed or
+// disabled (new ones are refused already); again a little later for those
+// that were still being dialled.
+func (a *App) endUserFlows(username string) {
+	if username == "" {
+		return
+	}
+	if n := a.Sessions.EndUser(username); n > 0 {
+		log.Printf("[users] %s may not sign in any more, ended %d connections", username, n)
+	}
+	go func() {
+		for _, wait := range []time.Duration{2 * time.Second, 20 * time.Second} {
+			time.Sleep(wait)
+			a.usersMu.RLock()
+			u, ok := a.userIndex[username]
+			a.usersMu.RUnlock()
+			if ok && u.Enabled {
+				return
+			}
+			a.Sessions.EndUser(username)
+		}
+	}()
+}
+
 func (a *App) RemoveUser(id string) error {
+	var name string
 	err := a.store.Update(func(c *Config) {
 		for i, u := range c.Users {
 			if u.ID == id {
+				name = u.Username
 				c.Users = append(c.Users[:i], c.Users[i+1:]...)
 				return
 			}
@@ -1131,17 +1161,21 @@ func (a *App) RemoveUser(id string) error {
 	})
 	if err == nil {
 		a.rebuildUserIndex()
+		a.endUserFlows(name)
 	}
 	return err
 }
 
 func (a *App) ToggleUser(id string, enabled bool) error {
-	var gid string
+	var gid, ended string
 	err := a.store.Update(func(c *Config) {
 		for i, u := range c.Users {
 			if u.ID == id {
 				nu := u
 				nu.Enabled = enabled
+				if u.Enabled && !enabled {
+					ended = u.Username
+				}
 				if nu.Shared != nil {
 					a.sharedStamp(&c.Users[i], &nu, false)
 					gid = nu.Shared.GID
@@ -1153,6 +1187,7 @@ func (a *App) ToggleUser(id string, enabled bool) error {
 	})
 	if err == nil {
 		a.rebuildUserIndex()
+		a.endUserFlows(ended)
 		a.sharedChanged(gid)
 	}
 	return err

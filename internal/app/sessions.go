@@ -186,6 +186,29 @@ func (m *SessionManager) CancelDevice(username, remoteIP, protocol string) {
 	})
 }
 
+// EndUser ends the connections of a user on every device, without a block on
+// new ones: the user itself is refused, and served again once it may sign in.
+func (m *SessionManager) EndUser(username string) (n int) {
+	m.mu.RLock()
+	var devices []*Device
+	for _, dev := range m.devices {
+		if dev.Username == username {
+			devices = append(devices, dev)
+		}
+	}
+	m.mu.RUnlock()
+	for _, dev := range devices {
+		dev.cancels.Range(func(_, v any) bool {
+			if cancel, ok := v.(func()); ok {
+				cancel()
+				n++
+			}
+			return true
+		})
+	}
+	return n
+}
+
 // KickUser disconnects all active sessions for a given username.
 func (m *SessionManager) KickUser(username string) int {
 	m.mu.RLock()
