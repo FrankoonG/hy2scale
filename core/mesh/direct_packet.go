@@ -30,6 +30,7 @@ const (
 	// nothing.
 	directChallenge // listener → initiator: probe (16) + challenge (16)
 	directProof     // initiator → listener: challenge (16)
+	directGone      // the sender ends this path: its network was turned off, or its program ends
 	directLost      = 3 * time.Second
 )
 
@@ -98,6 +99,7 @@ type directPath struct {
 	// them) and the challenges sent while it has none
 	allowed    []netip.Addr
 	challenges [directChallenges]directChallengeSent
+	gone       bool // the peer said it leaves (directGone)
 }
 
 type directNonce struct {
@@ -281,7 +283,7 @@ func (path *directPath) run(release func()) {
 	for {
 		now := time.Now()
 		path.mu.Lock()
-		ack, remote, public := path.ack, path.remote, path.public
+		ack, remote, public, gone := path.ack, path.remote, path.public, path.gone
 		lost := !ack.IsZero() && !path.aliveLocked(now)
 		var probe []byte
 		interval := path.intervalLocked(now)
@@ -303,8 +305,11 @@ func (path *directPath) run(release func()) {
 			probe = slot.value[:]
 		}
 		path.mu.Unlock()
-		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || lost || !link.peerAllowed(path.device) ||
-			public && !link.manager.publicActive() || path.retireDue(now) {
+		if (ack.IsZero() && now.Sub(started) >= 10*time.Second) || lost || gone || path.retireDue(now) {
+			return
+		}
+		if !link.peerAllowed(path.device) || public && !link.manager.publicActive() {
+			path.leave() // ended here (the network turned off): the peer would go on
 			return
 		}
 		if probe != nil {
@@ -312,6 +317,7 @@ func (path *directPath) run(release func()) {
 		}
 		select {
 		case <-link.ctx.Done():
+			path.leave()
 			return
 		case <-readDone:
 			return
@@ -392,6 +398,18 @@ func (path *directPath) writeData(remote net.Addr, kind byte, data []byte, canRe
 	return err == nil
 }
 
+// leave tells the peer that this side is going, so that it does not count as
+// online until its last answer is old. Twice: one may be lost.
+func (path *directPath) leave() {
+	path.mu.Lock()
+	remote, told := path.remote, !path.ack.IsZero() && !path.gone
+	path.mu.Unlock()
+	if remote != nil && told {
+		path.write(remote, directGone, nil)
+		path.write(remote, directGone, nil)
+	}
+}
+
 func (path *directPath) readLoop() {
 	buffer := make([]byte, linkFrameMax+64)
 	for {
@@ -466,6 +484,13 @@ func (path *directPath) readLoop() {
 			}
 		case directRetire, directRetireAck:
 			path.receiveRetire(kind)
+		case directGone:
+			// (sealed with this punch's own key: one replayed ends nothing but
+			// the path it was said on)
+			path.mu.Lock()
+			path.gone = true
+			path.mu.Unlock()
+			return // run ends with it
 		case directControl:
 			if plane != nil && plane.packets.ctx.Err() == nil &&
 				len(body) > 0 && len(body) <= publicBodyLimit && body[0] == memberHelpFrame {
