@@ -18,7 +18,7 @@ import { copyToClipboard } from '@/utils/clipboard';
 import { exportPng, imageFileName } from '@/utils/exportImage';
 import { latencyTier, pathLatencyClass } from '@/utils/latency';
 import {
-  buildGraph, findPaths, fmtLatency, isTransit, nodeRadiusFor, R_HUB_INNER, R_HUB_OUTER, R_SINGLE,
+  buildGraph, findPaths, flowing, fmtLatency, isTransit, nodeRadiusFor, R_HUB_INNER, R_HUB_OUTER, R_SINGLE,
   type GraphEdge, type GraphNode, type GraphPath, type Pos,
 } from './topo/graphModel';
 import {
@@ -1560,7 +1560,7 @@ export default function NodesGraphView({ topology, selfId, selfName, onOpenRemot
       const culled = sz.w > 0 && sz.h > 0;
       const rxa0 = (-pad - ox) / vk, rxa1 = (sz.w + pad - ox) / vk, ry0 = (-pad - oy) / vk, ry1 = (sz.h + pad - oy) / vk;
       edgesRef.current.forEach((e) => {
-        if (!e.directionKnown) return;
+        if (!e.directionKnown || !flowing(e)) return;
         const peak = Math.max(e.txRate, e.rxRate);
         const target = peak > 0 ? BASE_SPEED + Math.min(1, peak / denom) * (MAX_SPEED - BASE_SPEED) : IDLE_SPEED;
         const st = flowStateRef.current.get(e.key) || { phase: 0, speed: IDLE_SPEED };
@@ -1696,7 +1696,7 @@ export default function NodesGraphView({ topology, selfId, selfName, onOpenRemot
               }}
             />
           )}
-          {e.directionKnown && !offline && <path className="hy-topo-edge-flow" ref={getFlowRefCb(`${e.key}|${cn}`)} />}
+          {e.directionKnown && !offline && flowing(e) && <path className="hy-topo-edge-flow" ref={getFlowRefCb(`${e.key}|${cn}`)} />}
           {!offline && peer?.punched && (
             <g transform={`translate(${mid.x},${mid.y})`} className="hy-topo-edge-punch" data-punched={peer.name}>
               <title>{t('punch.ringTitle', { names: peer.punched.join(', ') })}</title>
@@ -1720,9 +1720,10 @@ export default function NodesGraphView({ topology, selfId, selfName, onOpenRemot
       if (spot && (showLatency || showRate)) {
         const latCls = ({ good: 'lat-ok', med: 'lat-mid', bad: 'lat-bad' } as const)[latencyTier(e.segmentLatencyMs)];
         const tx = e.txRate || 0, rx = e.rxRate || 0, value = Math.max(tx, rx);
-        const arrow = value > 0 ? (tx >= rx ? '↓' : '↑') : '';
+        // tx: sent toward the far end, up as everywhere else
+        const arrow = flowing(e) ? (tx >= rx ? '↑' : '↓') : '';
         const rateChildren = arrow
-          ? <><tspan className={tx >= rx ? 'rate-arrow-down' : 'rate-arrow-up'}>{arrow}</tspan>{fmtRate(value)}</>
+          ? <><tspan className={tx >= rx ? 'rate-arrow-up' : 'rate-arrow-down'}>{arrow}</tspan>{fmtRate(value)}</>
           : <>{fmtRate(value)}</>;
         const lines: Array<{ y: number; cls: string; body: ReactNode }> = [];
         if (showLatency) lines.push({ y: showRate ? -5 : 3, cls: latCls, body: fmtLatency(e.segmentLatencyMs) });

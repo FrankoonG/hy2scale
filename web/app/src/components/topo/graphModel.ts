@@ -43,9 +43,9 @@ export interface GraphEdge {
   to: string;               // dialee side
   directionKnown: boolean;
   disabled: boolean;
-  /** Bytes/sec flowing from `to` toward `from`. */
+  /** Bytes/sec the node nearer to this one sends to the other. */
   txRate: number;
-  /** Bytes/sec flowing from `from` toward `to`. */
+  /** Bytes/sec it receives from the other. */
   rxRate: number;
   /** Configured bandwidth ceiling (bytes/sec), 0 = unknown. */
   configuredMaxRate: number;
@@ -274,3 +274,8 @@ export function findPaths(topology: TopologyNode[], targetKey: string, selfId: s
 export function findPathsToName(topology: TopologyNode[], targetKey: string, selfId: string, selfName?: string): string[][] {
   return findPaths(topology, targetKey, selfId, selfName).map((p) => p.segs);
 }
+
+/** What keeps an idle connection alive stays below this (bytes/sec): no
+ *  arrows. The desktop and phone apps use the same. */
+const FLOW_MIN = 1000;
+export const flowing = (e: { txRate: number; rxRate: number }) => Math.max(e.txRate, e.rxRate) >= FLOW_MIN;
