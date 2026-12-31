@@ -246,7 +246,11 @@ func (a *App) endpoints() []Endpoint {
 			} else {
 				ep.Port, _ = strconv.Atoi(ports)
 			}
-			ep.setTrust(certTrustOf(s.TLSCert))
+			path := s.TLSCert
+			if path == "" || s.TLSKey == "" {
+				path = a.selfCertPath()
+			}
+			ep.setTrust(certTrustOf(path))
 			if ep.Port > 0 {
 				by["hy2"] = ep
 			}

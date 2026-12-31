@@ -3,8 +3,6 @@ package app
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -1613,7 +1610,7 @@ func hopRedirectClear(v6 bool) {
 }
 
 func (a *App) startServer(ctx context.Context, sc *ServerConfig) error {
-	cert, err := loadCert(sc.TLSCert, sc.TLSKey)
+	cert, err := a.loadServerCert(sc)
 	if err != nil {
 		return err
 	}
@@ -2817,22 +2814,6 @@ func (a *hy2Auth) Authenticate(addr net.Addr, auth string, tx uint64) (bool, str
 		return true, "system"
 	}
 	return false, ""
-}
-
-func loadCert(certFile, keyFile string) (tls.Certificate, error) {
-	if certFile != "" && keyFile != "" {
-		return tls.LoadX509KeyPair(certFile, keyFile)
-	}
-	log.Printf("generating self-signed cert")
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: time.Now(),
-		NotAfter:    time.Now().Add(10 * 365 * 24 * time.Hour),
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
 // RemoteAccessTarget: an address reached from this node by a node managing

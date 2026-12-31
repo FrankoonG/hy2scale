@@ -1,11 +1,75 @@
 package app
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"log"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+// loadServerCert is the hy2 server's certificate: the files the setting
+// names or, with none set, one this node signed itself. That one is kept
+// (<data>/server-self.pem): access links, contacts and shared links hold its
+// fingerprint, which a new one at each start would make void.
+func (a *App) loadServerCert(sc *ServerConfig) (tls.Certificate, error) {
+	if sc.TLSCert != "" && sc.TLSKey != "" {
+		return tls.LoadX509KeyPair(sc.TLSCert, sc.TLSKey)
+	}
+	path := a.selfCertPath()
+	if path != "" {
+		c, err := tls.LoadX509KeyPair(path, path)
+		if err == nil && c.Leaf != nil && time.Now().Before(c.Leaf.NotAfter) {
+			return c, nil
+		}
+		if err != nil && !os.IsNotExist(err) {
+			log.Printf("[server] %s: %v", path, err)
+		}
+	}
+	log.Printf("[server] generating a self-signed certificate")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: time.Now(),
+		NotAfter:    time.Now().Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if path != "" {
+		raw, err := x509.MarshalECPrivateKey(key)
+		if err == nil {
+			tmp := path + ".tmp"
+			b := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: raw})...)
+			if err = writeSynced(tmp, b); err == nil {
+				err = os.Rename(tmp, path)
+			}
+		}
+		if err != nil {
+			log.Printf("[server] the certificate is not kept, the next start makes another: %v", err)
+		}
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
+
+func (a *App) selfCertPath() string {
+	if a.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(a.dataDir, "server-self.pem")
+}
 
 // ServerTLSPaths turns the hy2 server's certificate setting into file
 // paths. It accepts a TLS store ID ("default") as well as a path. A path
