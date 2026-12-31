@@ -341,6 +341,21 @@ function SmoothBody({ children }: { children: ReactNode }) {
     el.toggleAttribute('data-more-below', more && el.scrollTop + el.clientHeight < el.scrollHeight - 1);
   };
   const [h, setH] = useState<number>(0);
+  // what the dialog's 85vh leave beside its header and footer, as high as
+  // these are (a title with a line above it, buttons on two lines)
+  const [room, setRoom] = useState<number>(9999);
+  const fit = () => {
+    const frame = outerRef.current?.parentElement;
+    if (!frame) return;
+    let taken = frame.offsetHeight - frame.clientHeight;
+    for (const c of Array.from(frame.children)) if (c !== outerRef.current) taken += (c as HTMLElement).offsetHeight;
+    setRoom(Math.floor(window.innerHeight * 0.85) - taken);
+  };
+  useLayoutEffect(fit);
+  useEffect(() => {
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
   const count = useRef(0);
 
   useEffect(() => {
@@ -358,10 +373,8 @@ function SmoothBody({ children }: { children: ReactNode }) {
   const shouldAnimate = count.current > 1;
   if (h > 0) count.current++;
 
-  // Modal max-height is 85vh; header ~60px, footer ~60px => body max ≈ 85vh - 120
-  const maxH = typeof window !== 'undefined' ? window.innerHeight * 0.85 - 120 : 9999;
-  const cappedH = h > 0 ? Math.min(h, maxH) : 0;
-  const needsScroll = h > maxH;
+  const cappedH = h > 0 ? Math.min(h, room) : 0;
+  const needsScroll = h > room;
 
   return (
     <motion.div
