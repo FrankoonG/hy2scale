@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/FrankoonG/hy2scale/core/mesh"
@@ -19,8 +20,12 @@ var (
 
 const (
 	callTimeout = 25 * time.Second // at most, whatever the caller allows
-	callNext    = time.Second      // the next relay is tried when no session came up on one for this long
-	callSlow    = 7 * time.Second  // ... or when one brought no answer for this long
+	// the next relay is tried when one brought no answer for this long: the
+	// node listens for a few seconds from its first answer on, so one that a
+	// relay drops must come by another within them (the node knows the
+	// request again and punches once)
+	callNext    = time.Second
+	callSlow    = 7 * time.Second // the same relay is tried again after this long
 	callAgain   = 5 * time.Second  // a request without an answer is said again in its session
 	callStarts  = 4                // sessions begun for one request (the node takes 6 in a row)
 )
@@ -129,17 +134,15 @@ func (c *call) advance(ctx context.Context, relays []string, now time.Time) {
 			c.ask(ctx, session, now)
 		}
 	}
-	wait := callNext
-	if len(c.open) != 0 {
-		wait = callSlow
-	}
-	if len(relays) == 0 || c.starts >= callStarts || c.starts != 0 && now.Sub(c.last) < wait {
+	if len(relays) == 0 || c.starts >= callStarts || c.starts != 0 && now.Sub(c.last) < callNext {
 		return
 	}
-	relay := relays[0]
-	for _, candidate := range relays[1:] {
-		if c.tried[candidate] < c.tried[relay] {
-			relay = candidate
+	// any of those tried least: none is always the first, so one that fails
+	// in silence spoils a part of the calls only, and those for a second
+	relay := ""
+	for _, i := range rand.Perm(len(relays)) {
+		if relay == "" || c.tried[relays[i]] < c.tried[relay] {
+			relay = relays[i]
 		}
 	}
 	if c.tried[relay] != 0 && now.Sub(c.last) < callSlow {
@@ -152,12 +155,24 @@ func (c *call) advance(ctx context.Context, relays []string, now time.Time) {
 	if err != nil {
 		return
 	}
-	if c.room.Send(ctx, relay, c.node, body) == nil {
-		c.pending[begun.ID()] = &callSession{relay: relay, begun: begun}
-	}
+	c.pending[begun.ID()] = &callSession{relay: relay, begun: begun}
+	c.send(ctx, relay, body)
 }
 
-func (c *call) ask(ctx context.Context, session *callSession, now time.Time) {
+// send says bodies on relay, in their order, without waiting for it: a slow
+// one must not hold up what the others bring.
+func (c *call) send(ctx context.Context, relay string, bodies ...[]byte) {
+	go func() {
+		for _, body := range bodies {
+			if c.room.Send(ctx, relay, c.node, body) != nil {
+				return
+			}
+		}
+	}()
+}
+
+// ask says the request in session, after what goes before it.
+func (c *call) ask(ctx context.Context, session *callSession, now time.Time, before ...[]byte) {
 	session.asked = now
 	body, err := fit(c.msg.Cands, func(cands []punch.Cand) any {
 		msg := c.msg
@@ -168,7 +183,7 @@ func (c *call) ask(ctx context.Context, session *callSession, now time.Time) {
 		return
 	}
 	if sealed, err := session.session.Seal(body); err == nil {
-		_ = c.room.Send(ctx, session.relay, c.node, sealed)
+		c.send(ctx, session.relay, append(before, sealed)...)
 	}
 }
 
@@ -194,12 +209,9 @@ func (c *call) take(ctx context.Context, frame mesh.SignalFrame) (punch.Reply, b
 		if peer, ok := mesh.ParseDevice(session.Peer()); !ok || string(peer) != string(c.contact.Key) {
 			return punch.Reply{}, false
 		}
-		if c.room.Send(ctx, waiting.relay, c.node, third) != nil {
-			return punch.Reply{}, false
-		}
 		waiting.session = session
 		c.open[session.ID()] = waiting
-		c.ask(ctx, waiting, time.Now())
+		c.ask(ctx, waiting, time.Now(), third)
 	case mesh.SessionB5:
 		open := c.open[id]
 		if open == nil || open.relay != frame.Relay {

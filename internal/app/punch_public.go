@@ -38,8 +38,9 @@ type punchPublic struct {
 	path string
 	// gate bounds the requests that come this way, apart from those the
 	// mesh brings: neither can use up the other's
-	gate punch.Gate
-	kick chan struct{}
+	gate  punch.Gate
+	kick  chan struct{}
+	ready chan struct{} // closed once started: users can sign in before
 
 	mu   sync.Mutex
 	file punchPublicFile
@@ -58,6 +59,11 @@ type punchPublicFile struct {
 	Contacts map[string]proto.PunchContact `yaml:"contacts,omitempty"`
 }
 
+func (f *punchPublicFile) seeded() bool {
+	b, err := hex.DecodeString(f.Seed)
+	return err == nil && len(b) == 32
+}
+
 type issuedContact struct {
 	Check string `yaml:"check"` // of the secret given: a new password voids it
 	Seen  int64  `yaml:"seen"`  // unix seconds: given or asked for last
@@ -71,11 +77,12 @@ type publicRetry struct {
 const (
 	publicRetryMin = 30 * time.Second
 	publicRetryMax = 10 * time.Minute
-	contactRefresh = 6 * time.Hour // a contact kept is asked for again on a connection this old
+	contactWait    = 6 * time.Second // (a client waits 10 s for the whole answer)
+	contactRefresh = 6 * time.Hour   // a contact kept is asked for again on a connection this old
 )
 
 func newPunchPublic(a *App) *punchPublic {
-	p := &punchPublic{a: a, kick: make(chan struct{}, 1), retry: make(map[string]publicRetry),
+	p := &punchPublic{a: a, kick: make(chan struct{}, 1), ready: make(chan struct{}), retry: make(map[string]publicRetry),
 		// one request of a user at once, 3 in a row, then one in 20 s; as
 		// many slots as users waited for, so that nobody can fill them
 		gate: punch.Gate{Active: nodepunch.MaxUsers, PerSource: 1, PerKey: 1, Burst: 3, Every: 20 * time.Second}}
@@ -86,6 +93,11 @@ func newPunchPublic(a *App) *punchPublic {
 				log.Printf("[punch] %s: %v", p.path, err)
 				p.file = punchPublicFile{}
 			}
+			if !p.file.seeded() {
+				log.Printf("[punch] %s holds no seed: a new one is made, contacts and access links given before are void", p.path)
+			}
+		} else if !os.IsNotExist(err) {
+			log.Printf("[punch] %v", err)
 		}
 	}
 	return p
@@ -98,7 +110,7 @@ func (p *punchPublic) saveLocked() {
 	b, err := yaml.Marshal(p.file)
 	if err == nil {
 		tmp := p.path + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+		if err = writeSynced(tmp, b); err == nil {
 			err = os.Rename(tmp, p.path)
 		}
 	}
@@ -107,10 +119,22 @@ func (p *punchPublic) saveLocked() {
 	}
 }
 
+// writeSynced writes a private file that is on the disk when it returns: one
+// left empty by a power cut would lose the seed.
+func writeSynced(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Sync(), f.Close())
+}
+
 // seedLocked: this node's seed, made when first needed.
 func (p *punchPublic) seedLocked() (seed [32]byte) {
-	if b, err := hex.DecodeString(p.file.Seed); err == nil && len(b) == len(seed) {
-		return [32]byte(b)
+	if p.file.seeded() {
+		hex.Decode(seed[:], []byte(p.file.Seed))
+		return seed
 	}
 	rand.Read(seed[:])
 	p.file.Seed = hex.EncodeToString(seed[:])
@@ -129,6 +153,7 @@ func (p *punchPublic) start(ctx context.Context) {
 	p.mu.Lock()
 	p.host = nodepunch.NewHost(nodepunch.HostConfig{Manager: p.a.mesh.mgr, Seed: p.seedLocked(), Answer: p.answer, Logf: log.Printf})
 	p.mu.Unlock()
+	close(p.ready)
 	go func() {
 		ticker := time.NewTicker(10 * time.Second) // expiry, limits, the settings
 		defer ticker.Stop()
@@ -154,7 +179,7 @@ func (p *punchPublic) poke() {
 
 // punchContactUser: u may be given a contact and be waited for.
 func (a *App) punchContactUser(u *UserConfig) bool {
-	return u.Enabled && u.Kind() == KindAccess && u.Password != "" && !userExpired(u) && !u.OverLimit()
+	return u.Enabled && u.Kind() == KindAccess && u.Serves("hy2") && u.Password != "" && !userExpired(u) && !u.OverLimit()
 }
 
 // reconcile waits for the users given a contact that is still good, those
@@ -227,6 +252,12 @@ func (p *punchPublic) give(id string) *proto.PunchContact {
 	i := slices.IndexFunc(cfg.Users, func(u UserConfig) bool { return u.ID == id && id != "" })
 	if i < 0 || !cfg.AcceptPunch || !p.a.punchContactUser(&cfg.Users[i]) {
 		return nil
+	}
+	// a node that starts takes sign-ins before it knows its contacts: told
+	// "none", a client would throw away the one it has
+	select {
+	case <-p.ready:
+	case <-time.After(contactWait):
 	}
 	cert := p.a.serverCertHash()
 	p.mu.Lock()

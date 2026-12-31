@@ -30,8 +30,11 @@ const (
 	answersEach = 3               // times one request is answered (it may come by several relays)
 	requestsMax = 64              // requests known at once
 
-	// a room flooded with authentic first messages (floodRefused of them
-	// over the rate within floodWithin) is left for floodAway
+	sessionFrames = 16 // frames taken in one session: a request and its repeats
+
+	// a room flooded with authentic frames (floodRefused of them within
+	// floodWithin that are first messages over the rate, or of no handshake
+	// or session known here) is left for floodAway
 	floodRefused = 120
 	floodWithin  = time.Minute
 	floodAway    = 5 * time.Minute
@@ -208,6 +211,7 @@ type seatSession struct {
 	relay   string
 	session *mesh.Session
 	at      time.Time
+	frames  int
 }
 
 type seatRequest struct {
@@ -262,6 +266,7 @@ func (s *seat) run(group *mesh.SignalGroup) {
 func (s *seat) take(frame mesh.SignalFrame, now time.Time) {
 	id, ok := mesh.SessionFrameID(frame.Body)
 	if !ok {
+		s.flooded(now)
 		return
 	}
 	switch mesh.SessionFrameType(frame.Body) {
@@ -280,10 +285,13 @@ func (s *seat) take(frame mesh.SignalFrame, now time.Time) {
 			return
 		}
 		s.pending[id] = &seatHello{relay: frame.Relay, begun: begun, at: now}
-		s.send(frame.Relay, frame.Sender, second)
+		// (not waited for: a slow relay must not hold up the others; how many
+		// are under way is bounded by the rate)
+		go s.send(frame.Relay, frame.Sender, second)
 	case mesh.SessionB4:
 		hello := s.pending[id]
 		if hello == nil || hello.relay != frame.Relay {
+			s.flooded(now)
 			return
 		}
 		session, err := hello.begun.Confirm(frame.Sender, frame.Body)
@@ -301,9 +309,11 @@ func (s *seat) take(frame mesh.SignalFrame, now time.Time) {
 		s.sessions[session.ID()] = &seatSession{relay: frame.Relay, session: session, at: now}
 	case mesh.SessionB5:
 		open := s.sessions[id]
-		if open == nil || open.relay != frame.Relay || now.Sub(open.at) > sessionKeep {
+		if open == nil || open.relay != frame.Relay || now.Sub(open.at) > sessionKeep || open.frames >= sessionFrames {
+			s.flooded(now)
 			return
 		}
+		open.frames++
 		body, err := open.session.Open(frame.Sender, frame.Body)
 		if err != nil {
 			return
@@ -313,12 +323,14 @@ func (s *seat) take(frame mesh.SignalFrame, now time.Time) {
 			return
 		}
 		s.serve(open, frame.Sender, asked, now)
+	default:
+		s.flooded(now)
 	}
 }
 
-// flooded counts first messages over the user's rate, and leaves the room
-// when they keep coming: each took a place in the relay connection that
-// every room here shares.
+// flooded counts frames that lead nowhere, and leaves the room when they
+// keep coming: each took a place in the relay connection that every room
+// here shares.
 func (s *seat) flooded(now time.Time) {
 	if now.Sub(s.since) > floodWithin {
 		s.since, s.refused = now, 0
@@ -402,9 +414,10 @@ func cleaned(msg punch.Msg) punch.Msg {
 }
 
 // refuses: the reply is a refusal, which is not told: every message costs
-// the relay connection, and the requester gives up by itself.
+// the relay connection, and the requester gives up by itself. That it speaks
+// another version is told: its user can do something about it.
 func refuses(reply punch.Reply) bool {
-	if reply.OK {
+	if reply.OK || reply.Why == "version" {
 		return false
 	}
 	switch punch.PeerReason(reply) {
