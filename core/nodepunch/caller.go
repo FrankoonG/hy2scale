@@ -23,8 +23,8 @@ const (
 	// the next relay is tried when one brought no answer for this long: the
 	// node listens for a few seconds from its first answer on, so one that a
 	// relay drops must come by another within them (the node knows the
-	// request again and punches once)
-	callNext    = time.Second
+	// request again and punches once). Up to half as long again, by chance.
+	callNext    = 800 * time.Millisecond
 	callSlow    = 7 * time.Second // the same relay is tried again after this long
 	callAgain   = 5 * time.Second  // a request without an answer is said again in its session
 	callStarts  = 4                // sessions begun for one request (the node takes 6 in a row)
@@ -75,7 +75,8 @@ type call struct {
 	open    map[[32]byte]*callSession // the node of the contact answered, by session id
 	tried   map[string]int            // sessions begun, by relay
 	starts  int
-	last    time.Time // the last was begun
+	last    time.Time     // the last was begun
+	wait    time.Duration // until the next
 }
 
 type callSession struct {
@@ -134,7 +135,7 @@ func (c *call) advance(ctx context.Context, relays []string, now time.Time) {
 			c.ask(ctx, session, now)
 		}
 	}
-	if len(relays) == 0 || c.starts >= callStarts || c.starts != 0 && now.Sub(c.last) < callNext {
+	if len(relays) == 0 || c.starts >= callStarts || c.starts != 0 && now.Sub(c.last) < c.wait {
 		return
 	}
 	// any of those tried least: none is always the first, so one that fails
@@ -150,7 +151,7 @@ func (c *call) advance(ctx context.Context, relays []string, now time.Time) {
 	}
 	c.tried[relay]++
 	c.starts++
-	c.last = now
+	c.last, c.wait = now, callNext+rand.N(callNext/2)
 	begun, body, err := c.endpoint.Start(c.node)
 	if err != nil {
 		return

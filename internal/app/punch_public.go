@@ -259,13 +259,24 @@ func (p *punchPublic) give(id string) *proto.PunchContact {
 	case <-p.ready:
 	case <-time.After(contactWait):
 	}
-	cert := p.a.serverCertHash()
+	cert, user := p.a.serverCertHash(), nodepunch.User{ID: id, Password: cfg.Users[i].Password}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.host == nil || cert == "" || !p.a.mesh.mgr.PublicUsable() {
+	if cert == "" {
 		return nil
 	}
-	contact := p.host.Contact(nodepunch.User{ID: id, Password: cfg.Users[i].Password}, cert)
+	if p.host == nil { // a slow start: the contact given before still holds
+		if p.file.seeded() {
+			if contact := nodepunch.ContactOf(p.seedLocked(), user, cert); p.file.Issued[id].Check == contactCheck([32]byte(contact.Secret)) {
+				return &contact
+			}
+		}
+		return nil
+	}
+	if !p.a.mesh.mgr.PublicUsable() {
+		return nil
+	}
+	contact := p.host.Contact(user, cert)
 	now, issued := time.Now().Unix(), p.file.Issued[id]
 	if check := contactCheck([32]byte(contact.Secret)); issued.Check != check || now-issued.Seen > int64(time.Hour/time.Second) {
 		if p.file.Issued == nil {

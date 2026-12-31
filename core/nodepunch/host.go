@@ -83,9 +83,16 @@ func (host *Host) Secret(user User) [32]byte {
 // Contact is user's contact, naming the certificate (SHA-256, hex) the node
 // serves and the relays it would use now.
 func (host *Host) Contact(user User, cert string) Contact {
-	secret := host.Secret(user)
-	return Contact{V: proto.PunchContactVersion, Key: slices.Clone(host.public()), Secret: secret[:], Cert: cert,
-		Relays: host.config.Manager.SignalRelays(groupKey(host.public()))}
+	contact := ContactOf(host.config.Seed, user, cert)
+	contact.Relays = host.config.Manager.SignalRelays(groupKey(host.public()))
+	return contact
+}
+
+// ContactOf is user's contact at the node of seed without the relays, which
+// the client then picks by itself: for a node not waiting yet.
+func ContactOf(seed [32]byte, user User, cert string) Contact {
+	secret := userSecret(seed, user.ID, user.Password)
+	return Contact{V: proto.PunchContactVersion, Key: slices.Clone(nodeIdentity(seed)[ed25519.SeedSize:]), Secret: secret[:], Cert: cert}
 }
 
 // SetUsers sets whom the node waits for: the first MaxUsers of users, by
@@ -296,6 +303,7 @@ func (s *seat) take(frame mesh.SignalFrame, now time.Time) {
 		}
 		session, err := hello.begun.Confirm(frame.Sender, frame.Body)
 		if err != nil {
+			s.flooded(now)
 			return
 		}
 		delete(s.pending, id)
