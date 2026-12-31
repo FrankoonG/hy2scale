@@ -148,6 +148,8 @@ export interface PunchStatus {
   state: 'punching' | 'connected' | 'failed' | 'waiting';
   reason?: string;
   mapping?: string;
+  /** Arranged over public services. */
+  public?: boolean;
   since: number;
   retries?: number;
 }

@@ -415,7 +415,14 @@ func (p *punchPublic) punch(ctx context.Context, cl ClientEntry, addr string, in
 		retry.wait = min(max(2*retry.wait, publicRetryMin), publicRetryMax)
 		retry.at = time.Now().Add(retry.wait)
 		p.retry[addr] = retry
-		return nil, fmt.Errorf("%w (over public services)", err)
+		// (the code comes first: the UI translates it)
+		switch {
+		case errors.Is(err, nodepunch.ErrNoAnswer):
+			return nil, fmt.Errorf("public_no_answer: %w", err)
+		case errors.Is(err, nodepunch.ErrNoRelay):
+			return nil, fmt.Errorf("public_no_relay: %w", err)
+		}
+		return nil, fmt.Errorf("%w: over public services", err)
 	}
 	delete(p.retry, addr)
 	return res, nil

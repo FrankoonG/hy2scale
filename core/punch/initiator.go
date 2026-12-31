@@ -170,7 +170,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			continue
 		}
 		if err != nil {
-			lastErr = fmt.Errorf("%w: %s: %v", ErrNoPath, strings.Join(path, "/"), err)
+			lastErr = fmt.Errorf("%w: %s: %w", ErrNoPath, strings.Join(path, "/"), err)
 			continue
 		}
 		answered = true

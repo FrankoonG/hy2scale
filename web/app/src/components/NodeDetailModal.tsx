@@ -158,6 +158,7 @@ export default function NodeDetailModal({ open, onClose, qpath, animateFrom, ren
           {punches.map((p, i) => (
             <span key={i}>
               {fmtAddr(p.addr)}: {t(`punch.state.${p.state}`)}
+              {p.public ? ` · ${t('punch.public')}` : ''}
               {p.reason ? ` (${t(`punch.reason.${p.reason}`, { defaultValue: p.reason })})` : ''}
               {p.mapping ? ` → ${p.mapping}` : ''}
             </span>
