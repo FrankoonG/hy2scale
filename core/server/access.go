@@ -82,7 +82,7 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 		// it) and the punch keeps to the user's own credentials: with a
 		// one-time token it would be signed in as a node, which the end of
 		// its access does not reach
-		return o.stampPunch(o.relayPipeAs(addr, peerAddr, "", user), user, true), nil
+		return o.stampPunch(o.relayPipeAs(addr, peerAddr, "", user), user, true, r), nil
 	case addr == proto.StreamHello:
 		c1, c2 := net.Pipe()
 		go o.serveHello(authID, peerAddr, g, c1)
@@ -118,7 +118,7 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 			// (core/node punchstamp.go)
 			c1, c2 := net.Pipe()
 			go o.n.HandleStream(o.ctx, fwd, &PeerAddrConn{Conn: c1, Peer: peerAddr, Punch: peerAddr != ""})
-			return o.stampPunch(c2, user, true), nil
+			return o.stampPunch(c2, user, true, r), nil
 		}
 		c := o.relayPipe(fwd, peerAddr, "") // control stream: not metered
 		if t == proto.StreamAPI {
@@ -129,7 +129,7 @@ func (o *outbound) accessTCP(authID, peerAddr, addr string, g Grant) (net.Conn, 
 	if _, t, _ := proto.ParseVia(fwd); t == proto.StreamReflect {
 		// the reflector further away rates this user's requests, not the
 		// gateway's in all
-		return acc.Meter(authID, peerAddr, o.stampPunch(o.relayPipeAs(fwd, peerAddr, "", user), user, false)), nil
+		return acc.Meter(authID, peerAddr, o.stampPunch(o.relayPipeAs(fwd, peerAddr, "", user), user, false, r)), nil
 	}
 	if _, t, _ := proto.ParseVia(fwd); t == proto.StreamRoom {
 		// the hub further away counts the room against this user
@@ -373,21 +373,25 @@ func refuseChannel(addr string) net.Conn {
 // user:<name>@<this node>, whatever the user wrote replaced) and, with
 // credsOnly, CredsOnly set. The request is decoded strictly into the
 // struct and the struct re-encoded, so no key the user wrote can stand
-// beside the stamped fields. Then it copies both ways.
-func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool) net.Conn {
+// beside the stamped fields. A user that may not reach internal destinations
+// (r) names no private candidates: it could have a node send to its LAN by
+// claiming to be behind the same router. Then it copies both ways.
+func (o *outbound) stampPunch(up net.Conn, user string, credsOnly bool, r proto.Restrict) net.Conn {
 	requester := "user:" + user + "@" + o.n.Name()
 	c1, c2 := net.Pipe()
 	go func() {
 		defer c1.Close()
 		defer up.Close()
-		r := bufio.NewReader(io.LimitReader(c1, 64<<10))
-		line, err := r.ReadBytes('\n')
+		line, err := bufio.NewReader(io.LimitReader(c1, 64<<10)).ReadBytes('\n')
 		if err != nil {
 			return
 		}
 		var m punch.Msg
 		if punch.DecodeStrict(line, &m) != nil {
 			return
+		}
+		if r&proto.DenyInternal != 0 {
+			m.Cands = punch.DropPrivate(m.Cands)
 		}
 		m.Requester = requester
 		m.Observed, m.ObservedBy = "", "" // never the user's (the relay stamps)

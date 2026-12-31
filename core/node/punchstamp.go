@@ -71,15 +71,17 @@ func (n *Node) stampPunchVia(stream net.Conn, chain string) net.Conn {
 	rest, _ := r.Peek(r.Buffered())
 	h.Takes = h.Deliver && n.PeerHasAttr(next, proto.AttrPunchObserved)
 	var m punch.Msg
-	if punch.DecodeStrict(line, &m) != nil {
-		// a request this node cannot read goes on as it is, except to a
-		// target that takes stamps (it might take one the requester wrote)
-		if h.Takes {
-			stream.Close()
-			return nil
-		}
-	} else {
-		if h.Stamp(&m) {
+	extra, err := punch.DecodeKnown(line, &m)
+	if err != nil && h.Takes {
+		// it might take a stamp the requester wrote
+		stream.Close()
+		return nil
+	}
+	// what this node cannot read (all of), an older or a later version's
+	// request, goes on as it is, except to a target that takes stamps: that
+	// one gets what this node read
+	if err == nil && (!extra || h.Takes) {
+		if h.Stamp(&m) || extra {
 			out, _ := json.Marshal(m)
 			line = append(out, '\n')
 		}

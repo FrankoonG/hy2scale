@@ -343,7 +343,7 @@ func (t *Target) answer(ctx context.Context, gt *Gatherer, req Msg, pr v2Request
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		i, winFrom := answering(base, all, key, to, from, window)
+		i, winFrom := answering(base, all, key, to, from, candIPs(theirs, sprayTo), window)
 		close(stop)
 		// the ports the spray did not send come back to the node's entries; a
 		// stamped address that answered was the requester's

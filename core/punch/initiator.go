@@ -272,7 +272,14 @@ func (in *Initiator) check(ctx context.Context, gs []*Gathered, msg Msg, rep Rep
 		}
 		return a.Unmap().WithZone("")
 	}
+	// the target's: a private one (a NAT behind another) only when this side
+	// knows no public address of its own, as with its candidates (sameSite)
 	hardAt := hardIP(rep.Hard)
+	for _, g := range gs {
+		if hardAt.IsValid() && PrivateAddr(hardAt) && g.Family == FamilyOf(hardAt) && len(knownPublic(g.Cands, g.mappedIPs(), g.Family)) > 0 {
+			hardAt = netip.Addr{}
+		}
+	}
 	stop := make(chan struct{})
 	pkt := key.packets(DirToTarget)
 	var socks []net.PacketConn

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -337,10 +336,7 @@ func (p *punchPublic) answer(ctx context.Context, id string, req punch.Msg) punc
 	if u.DenyInternal {
 		// it could have this node send to addresses of its LAN otherwise,
 		// by claiming to be behind the same router
-		req.Cands = slices.DeleteFunc(slices.Clone(req.Cands), func(c punch.Cand) bool {
-			a, err := netip.ParseAddrPort(c.Addr)
-			return err != nil || punch.PrivateAddr(a.Addr())
-		})
+		req.Cands = punch.DropPrivate(req.Cands)
 	}
 	req.From = "@user:" + u.Username // no node is named so
 	gatherer := m.gatherer(bind, nil, 5*time.Second)

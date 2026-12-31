@@ -631,10 +631,10 @@ func await(ctx context.Context, socks []net.PacketConn, e Expect, window time.Du
 // socket it came to. It returns the index of the socket the initiator then
 // connects to (-1: window passed): the nominating check came there
 // (answered too), or another datagram from an address that sent a check
-// (or a QUIC Initial's size from an expected IP), which is consumed (the
-// connection's first packet is sent again); and the IP that packet came
-// from. When it returns nothing reads the sockets any more.
-func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []netip.AddrPort, from []netip.Addr, window time.Duration) (int, netip.Addr) {
+// (or a QUIC Initial's size from an IP of expected: from without those only
+// taken, not sent to, takenFrom), which is consumed (the connection's first
+// packet is sent again); and the IP that packet came from. When it returns nothing reads the sockets any more.
+func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []netip.AddrPort, from, expected []netip.Addr, window time.Duration) (int, netip.Addr) {
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	type win struct {
@@ -694,7 +694,7 @@ func answering(ctx context.Context, socks []net.PacketConn, key *CheckKey, to []
 				if key.isResponse(b, false) {
 					continue // the initiator answering one of our checks
 				}
-				initial := n >= 1200 && b[0]&0xc0 == 0xc0
+				initial := n >= 1200 && b[0]&0xc0 == 0xc0 && slices.Contains(expected, ap.Addr())
 				if checked[ap] || initial {
 					won <- win{i, ap.Addr()}
 					cancel()
@@ -742,6 +742,15 @@ const (
 func PrivateAddr(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.IsPrivate() || cgnat.Contains(ip)
+}
+
+// DropPrivate: cands without those at private addresses (or none at all), for
+// a requester that may not reach internal destinations.
+func DropPrivate(cands []Cand) []Cand {
+	return slices.DeleteFunc(slices.Clone(cands), func(c Cand) bool {
+		a, err := netip.ParseAddrPort(c.Addr)
+		return err != nil || PrivateAddr(a.Addr())
+	})
 }
 
 // FilterCands keeps the usable candidates of families (ip:port literals,
