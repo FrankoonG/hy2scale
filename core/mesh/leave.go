@@ -36,9 +36,10 @@ func (current *network) leavingLocked(now time.Time) bool {
 }
 
 // leaveNoticeLocked: the entry by which device left, for a device this one
-// has not as a member any more.
+// has not as a member any more. Not before that is saved: the device that left
+// does not say it again once told, and a crash here would lose it for good.
 func (current *network) leaveNoticeLocked(device DeviceID) []byte {
-	if current.membershipState.PendingJoin != nil || current.membershipState.Left {
+	if current.membershipState.PendingJoin != nil || current.membershipState.Left || current.membershipRevision != current.membershipSaved {
 		return nil
 	}
 	entry, departed := current.membership.departure(device)
