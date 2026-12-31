@@ -37,6 +37,7 @@ func DoHResolver(endpoints ...string) PublicResolver {
 		Timeout: dohTimeout,
 		Transport: &http.Transport{
 			Proxy:               nil,
+			DialContext:         (&net.Dialer{Control: publicControl}).DialContext,
 			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 			MaxIdleConns:        4,
 			IdleConnTimeout:     time.Minute,
@@ -45,6 +46,8 @@ func DoHResolver(endpoints ...string) PublicResolver {
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	drop := client.CloseIdleConnections
+	dropResolver.Store(&drop)
 	cache := &dohCache{entries: make(map[dohKey]dohEntry), silent: make(map[string]time.Time)}
 	return func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		var types []uint16

@@ -51,6 +51,7 @@ type laneHub struct {
 	conn       LaneConn
 	changed    chan struct{} // closed and replaced when conn or watched change
 	wake       chan struct{}
+	again      chan struct{} // see redial
 	emptySince time.Time
 	generation atomic.Uint64
 }
@@ -58,7 +59,7 @@ type laneHub struct {
 func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicEndpoint, lane Lane) *laneHub {
 	ctx, cancel := context.WithCancel(parent)
 	hub := &laneHub{owner: owner, endpoint: endpoint, lane: lane, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), emptySince: time.Now()}
+		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), emptySince: time.Now()}
 	if owner != nil {
 		hub.replays = &owner.replays
 	}
@@ -72,6 +73,17 @@ func (hub *laneHub) poke() {
 	default:
 	}
 }
+
+// redial ends the connection (or the wait for the next) and makes a new one
+// at once.
+func (hub *laneHub) redial() {
+	select {
+	case hub.again <- struct{}{}:
+	default:
+	}
+}
+
+var errHubRedial = errors.New("relay connection to be made again")
 
 func (hub *laneHub) signalLocked() {
 	close(hub.changed)
@@ -185,6 +197,10 @@ func (hub *laneHub) run() {
 		if err == nil {
 			err = hub.serve(conn, start)
 		}
+		if errors.Is(err, errHubRedial) {
+			delay = hubRedialMin
+			continue
+		}
 		if err == nil && time.Since(start) >= hubLongSession {
 			delay = hubRedialMin
 		}
@@ -213,6 +229,7 @@ func (hub *laneHub) run() {
 		select {
 		case <-hub.ctx.Done():
 		case <-timer.C:
+		case <-hub.again:
 		}
 		timer.Stop()
 		// failures, and sessions that end soon after they began, back off
@@ -345,6 +362,8 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 			return nil
 		case <-failed:
 			return lost(errLaneNotConnected)
+		case <-hub.again:
+			return errHubRedial
 		case <-hub.wake:
 		case <-ticker.C:
 		}

@@ -42,6 +42,9 @@ type Hello struct {
 	// addresses), so they count as one device.
 	Instance string `json:"instance"`
 	Version  string `json:"version"`
+	// Contact: the client keeps the node's punch contact and wants it (the
+	// node waits on public services for the users it gave one).
+	Contact bool `json:"contact,omitempty"`
 }
 
 // Access modes.
@@ -59,6 +62,30 @@ type HelloReply struct {
 	ExitNode bool   `json:"exit_node"`
 	// Mode granted to these credentials (ModeRestricted / ModeFull).
 	Mode string `json:"mode,omitempty"`
+	// Contact: how to punch to the node over public services when no node
+	// leads to it (Hello.Contact asked). It replaces the one kept; none
+	// means there is none any more.
+	Contact *PunchContact `json:"contact,omitempty"`
+}
+
+// PunchContact is what a user's client needs to ask a node for a hole punch
+// over public services (core/nodepunch). It is the user's own at that node:
+// with it anyone learns the node's current addresses, and nothing more
+// without the password. A new password makes a new one.
+type PunchContact struct {
+	V      int      `json:"v" yaml:"v"`
+	Key    []byte   `json:"key" yaml:"key"`                           // the node's Ed25519 public key
+	Secret []byte   `json:"secret" yaml:"secret"`                     // where the two meet, 32 bytes
+	Cert   string   `json:"cert,omitempty" yaml:"cert,omitempty"`     // SHA-256 of the node's certificate (hex)
+	Relays []string `json:"relays,omitempty" yaml:"relays,omitempty"` // relays the node uses ("kind address")
+}
+
+// PunchContactVersion is the PunchContact.V this version reads and writes.
+const PunchContactVersion = 1
+
+// Usable reports whether the contact is one this version can use.
+func (c *PunchContact) Usable() bool {
+	return c != nil && c.V == PunchContactVersion && len(c.Key) == 32 && len(c.Secret) == 32
 }
 
 // WriteJSON writes v as one length-prefixed JSON message.

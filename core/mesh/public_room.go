@@ -126,6 +126,7 @@ type publicLobby struct {
 	scope  RendezvousScope
 	tag    Tag
 	member bool
+	rank   int          // priority of a signal room (signal_rooms.go); 0: by scope
 	shares publicShares // each sender's fair share of limit
 	inbox  chan LaneMessage
 	closed chan struct{}
@@ -552,18 +553,27 @@ func openPublicRoom(ctx context.Context, hub *laneHub, scope RendezvousScope, no
 	room := newPublicRoom(hub, scope, member)
 	// the room follows the clock: its topics are those of the time now
 	_ = now
-	key, err := room.key(publicPeriodAt(scope, time.Now()))
-	if err != nil {
-		return nil, err
-	}
-	if err := hub.register(room); err != nil {
-		return nil, err
-	}
-	if err := hub.waitWatching(ctx, key.topic); err != nil {
-		room.Close()
+	if err := watchPublicRoom(ctx, hub, room); err != nil {
 		return nil, err
 	}
 	return room, nil
+}
+
+// watchPublicRoom puts room on hub and waits until the relay carries it (on
+// an error it is off again).
+func watchPublicRoom(ctx context.Context, hub *laneHub, room *publicLobby) error {
+	key, err := room.key(publicPeriodAt(room.scope, time.Now()))
+	if err != nil {
+		return err
+	}
+	if err := hub.register(room); err != nil {
+		return err
+	}
+	if err := hub.waitWatching(ctx, key.topic); err != nil {
+		room.Close()
+		return err
+	}
+	return nil
 }
 
 func (room *publicLobby) Tag() Tag        { return room.tag }
@@ -700,9 +710,11 @@ func (room *publicLobby) Send(ctx context.Context, to Tag, body []byte) error {
 // priority: how much the room's topics matter when a relay caps the topics
 // of a connection (0 first): the data room, the epoch lobby and a join in
 // progress, then pair mailboxes, the lobbies of issued invites, retained
-// lobbies.
+// lobbies, and signal rooms last.
 func (room *publicLobby) priority() int {
 	switch {
+	case room.rank != 0:
+		return room.rank
 	case room.scope.Historical:
 		return 3
 	case room.scope.Invite != (MembershipHash{}) && room.scope.Peer == "":

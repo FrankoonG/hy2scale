@@ -343,6 +343,7 @@ type App struct {
 	trojan          *trojanServer
 	serverCert      atomic.Pointer[tls.Certificate] // the hy2 server's certificate (punch listeners reuse it)
 	punch           *punchManager
+	punchPub        *punchPublic
 	vpnMu           sync.Mutex // guards vpn and vpnMux (IKEv2 / L2TP / OpenVPN servers)
 	vpn             map[string]*vpnInstance
 	vpnMux          *vpnmux.Mux
@@ -406,6 +407,7 @@ func New(dataDir string) (*App, error) {
 		}
 	}
 	a.punch = newPunchManager(a)
+	a.punchPub = newPunchPublic(a)
 	a.ifaces = newIfaceManager(a)
 	a.peerEgress = newPeerEgressProber(a)
 	a.refreshEgress()
@@ -613,6 +615,7 @@ func (a *App) Run(ctx context.Context) error {
 	// System traffic capture (policy_capture.go)
 	a.startPolicyCapture()
 	a.startMesh(ctx)
+	a.punchPub.start(ctx)
 	defer a.policyCaptureRecover()
 
 	// Start clients (block disabled ones from inbound too)
@@ -2051,11 +2054,17 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 	// Adaptive: a full peer (register), else node access by user (hello:
 	// these are a user's credentials there), else a plain hy2 server.
 	attachAccess := func() error {
-		err := a.node.AttachAccess(ctx, cl.Name, c, func(remoteID string) bool {
+		wantContact := cl.Punch != nil
+		err := a.node.JoinAccess(ctx, cl.Name, c, relay.AccessOptions{Contact: wantContact, OnHello: func(rep proto.HelloReply) bool {
+			remoteID := rep.Name
+			if wantContact {
+				a.punchPub.keep(cl.Addr, rep.Contact)
+				go a.refreshContact(ctx, cl.Addr, c)
+			}
 			onID(remoteID)
 			a.showAccessTree(remoteID)
 			return remoteID != a.node.Name() && remoteID != a.store.Get().NodeID
-		})
+		}})
 		a.noteAccess(cl.Addr, err)
 		return err
 	}
@@ -2721,18 +2730,22 @@ func (a *App) hy2Route(authID, peerAddr, network, addr string) *routed {
 type hy2Auth struct {
 	app         *App
 	sysPassword string
+	user        string   // only the node-access user of this ID signs in ("" = anyone)
 	devs        sync.Map // connection address → its device's release (device_limit.go)
 }
 
 func (a *hy2Auth) Authenticate(addr net.Addr, auth string, tx uint64) (bool, string) {
 	// A hole-punch probe: record where it came from, never log it in.
-	if a.app.punch != nil && a.app.punch.refl.Observe(auth, addr) {
+	if a.user == "" && a.app.punch != nil && a.app.punch.refl.Observe(auth, addr) {
 		return false, ""
 	}
 	// Check user passwords first
 	cfg := a.app.store.Get()
 	for i := range cfg.Users {
 		u := &cfg.Users[i]
+		if a.user != "" && (u.ID != a.user || u.Kind() != KindAccess) {
+			continue
+		}
 		row, ok := u.CredFor(auth)
 		if ok && u.Enabled {
 			// Per-proxy disable: admin UI can revoke a user from hy2 only.
@@ -2765,7 +2778,7 @@ func (a *hy2Auth) Authenticate(addr net.Addr, auth string, tx uint64) (bool, str
 		}
 	}
 	// Check system password (for hy2scale relay nodes)
-	if auth == a.sysPassword {
+	if a.user == "" && auth == a.sysPassword {
 		return true, "system"
 	}
 	return false, ""

@@ -66,15 +66,30 @@ func AccessHello(ctx context.Context, client hyclient.Client, h proto.Hello) (pr
 // Restricted. onID receives the gateway's name; returning false aborts.
 // The peer stays until ctx ends or the health check drops it.
 func (n *Node) AttachAccess(ctx context.Context, peerName string, client hyclient.Client, onID func(string) bool) error {
+	return n.JoinAccess(ctx, peerName, client, AccessOptions{OnHello: func(rep proto.HelloReply) bool {
+		return onID == nil || onID(rep.Name)
+	}})
+}
+
+// AccessOptions of JoinAccess.
+type AccessOptions struct {
+	// Contact asks for the gateway's punch contact (core/nodepunch) too.
+	Contact bool
+	// OnHello receives the gateway's answer; returning false aborts.
+	OnHello func(proto.HelloReply) bool
+}
+
+// JoinAccess is AttachAccess with options.
+func (n *Node) JoinAccess(ctx context.Context, peerName string, client hyclient.Client, opt AccessOptions) error {
 	hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	rep, err := AccessHello(hctx, client, proto.Hello{Name: n.name, NodeID: n.nodeID,
-		Instance: n.InstanceID(), Version: NodeVersion})
+		Instance: n.InstanceID(), Version: NodeVersion, Contact: opt.Contact})
 	cancel()
 	if err != nil {
 		return err
 	}
 	name := rep.Name
-	if onID != nil && !onID(name) {
+	if opt.OnHello != nil && !opt.OnHello(rep) {
 		return fmt.Errorf("relay: gateway %s refused (name %q)", peerName, name)
 	}
 	childCtx, childCancel := context.WithCancel(ctx)

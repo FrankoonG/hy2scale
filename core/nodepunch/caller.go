@@ -1,0 +1,219 @@
+package nodepunch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/FrankoonG/hy2scale/core/mesh"
+	"github.com/FrankoonG/hy2scale/core/punch"
+)
+
+// Errors of a Caller; none says the node answered.
+var (
+	ErrOff      = errors.New("public services are off")
+	ErrNoRelay  = errors.New("no public relay reached")
+	ErrNoAnswer = errors.New("no answer over public services")
+)
+
+const (
+	callTimeout = 25 * time.Second // at most, whatever the caller allows
+	callNext    = time.Second      // the next relay is tried when no session came up on one for this long
+	callSlow    = 7 * time.Second  // ... or when one brought no answer for this long
+	callAgain   = 5 * time.Second  // a request without an answer is said again in its session
+	callStarts  = 4                // sessions begun for one request (the node takes 6 in a row)
+)
+
+// Caller signals the node of contact over public services: the Call of a
+// punch.Gatherer whose request names one path, the node itself. It takes no
+// part in reflecting (Gatherer.Mappings: mesh.Manager.PublicMappings, no
+// Reflectors), and ends no call with io.EOF, which would read as an old
+// target. seed is this client's own, random and kept.
+//
+// Set Request.RequireCreds, and check Result.CertSHA256 against the
+// certificate before a password is sent.
+func Caller(manager *mesh.Manager, contact Contact, seed [32]byte) punch.Caller {
+	return func(ctx context.Context, _ []string, msg punch.Msg, timeout time.Duration) (punch.Reply, error) {
+		if msg.Op != "punch" {
+			return punch.Reply{}, errors.New("nodepunch: not a punch")
+		}
+		if !contact.Usable() {
+			return punch.Reply{}, errors.New("nodepunch: no usable contact")
+		}
+		if !manager.PublicUsable() {
+			return punch.Reply{}, ErrOff
+		}
+		ctx, cancel := context.WithTimeout(ctx, min(timeout, callTimeout))
+		defer cancel()
+		group := manager.OpenSignalGroup(groupKey(contact.Key), contact.Relays)
+		defer group.Close()
+		room := group.Open([32]byte(contact.Secret), mesh.Tag{}, false)
+		local, err := endpoint(contact.Secret, contact.Key, room.Tag(), clientIdentity(seed, contact.Key))
+		if err != nil {
+			return punch.Reply{}, err
+		}
+		call := &call{room: room, endpoint: local, contact: contact, msg: msg, node: nodeTag(contact.Secret),
+			pending: make(map[[32]byte]*callSession), open: make(map[[32]byte]*callSession), tried: make(map[string]int)}
+		return call.run(ctx)
+	}
+}
+
+type call struct {
+	room     *mesh.SignalRoom
+	endpoint *mesh.SessionEndpoint
+	contact  Contact
+	msg      punch.Msg
+	node     mesh.Tag
+
+	pending map[[32]byte]*callSession // begun, by the first message's id
+	open    map[[32]byte]*callSession // the node of the contact answered, by session id
+	tried   map[string]int            // sessions begun, by relay
+	starts  int
+	last    time.Time // the last was begun
+}
+
+type callSession struct {
+	relay   string
+	begun   *mesh.SessionInitiator
+	session *mesh.Session
+	asked   time.Time // the request was last said
+}
+
+func (c *call) run(ctx context.Context) (punch.Reply, error) {
+	frames := make(chan mesh.SignalFrame)
+	go func() {
+		defer close(frames)
+		for {
+			frame, err := c.room.Receive(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case frames <- frame:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		relays, changed := c.room.Relays()
+		c.advance(ctx, relays, time.Now())
+		select {
+		case <-ctx.Done():
+			if c.starts == 0 {
+				return punch.Reply{}, ErrNoRelay
+			}
+			return punch.Reply{}, ErrNoAnswer
+		case <-ticker.C:
+		case <-changed:
+		case frame, ok := <-frames:
+			if !ok {
+				frames = nil // ctx is done
+				continue
+			}
+			if reply, ok := c.take(ctx, frame); ok {
+				return reply, nil
+			}
+		}
+	}
+}
+
+// advance begins a session on a relay not tried yet when it is time (else on
+// the one tried least), and says the request again where nothing came back.
+func (c *call) advance(ctx context.Context, relays []string, now time.Time) {
+	for _, session := range c.open {
+		if now.Sub(session.asked) >= callAgain {
+			c.ask(ctx, session, now)
+		}
+	}
+	wait := callNext
+	if len(c.open) != 0 {
+		wait = callSlow
+	}
+	if len(relays) == 0 || c.starts >= callStarts || c.starts != 0 && now.Sub(c.last) < wait {
+		return
+	}
+	relay := relays[0]
+	for _, candidate := range relays[1:] {
+		if c.tried[candidate] < c.tried[relay] {
+			relay = candidate
+		}
+	}
+	if c.tried[relay] != 0 && now.Sub(c.last) < callSlow {
+		return // the same relay again: only after a while
+	}
+	c.tried[relay]++
+	c.starts++
+	c.last = now
+	begun, body, err := c.endpoint.Start(c.node)
+	if err != nil {
+		return
+	}
+	if c.room.Send(ctx, relay, c.node, body) == nil {
+		c.pending[begun.ID()] = &callSession{relay: relay, begun: begun}
+	}
+}
+
+func (c *call) ask(ctx context.Context, session *callSession, now time.Time) {
+	session.asked = now
+	body, err := fit(c.msg.Cands, func(cands []punch.Cand) any {
+		msg := c.msg
+		msg.Cands = cands
+		return request{At: now.Unix(), Msg: msg}
+	})
+	if err != nil {
+		return
+	}
+	if sealed, err := session.session.Seal(body); err == nil {
+		_ = c.room.Send(ctx, session.relay, c.node, sealed)
+	}
+}
+
+// take handles a frame; ok when it is the node's answer.
+func (c *call) take(ctx context.Context, frame mesh.SignalFrame) (punch.Reply, bool) {
+	id, ok := mesh.SessionFrameID(frame.Body)
+	if !ok || frame.Sender != c.node {
+		return punch.Reply{}, false
+	}
+	switch mesh.SessionFrameType(frame.Body) {
+	case mesh.SessionB2:
+		waiting := c.pending[id]
+		if waiting == nil || waiting.relay != frame.Relay {
+			return punch.Reply{}, false
+		}
+		session, third, err := waiting.begun.Finish(frame.Sender, frame.Body)
+		if err != nil {
+			return punch.Reply{}, false
+		}
+		delete(c.pending, id)
+		// another holder of the contact may answer as well: nothing goes to
+		// it, not even the third message
+		if peer, ok := mesh.ParseDevice(session.Peer()); !ok || string(peer) != string(c.contact.Key) {
+			return punch.Reply{}, false
+		}
+		if c.room.Send(ctx, waiting.relay, c.node, third) != nil {
+			return punch.Reply{}, false
+		}
+		waiting.session = session
+		c.open[session.ID()] = waiting
+		c.ask(ctx, waiting, time.Now())
+	case mesh.SessionB5:
+		open := c.open[id]
+		if open == nil || open.relay != frame.Relay {
+			return punch.Reply{}, false
+		}
+		body, err := open.session.Open(frame.Sender, frame.Body)
+		if err != nil {
+			return punch.Reply{}, false
+		}
+		var told answer
+		if json.Unmarshal(body, &told) != nil {
+			return punch.Reply{}, false
+		}
+		return told.Reply, true
+	}
+	return punch.Reply{}, false
+}

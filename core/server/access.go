@@ -49,6 +49,12 @@ type Access interface {
 	Meter(authID, peerAddr string, c net.Conn) net.Conn
 }
 
+// ContactGiver is an Access that gives users a contact for hole punches over
+// public services (nil: none now).
+type ContactGiver interface {
+	PunchContact(authID string) *proto.PunchContact
+}
+
 // ErrAccessRefused: a stream node access does not permit.
 var ErrAccessRefused = errors.New("not permitted for node access")
 
@@ -186,8 +192,12 @@ func (o *outbound) serveHello(authID, peerAddr string, g Grant, c net.Conn) {
 		return
 	}
 	o.cfg.Access.Seen(authID, peerAddr, &h)
-	proto.WriteJSON(c, proto.HelloReply{Name: o.n.Name(), NodeID: o.n.NodeID(),
-		Version: relay.NodeVersion, PV: relay.ProtocolVersion, ExitNode: o.n.IsExit(), Mode: g.Mode})
+	rep := proto.HelloReply{Name: o.n.Name(), NodeID: o.n.NodeID(),
+		Version: relay.NodeVersion, PV: relay.ProtocolVersion, ExitNode: o.n.IsExit(), Mode: g.Mode}
+	if giver, ok := o.cfg.Access.(ContactGiver); ok && h.Contact {
+		rep.Contact = giver.PunchContact(authID)
+	}
+	proto.WriteJSON(c, rep)
 }
 
 // accessVia validates a via request and returns the address to forward:

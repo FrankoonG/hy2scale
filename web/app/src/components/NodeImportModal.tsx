@@ -5,7 +5,7 @@ import { Modal, Button, Textarea, FormGroup, FormStack, Hint, KeyValueList, KeyV
 import * as api from '@/api';
 import type { ClientEntry } from '@/api';
 import { useNodeStore } from '@/store/node';
-import { joinAddr, parseNodeLink, punchSignalPaths, type ParsedLink } from '@/utils/nodeLink';
+import { isAccessLink, joinAddr, parseNodeLink, punchSignalPaths, type ParsedLink } from '@/utils/nodeLink';
 
 interface Props {
   open: boolean;
@@ -75,7 +75,7 @@ export default function NodeImportModal({ open, onClose, animateFrom }: Props) {
 
   const handleImport = async () => {
     if (!plan || !usable) {
-      toast.error(t('nodes.importParseFail'));
+      toast.error(t(isAccessLink(url) ? 'nodes.importAccessLink' : 'nodes.importParseFail'));
       return;
     }
     if (!plan.entry.password) {
@@ -125,7 +125,7 @@ export default function NodeImportModal({ open, onClose, animateFrom }: Props) {
         </FormGroup>
 
         {url.trim() && !plan && (
-          <div className="hy-warn-banner">{t('nodes.importParseFail')}</div>
+          <div className="hy-warn-banner">{t(isAccessLink(url) ? 'nodes.importAccessLink' : 'nodes.importParseFail')}</div>
         )}
 
         {plan && e && (

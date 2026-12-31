@@ -43,49 +43,15 @@ func (plane *relay) publicPunchGatherer(device DeviceID, gatherer punch.Gatherer
 		return out
 	}
 	gatherer.Mappings = func(ctx context.Context, socket net.PacketConn) []string {
-		ctx, stop := context.WithCancel(ctx)
+		ctx, stop := public.whileUnchanged(ctx)
 		defer stop()
 		stopPlane := context.AfterFunc(plane.packets.ctx, stop)
 		defer stopPlane()
-		changed := public.catalog.Changed()
-		go func() {
-			select {
-			case <-changed:
-				stop()
-			case <-ctx.Done():
-			}
-		}()
-		local, ok := socket.LocalAddr().(*net.UDPAddr)
+		asked, ok := public.observeSTUN(ctx, socket)
 		if !ok {
 			return nil
 		}
-		ipv4 := local.IP.To4() != nil
-		var observed []mappingObservation
-		successes := 0
-		var failures []string
-		for _, endpoint := range public.catalog.stunServers() {
-			// past publicMappingServers only until two agree: a network may
-			// send some destinations out by another public address
-			if ctx.Err() != nil || successes >= publicMappingServers && len(agreedMappings(observed)) != 0 {
-				break
-			}
-			address, err := public.askSTUN(ctx, endpoint, ipv4, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
-				return ProbeSTUN(ctx, socket, server)
-			})
-			if ctx.Err() != nil {
-				break
-			}
-			if err == nil {
-				observed = append(observed, mappingObservation{address, "stun/" + publicOperator(publicEndpointHost(endpoint))})
-				successes++
-				continue
-			}
-			reason := "no answer"
-			if errors.Is(err, errSTUNName) {
-				reason = "name not resolved"
-			}
-			failures = append(failures, publicEndpointHost(endpoint)+": "+reason)
-		}
+		observed, ipv4 := asked.observed, asked.ipv4
 		mapped := agreedMappings(observed)
 		if len(mapped) == 0 && ctx.Err() == nil && public == plane.manager.publicLanes.Load() && !public.catalog.Snapshot().NeverPublic {
 			observed = append(observed, plane.gatherMemberReflections(ctx, socket, ipv4)...)
@@ -102,23 +68,114 @@ func (plane *relay) publicPunchGatherer(device DeviceID, gatherer punch.Gatherer
 				guesses.Store(ipv4, []string{told[0].String(), told[1].String()})
 			}
 		}
-		if len(mapped) == 0 && ipv4 {
-			public.noteUnmapped(successes, failures)
-		} else if ipv4 {
-			public.unmapped.Store(nil)
-		}
-		// remembered as this device's own (an exit refuses it) only when a
-		// STUN server reported it and another observer agreed: members
-		// reflecting alone could otherwise make the exit refuse any address
-		// or push its real one out
-		if len(mapped) != 0 {
-			if addr, err := netip.ParseAddrPort(mapped[0]); err == nil && stunConfirmed(observed, addr.Addr()) {
-				plane.manager.noteOwnPublic(addr.Addr())
-			}
-		}
+		public.noteAsked(asked, len(mapped) != 0)
+		plane.manager.noteMapped(mapped, observed)
 		return mapped
 	}
 	return gatherer
+}
+
+// PublicMappings learns a punch socket's public addresses from the public
+// STUN servers alone (punch.Gatherer.Mappings of a punch outside any member
+// network): only what servers of two operators agree on. It asks nobody
+// while public services are off.
+func (manager *Manager) PublicMappings() func(ctx context.Context, socket net.PacketConn) []string {
+	return func(ctx context.Context, socket net.PacketConn) []string {
+		public := manager.publicLanes.Load()
+		if public == nil {
+			return nil
+		}
+		ctx, stop := public.whileUnchanged(ctx)
+		defer stop()
+		asked, ok := public.observeSTUN(ctx, socket)
+		if !ok {
+			return nil
+		}
+		mapped := agreedMappings(asked.observed)
+		public.noteAsked(asked, len(mapped) != 0)
+		manager.noteMapped(mapped, asked.observed)
+		return mapped
+	}
+}
+
+// noteMapped remembers an address learned as this device's own (an exit
+// refuses it) only when a STUN server reported it and another observer
+// agreed: members reflecting alone could otherwise make the exit refuse any
+// address or push its real one out.
+func (manager *Manager) noteMapped(mapped []string, observed []mappingObservation) {
+	if len(mapped) == 0 {
+		return
+	}
+	if addr, err := netip.ParseAddrPort(mapped[0]); err == nil && stunConfirmed(observed, addr.Addr()) {
+		manager.noteOwnPublic(addr.Addr())
+	}
+}
+
+// whileUnchanged is ctx, ended when the public settings change.
+func (public *publicTransport) whileUnchanged(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := context.WithCancel(ctx)
+	changed := public.catalog.Changed()
+	go func() {
+		select {
+		case <-changed:
+			stop()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, stop
+}
+
+// askedSTUN is what the STUN servers told of a socket.
+type askedSTUN struct {
+	observed []mappingObservation
+	ipv4     bool
+	answered int
+	failures []string
+}
+
+// noteAsked logs once that a punch learnt no public IPv4 address.
+func (public *publicTransport) noteAsked(asked askedSTUN, mapped bool) {
+	switch {
+	case !asked.ipv4:
+	case mapped:
+		public.unmapped.Store(nil)
+	default:
+		public.noteUnmapped(asked.answered, asked.failures)
+	}
+}
+
+// observeSTUN asks the STUN servers for the address of socket (not ok: a
+// socket that is not UDP).
+func (public *publicTransport) observeSTUN(ctx context.Context, socket net.PacketConn) (asked askedSTUN, ok bool) {
+	local, ok := socket.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return asked, false
+	}
+	asked.ipv4 = local.IP.To4() != nil
+	for _, endpoint := range public.catalog.stunServers() {
+		// past publicMappingServers only until two agree: a network may
+		// send some destinations out by another public address
+		if ctx.Err() != nil || asked.answered >= publicMappingServers && len(agreedMappings(asked.observed)) != 0 {
+			break
+		}
+		address, err := public.askSTUN(ctx, endpoint, asked.ipv4, func(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
+			return ProbeSTUN(ctx, socket, server)
+		})
+		if ctx.Err() != nil {
+			break
+		}
+		if err == nil {
+			asked.observed = append(asked.observed, mappingObservation{address, "stun/" + publicOperator(publicEndpointHost(endpoint))})
+			asked.answered++
+			continue
+		}
+		reason := "no answer"
+		if errors.Is(err, errSTUNName) {
+			reason = "name not resolved"
+		}
+		asked.failures = append(asked.failures, publicEndpointHost(endpoint)+": "+reason)
+	}
+	return asked, true
 }
 
 // guessEvery: how often a device is offered addresses STUN servers did not
@@ -316,7 +373,7 @@ func lookupPublicHost(ctx context.Context, network, host string) ([]netip.Addr, 
 
 // dialPublicTCP dials host:port, resolving host with the public resolver.
 func dialPublicTCP(ctx context.Context, host, port string) (net.Conn, error) {
-	var dialer net.Dialer
+	dialer := net.Dialer{Control: publicControl}
 	if publicResolver.Load() == nil {
 		return dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
 	}

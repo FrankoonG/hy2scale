@@ -154,6 +154,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 		return nil, ErrNoReflector
 	}
 	var lastErr error = ErrNoPath
+	answered := false
 	for _, path := range req.Signal {
 		if len(path) == 0 || path[len(path)-1] != req.Target {
 			continue
@@ -172,6 +173,7 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 			lastErr = fmt.Errorf("%w: %s: %v", ErrNoPath, strings.Join(path, "/"), err)
 			continue
 		}
+		answered = true
 		if !rep.OK {
 			lastErr = fmt.Errorf("%s: target answered %q", PeerReason(rep), rep.Reason)
 			break // the target's answer does not depend on the path
@@ -208,7 +210,23 @@ func (in *Initiator) Punch(ctx context.Context, req Request) (*Result, error) {
 		return res, nil
 	}
 	closeAll(nil)
+	if answered {
+		lastErr = answeredError{lastErr}
+	}
 	return nil, lastErr
+}
+
+// answeredError is a failure after the target answered.
+type answeredError struct{ error }
+
+func (e answeredError) Unwrap() error { return e.error }
+
+// Answered reports whether err, an error of Punch, came after the target
+// answered the request: asking it again another way would tell the same.
+// The kind of the error does not say so (ErrSymmetric can be either).
+func Answered(err error) bool {
+	var answered answeredError
+	return errors.As(err, &answered)
 }
 
 func orKind(k string) string {

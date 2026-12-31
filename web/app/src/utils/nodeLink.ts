@@ -64,6 +64,13 @@ function parseScaleLink(raw: string): ScaleLink | null {
   return link;
 }
 
+/** A user's access link (v 2): for a client, not for a node. */
+export function isAccessLink(input: string): boolean {
+  const raw = (input || '').trim();
+  if (!raw.toLowerCase().startsWith(PREFIX)) return false;
+  try { return JSON.parse(unb64url(raw.slice(PREFIX.length).split('#')[0])).kind === 'user'; } catch { return false; }
+}
+
 /** A pasted link of either kind; null when it is neither. */
 export function parseNodeLink(input: string): ParsedLink | null {
   const raw = (input || '').trim();

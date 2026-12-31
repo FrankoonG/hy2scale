@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -82,7 +83,7 @@ type dhtObservation struct {
 // can publish to other nodes. It does not claim inbound public reachability
 // based on reflected addresses. Its socket is owned exclusively by the directory.
 type DHTDirectory struct {
-	conn          *net.UDPConn
+	conn          atomic.Pointer[net.UDPConn] // replaced by Rebind
 	id            [20]byte
 	permitPrivate bool
 	now           func() time.Time
@@ -91,6 +92,7 @@ type DHTDirectory struct {
 	sendMu        sync.Mutex
 	closeOnce     sync.Once
 	closeErr      error
+	closing       chan struct{} // Close was called
 	done          chan struct{}
 	operations    chan struct{}
 
@@ -113,7 +115,7 @@ func NewDHTDirectory(options DHTOptions) (*DHTDirectory, error) {
 	}
 	directory := &DHTDirectory{
 		permitPrivate: options.AllowPrivate, now: now, save: options.SaveRoutingTable,
-		done: make(chan struct{}), operations: make(chan struct{}, 4),
+		closing: make(chan struct{}), done: make(chan struct{}), operations: make(chan struct{}, 4),
 		table: make(map[netip.AddrPort]DHTNode), votes: make(map[netip.Addr]dhtVote),
 		nextSend: make(map[netip.Addr]time.Time), pending: make(map[dhtTransaction]chan dhtDict),
 		publishing: make(map[[20]byte]dhtPublication), observed: make(map[[20]byte]dhtObservation),
@@ -133,13 +135,39 @@ func NewDHTDirectory(options DHTOptions) (*DHTDirectory, error) {
 			}
 		}
 	}
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	conn, err := listenDHT()
 	if err != nil {
 		return nil, err
 	}
-	directory.conn = conn
+	directory.conn.Store(conn)
 	go directory.readLoop()
 	return directory, nil
+}
+
+func listenDHT() (*net.UDPConn, error) {
+	listen := net.ListenConfig{Control: publicControl}
+	conn, err := listen.ListenPacket(context.Background(), "udp4", ":0")
+	if err != nil {
+		return nil, err
+	}
+	return conn.(*net.UDPConn), nil
+}
+
+// Rebind moves the directory to a new socket (see SetPublicControl); what
+// was asked from the old one goes unanswered.
+func (directory *DHTDirectory) Rebind() error {
+	directory.sendMu.Lock()
+	defer directory.sendMu.Unlock()
+	select {
+	case <-directory.closing:
+		return net.ErrClosed
+	default:
+	}
+	conn, err := listenDHT()
+	if err != nil {
+		return err
+	}
+	return directory.conn.Swap(conn).Close()
 }
 
 func dhtNormalize(addr netip.AddrPort) netip.AddrPort {
@@ -240,7 +268,10 @@ func (directory *DHTDirectory) SaveRoutingTable() error {
 // Close stops the socket and saves observed routing state.
 func (directory *DHTDirectory) Close() error {
 	directory.closeOnce.Do(func() {
-		directory.conn.Close()
+		directory.sendMu.Lock()
+		close(directory.closing)
+		directory.conn.Load().Close()
+		directory.sendMu.Unlock()
 		<-directory.done
 		directory.closeErr = directory.SaveRoutingTable()
 	})
@@ -282,7 +313,11 @@ func (directory *DHTDirectory) readLoop() {
 	defer close(directory.done)
 	var buffer [65536]byte
 	for {
-		count, source, err := directory.conn.ReadFromUDPAddrPort(buffer[:])
+		conn := directory.conn.Load()
+		count, source, err := conn.ReadFromUDPAddrPort(buffer[:])
+		if err != nil && count == 0 && directory.conn.Load() != conn {
+			continue // Rebind
+		}
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}
@@ -406,7 +441,7 @@ func (directory *DHTDirectory) send(ctx context.Context, endpoint netip.AddrPort
 				directory.sendMu.Unlock()
 				return err
 			}
-			_, err := directory.conn.WriteToUDPAddrPort(packet, endpoint)
+			_, err := directory.conn.Load().WriteToUDPAddrPort(packet, endpoint)
 			directory.nextSend[ip] = time.Now().Add(dhtNodeInterval)
 			directory.sendMu.Unlock()
 			return err

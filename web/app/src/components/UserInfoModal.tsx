@@ -12,7 +12,7 @@ import type { UserConfig, Session } from '@/api';
 import * as api from '@/api';
 import type { SharedMember, SharedMemberState } from '@/api/types';
 import { proxyLabel } from '@/config/proxyRegistry';
-import { getUserLinks, type ProxyLink } from '@/api/links';
+import { getUserLinks, getAccessLinkState, makeAccessLink, type ProxyLink } from '@/api/links';
 import { fmtBytes, fmtDuration } from '@/hooks/useFormat';
 import { isPast } from '@/utils/date';
 import { copyToClipboard } from '@/utils/clipboard';
@@ -336,6 +336,32 @@ function SharedMembers({ members }: { members: SharedMember[] }) {
  * The user's share links per proxy (public host, then LAN), each with a QR
  * code on hover; a policy-kind user's grouped by password row.
  */
+function AccessLink({ user, onCopy }: { user: UserConfig; onCopy: (url: string) => void }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  // a link holds the password it was made with
+  const [made, setMade] = useState({ url: '', password: '' });
+  const [busy, setBusy] = useState(false);
+  const url = made.password === user.password ? made.url : '';
+  const { data: state } = useQuery({ queryKey: ['accessLink', user.id, url], queryFn: () => getAccessLinkState(user.id) });
+  const make = async () => {
+    setBusy(true);
+    try {
+      const { url: link } = await makeAccessLink(user.id, window.location.hostname);
+      setMade({ url: link, password: user.password });
+    } catch (e: any) { toast.error(String(e?.message || e)); } finally { setBusy(false); }
+  };
+  return (
+    <div data-testid="user-access-link">
+      <FieldLabel>{t('users.accessLink')}</FieldLabel>
+      {url ? <LinkBox url={url} onCopy={onCopy} />
+        : <Button size="sm" loading={busy} onClick={make} data-testid="user-access-link-make">{t('users.accessLinkMake')}</Button>}
+      <Hint>{t(user.node_access_mode === 'full' ? 'users.accessLinkAdmin' : 'share.secret')}</Hint>
+      {state?.left_out && <Hint>{t('users.accessLinkLeftOut')}</Hint>}
+    </div>
+  );
+}
+
 function ProxiesTab({ user, open }: { user: UserConfig; open: boolean }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -355,7 +381,8 @@ function ProxiesTab({ user, open }: { user: UserConfig; open: boolean }) {
 
   return (
     <FormStack gap={12}>
-      {all.length === 0 && <Hint>{t('users.noLinks')}</Hint>}
+      {userKind(user) === 'access' ? <AccessLink user={user} onCopy={handleCopy} />
+        : all.length === 0 && <Hint>{t('users.noLinks')}</Hint>}
       {groups.map((g, gi) => {
         const links = g.links.map((l) => (
           <div key={l.url}>

@@ -150,6 +150,7 @@ type PunchStatus struct {
 	// predict / birthday; "" = from the target's packets); Family: ipv4 / ipv6
 	Kind    string `json:"kind,omitempty"`
 	Family  string `json:"family,omitempty"`
+	Public  bool   `json:"public,omitempty"` // arranged over public services
 	Since   int64  `json:"since"` // unix seconds
 	Retries int    `json:"retries,omitempty"`
 }
@@ -309,11 +310,7 @@ func (m *punchManager) serve(stream net.Conn) {
 		log.Printf("[punch] request from %q (%s, %s): requester's address unknown (stamp %q by %q not taken)",
 			req.From, source, m.a.node.StreamPeer(stream), req.Observed, req.ObservedBy)
 	}
-	certHash := ""
-	if c := m.a.serverCert.Load(); c != nil && len(c.Certificate) > 0 {
-		sum := sha256.Sum256(c.Certificate[0])
-		certHash = hex.EncodeToString(sum[:])
-	}
+	certHash := m.a.serverCertHash()
 	t := &punch.Target{
 		Gatherer: m.gatherer(bind, nil, 5*time.Second),
 		Ctx:      m.a.appCtx,
@@ -344,20 +341,27 @@ func (m *punchManager) serve(stream net.Conn) {
 		},
 		// the initiator's reflectors first, then any other node we dial
 		ReflectorsFor: func(req punch.Msg) []punch.Reflector { return m.reflectorsFor(req.Reflectors, req.From) },
-		Serve: func(socks []net.PacketConn, token string, req punch.Msg, window time.Duration) (<-chan struct{}, error) {
-			c := m.a.serverCert.Load()
-			if c == nil {
-				return nil, errors.New("no server certificate")
-			}
-			if len(c.Certificate) > 0 {
-				if sum := sha256.Sum256(c.Certificate[0]); hex.EncodeToString(sum[:]) != certHash {
-					return nil, errors.New("server certificate changed")
-				}
-			}
-			return m.startPunchServer(socks, *c, token, req.From, window)
-		},
+		Serve: m.serveSockets(certHash, ""),
 	}
 	punch.WriteReply(stream, t.Answer(req))
+}
+
+// serveSockets is a target's Serve: a listener with the server's
+// certificate, still the one the answer told (certHash); user: only that
+// user (its ID) may sign in there.
+func (m *punchManager) serveSockets(certHash, user string) func([]net.PacketConn, string, punch.Msg, time.Duration) (<-chan struct{}, error) {
+	return func(socks []net.PacketConn, token string, req punch.Msg, window time.Duration) (<-chan struct{}, error) {
+		c := m.a.serverCert.Load()
+		if c == nil {
+			return nil, errors.New("no server certificate")
+		}
+		if len(c.Certificate) > 0 {
+			if sum := sha256.Sum256(c.Certificate[0]); hex.EncodeToString(sum[:]) != certHash {
+				return nil, errors.New("server certificate changed")
+			}
+		}
+		return m.startPunchServer(socks, *c, token, req.From, user, window)
+	}
 }
 
 // PunchRequester: the identity a punch request's limits key on, from this
@@ -498,7 +502,7 @@ type punchListener struct {
 }
 
 func (p *punchListener) Authenticate(addr net.Addr, auth string, tx uint64) (bool, string) {
-	if p.m.refl.Observe(auth, addr) {
+	if p.user == "" && p.m.refl.Observe(auth, addr) {
 		return false, ""
 	}
 	if p.token != "" && auth == p.token && p.used.CompareAndSwap(false, true) {
@@ -550,14 +554,14 @@ func (p *punchListener) close() {
 
 // startPunchServer serves hy2 on each socket (one per family) for one
 // initiator: the first login taken closes the others' chance (the
-// listener accepts once).
-func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certificate, token, from string, window time.Duration) (<-chan struct{}, error) {
+// listener accepts once). user: see serveSockets.
+func (m *punchManager) startPunchServer(socks []net.PacketConn, cert tls.Certificate, token, from, user string, window time.Duration) (<-chan struct{}, error) {
 	ctx, cancel := context.WithCancel(m.a.appCtx)
 	sysPw := ""
 	if sc := m.a.store.Get().Server; sc != nil {
 		sysPw = sc.Password
 	}
-	pl := &punchListener{hy2Auth: &hy2Auth{app: m.a, sysPassword: sysPw}, m: m, token: token, from: from, stop: make(chan struct{})}
+	pl := &punchListener{hy2Auth: &hy2Auth{app: m.a, sysPassword: sysPw, user: user}, m: m, token: token, from: from, stop: make(chan struct{})}
 	type server interface {
 		Serve() error
 		Close() error
@@ -920,9 +924,6 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 			first = append(first, hops[0])
 		}
 	}
-	if len(signal) == 0 {
-		return nil, m.fail(addr, cl.Advanced, fmt.Errorf("%w: no usable signalling path", punch.ErrNoPath))
-	}
 	// our own mappings: the signalling paths' first hops first, then other
 	// outbound peers
 	in := &punch.Initiator{Name: m.a.node.Name(),
@@ -930,15 +931,31 @@ func (m *punchManager) prepare(ctx context.Context, cl ClientEntry, addr string)
 		Birthday: cl.Advanced.birthday(),
 		Shapes:   true} // each attempt's checks pion- or libwebrtc-shaped
 	in.Birthday.Disable = cl.Punch.NoBirthday || m.a.store.Get().PunchNoBirthday
-	res, err := in.Punch(ctx, punch.Request{Target: cl.Name, Signal: signal,
-		TargetReflectors: cl.Punch.Reflectors, Family: family, Window: cl.Advanced.window()})
+	var res *punch.Result
+	err := fmt.Errorf("%w: no usable signalling path", punch.ErrNoPath)
+	if len(signal) != 0 {
+		res, err = in.Punch(ctx, punch.Request{Target: cl.Name, Signal: signal,
+			TargetReflectors: cl.Punch.Reflectors, Family: family, Window: cl.Advanced.window()})
+	}
+	public := false
+	if err != nil && !punch.Answered(err) {
+		// the target heard nothing: public services may reach it
+		over, perr := m.a.punchPub.punch(ctx, cl, addr, in, family)
+		switch {
+		case perr == nil:
+			res, err, public = over, nil, true
+		case !errors.Is(perr, errNoContact) && !errors.Is(perr, errPunchBackoff):
+			log.Printf("[punch] %s: no path of the mesh reached it: %v", addr, err)
+			err = perr
+		}
+	}
 	if err != nil {
 		return nil, m.fail(addr, cl.Advanced, err)
 	}
 	m.setStatus(addr, "punching", "", res.Addr.String())
 	m.mu.Lock()
 	if st := m.status[addr]; st != nil {
-		st.Kind, st.Family = res.Kind, res.Family
+		st.Kind, st.Family, st.Public = res.Kind, res.Family, public
 	}
 	m.mu.Unlock()
 	// log in with this entry's credentials when the target takes them (the
@@ -991,6 +1008,7 @@ func (m *punchManager) watch(ctx context.Context) {
 					n := len(m.next)
 					clear(m.next)
 					m.mu.Unlock()
+					m.a.punchPub.forgive()
 					log.Printf("[punch] addresses changed (%s): %d punched route(s) retry now", what, n)
 				}}
 			w.PortMap = nil

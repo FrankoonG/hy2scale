@@ -215,6 +215,28 @@ func (a *App) verifyAccessConn(ctx context.Context, c hyclient.Client, expected 
 	return "online"
 }
 
+// refreshContact asks the node of entry addr for its punch contact again now
+// and then while the connection lasts.
+func (a *App) refreshContact(ctx context.Context, addr string, c hyclient.Client) {
+	ticker := time.NewTicker(contactRefresh)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		rep, err := relay.AccessHello(hctx, c, proto.Hello{Name: a.node.Name(), NodeID: a.node.NodeID(),
+			Instance: a.node.InstanceID(), Version: relay.NodeVersion, Contact: true})
+		cancel()
+		if err != nil {
+			return // the connection ended
+		}
+		a.punchPub.keep(addr, rep.Contact)
+	}
+}
+
 // restrictedDial dials a target this node reached with a restriction tag.
 func (a *App) restrictedDial(ctx context.Context, network, addr string, r proto.Restrict) (net.Conn, error) {
 	return a.dialRelayLocal(withRestrict(ctx, r), network, rewriteLocalAddr(addr))
