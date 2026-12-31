@@ -36,10 +36,9 @@ import (
 //   - Identify the user by trial-decrypting against every enabled user's
 //     key, same trial loop the TCP path uses. The first match locks the
 //     (clientAddr → user) binding for the rest of this datagram.
-//   - Open one upstream UDP conn per (clientAddr, user) via the user's
-//     ExitVia / ExitPaths / ExitMode (mirrors the TCP routing exactly).
-//     The conn is cached in `flows`, indexed by clientAddr. Subsequent
-//     packets from the same clientAddr reuse it.
+//   - Open one upstream UDP conn per (clientAddr, destination) via the
+//     user's ExitVia / ExitPaths / ExitMode (mirrors the TCP routing
+//     exactly): a client uses one socket for all its destinations.
 //   - A reader goroutine attached to each upstream conn re-encrypts every
 //     reply with a FRESH salt + zero nonce, prepends the address header
 //     that referenced the original target, and writes the response back
@@ -55,26 +54,125 @@ import (
 
 const udpFlowIdle = 90 * time.Second
 
-type ssUDPFlow struct {
-	upstream   net.Conn
-	clientAddr *net.UDPAddr
-	userIdx    int    // index into the enabled-users snapshot at session-creation time
-	username   string // for traffic accounting
-	masterKey  []byte // user's master key, captured so we don't have to rebuild per packet
-	atyp       byte   // ATYP byte of the most recent dst (echoed back in replies)
-	dstHost    string // most recent dst hostname/IP literal (for reply addr header)
-	dstPort    uint16
-	mu         sync.Mutex
-	lastUsed   time.Time
-	dead       bool        // upstream gone: the next datagram builds a new flow
-	af         *audit.Flow // audit record (nil = not recorded)
-	release    func()      // its device's sign-in (device_limit.go)
+// ssUDPMaxFlows bounds the destinations one client address talks to at once.
+const ssUDPMaxFlows = trojanMaxUDPFlows
+
+// ssUDPClient is one client address signed in as a user, with its flows.
+type ssUDPClient struct {
+	addr      *net.UDPAddr
+	username  string
+	masterKey []byte // captured so it is not rebuilt per packet
+	release   func() // its device's sign-in (device_limit.go)
+
+	mu    sync.Mutex
+	cut   bool // its device was signed out
+	flows map[string]*ssUDPFlow
 }
 
-// drop: the flow left the table; its device sign-in ends.
-func (f *ssUDPFlow) drop() {
-	if f.release != nil {
-		f.release()
+// signOut ends the client's flows (not waiting for one being dialled).
+func (c *ssUDPClient) signOut() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cut = true
+	for _, f := range c.flows {
+		go f.end()
+	}
+}
+
+// flow is the client's live flow to dst, nil for none.
+func (c *ssUDPClient) flow(dst string) *ssUDPFlow {
+	c.mu.Lock()
+	f := c.flows[dst]
+	c.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dead {
+		return nil
+	}
+	return f
+}
+
+type ssUDPFlow struct {
+	client *ssUDPClient
+	dst    string
+	header []byte // the destination as the client wrote it, for the replies
+
+	mu       sync.Mutex
+	upstream net.Conn
+	lastUsed time.Time
+	dead     bool        // upstream gone: the next datagram builds a new flow
+	af       *audit.Flow // audit record (nil = not recorded)
+}
+
+func (f *ssUDPFlow) end() {
+	f.mu.Lock()
+	f.dead = true
+	up := f.upstream
+	f.mu.Unlock()
+	if up != nil {
+		up.Close()
+	}
+}
+
+// ssUDPTable is the clients of one listener.
+type ssUDPTable struct {
+	mu      sync.Mutex
+	clients map[string]*ssUDPClient
+}
+
+func (t *ssUDPTable) client(addr string) *ssUDPClient {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.clients[addr]
+}
+
+// dropLocked takes a client out of the table; its device sign-in ends.
+func (t *ssUDPTable) dropLocked(addr string, c *ssUDPClient) {
+	delete(t.clients, addr)
+	c.signOut()
+	c.release()
+}
+
+// remove takes a flow off its client, and the client with its last one.
+func (t *ssUDPTable) remove(f *ssUDPFlow) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	c := f.client
+	c.mu.Lock()
+	if c.flows[f.dst] == f {
+		delete(c.flows, f.dst)
+	}
+	empty := len(c.flows) == 0
+	c.mu.Unlock()
+	if addr := c.addr.String(); empty && t.clients[addr] == c {
+		t.dropLocked(addr, c)
+	}
+}
+
+// reap ends the flows idle since before.
+func (t *ssUDPTable) reap(before time.Time) {
+	t.mu.Lock()
+	var idle []*ssUDPFlow
+	for _, c := range t.clients {
+		c.mu.Lock()
+		for _, f := range c.flows {
+			// a flow being dialled holds its lock: not idle
+			if f.mu.TryLock() {
+				if f.dead || f.lastUsed.Before(before) {
+					idle = append(idle, f)
+				}
+				f.mu.Unlock()
+			}
+		}
+		c.mu.Unlock()
+	}
+	t.mu.Unlock()
+	for _, f := range idle {
+		f.end()
+		t.remove(f)
 	}
 }
 
@@ -110,37 +208,17 @@ func (a *App) runSSUDP(ctx context.Context, listenAddr, method string) {
 	overhead := probeAEAD.Overhead()
 	zeroNonce := make([]byte, probeAEAD.NonceSize())
 
-	var (
-		flowsMu sync.Mutex
-		flows   = map[string]*ssUDPFlow{}
-	)
-
-	// Idle reaper. Skip flows whose upstream is still nil (paranoia — this
-	// implementation always sets upstream synchronously before the entry
-	// lands in the map, so this branch shouldn't fire — but keeping the
-	// guard tracks the same hardening we just landed in udp_transparent.go.
+	table := &ssUDPTable{clients: map[string]*ssUDPClient{}}
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
+				table.reap(time.Now().Add(time.Hour))
 				return
 			case now := <-t.C:
-				flowsMu.Lock()
-				for k, f := range flows {
-					f.mu.Lock()
-					stale := now.Sub(f.lastUsed) > udpFlowIdle
-					f.mu.Unlock()
-					if stale {
-						if f.upstream != nil {
-							f.upstream.Close()
-						}
-						delete(flows, k)
-						f.drop()
-					}
-				}
-				flowsMu.Unlock()
+				table.reap(now.Add(-udpFlowIdle))
 			}
 		}
 	}()
@@ -160,15 +238,14 @@ func (a *App) runSSUDP(ctx context.Context, listenAddr, method string) {
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
 
-		go a.handleSSUDPPacket(ctx, conn, src, pkt, method, saltLen, zeroNonce, &flowsMu, flows)
+		go a.handleSSUDPPacket(ctx, conn, src, pkt, method, saltLen, zeroNonce, table)
 	}
 }
 
 // handleSSUDPPacket decrypts a single inbound packet and forwards it to
 // the user's chosen exit. Runs in its own goroutine so a slow user-loop
 // trial-decrypt (≤ users × few-μs AEAD opens) doesn't stall the read
-// loop. The flow-creation path holds flowsMu only long enough to install
-// the entry; the upstream dial then proceeds without the global lock.
+// loop.
 func (a *App) handleSSUDPPacket(
 	ctx context.Context,
 	listener *net.UDPConn,
@@ -177,48 +254,29 @@ func (a *App) handleSSUDPPacket(
 	method string,
 	saltLen int,
 	zeroNonce []byte,
-	flowsMu *sync.Mutex,
-	flows map[string]*ssUDPFlow,
+	table *ssUDPTable,
 ) {
-	cfg := a.store.Get()
 	salt := pkt[:saltLen]
 	ciphertext := pkt[saltLen:]
-	clientKey := src.String()
 
-	// Try existing flow first — same user binding sticks.
-	flowsMu.Lock()
-	existing := flows[clientKey]
-	flowsMu.Unlock()
-	var key []byte
-	if existing != nil {
-		existing.mu.Lock()
-		key = existing.masterKey
-		dead := existing.dead
-		existing.mu.Unlock()
-		if dead {
-			flowsMu.Lock()
-			if flows[clientKey] == existing {
-				delete(flows, clientKey)
-				existing.drop()
+	// a flow known here: its client's key fits
+	if c := table.client(src.String()); c != nil {
+		if dec, ok := ssUDPDecrypt(method, c.masterKey, salt, ciphertext, zeroNonce); ok {
+			host, port, _, payload, perr := parseSocksAddrUDP(dec)
+			if perr != nil {
+				return
 			}
-			flowsMu.Unlock()
-			existing = nil
+			if f := c.flow(net.JoinHostPort(host, fmt.Sprintf("%d", port))); f != nil {
+				a.ssUDPSend(f, payload)
+				return
+			}
 		}
-	}
-	if existing != nil {
-		if dec, ok := ssUDPDecrypt(method, key, salt, ciphertext, zeroNonce); ok {
-			a.ssUDPForward(ctx, listener, existing, dec, method, saltLen, zeroNonce)
-			return
-		}
-		// Existing flow's key failed — fall through to re-trial. This is
-		// rare (only when the operator changes the user's password
-		// mid-session and the client keeps using the old salt-key combo);
-		// the new trial below either rebinds to a different user or drops
-		// the packet.
 	}
 
-	// Trial-decrypt against every eligible user.
-	for _, u := range cfg.Users {
+	// a new flow: trial-decrypt against every eligible user
+	cfg := a.store.Get()
+	for i := range cfg.Users {
+		u := &cfg.Users[i]
 		if !u.Enabled || !u.Serves("ss") {
 			continue
 		}
@@ -231,7 +289,7 @@ func (a *App) handleSSUDPPacket(
 			if !ok {
 				continue
 			}
-			if userExpired(&u) || a.overTrafficLimit(u.Username) {
+			if userExpired(u) || a.overTrafficLimit(u.Username) {
 				return
 			}
 			// Plain payload = atype + addr + port + udp_data.
@@ -240,95 +298,32 @@ func (a *App) handleSSUDPPacket(
 				return
 			}
 			dst := net.JoinHostPort(host, fmt.Sprintf("%d", port))
-
-			// Create / refresh the flow under flowsMu so two concurrent first
-			// packets from the same clientAddr don't race to dial.
-			flowsMu.Lock()
-			flow, ok := flows[clientKey]
-			if !ok {
-				// Set up the entry with the master key + addr-header BEFORE
-				// dialing so the idle reaper can drop us cleanly if the dial
-				// hangs (mirrors the nil-guard reaper hardening in
-				// udp_transparent.go).
-				flow = &ssUDPFlow{
-					clientAddr: src,
-					masterKey:  key,
-					username:   u.Username,
-					atyp:       atyp,
-					dstHost:    host,
-					dstPort:    port,
-					lastUsed:   time.Now(),
-				}
-				// the client's device signs in (device_limit.go); its cut
-				// ends the flow
-				f := flow
-				rel, admitted := a.DevLimits.Admit(&u, src.IP.String(), "ss-udp:"+src.String(), func() {
-					f.mu.Lock()
-					f.dead = true
-					up := f.upstream
-					f.mu.Unlock()
-					if up != nil {
-						up.Close()
-					}
-				})
-				if !admitted {
-					flowsMu.Unlock()
-					return
-				}
-				flow.release = rel
-				flows[clientKey] = flow
+			f := a.ssUDPFlowOf(table, u, key, src, dst, buildSocksAddrUDP(atyp, host, port))
+			if f == nil {
+				return
 			}
-			flowsMu.Unlock()
-
-			// Dial outside the lock. If a concurrent first-packet already won
-			// the slot, this branch becomes the second-packet-on-existing
-			// path: re-read the flow under flow.mu and skip re-dial.
-			flow.mu.Lock()
-			if flow.upstream == nil {
+			// Dialled outside the table's lock; a second datagram of a new
+			// flow waits for it here.
+			f.mu.Lock()
+			if f.dead {
+				f.mu.Unlock()
+				return
+			}
+			if f.upstream == nil {
 				af := beginUserFlow(audit.InSS, "udp", Ident(u.Username, cred.Row), src, dst)
-				remote, derr := a.dialRoutedUDP(audit.NewContext(withRestrict(ctx, a.userRestrict(u.Username)), af), userSelRow(&u, cred.Row), a.userSrc(policy.KindSS, &u, src), dst)
+				remote, derr := a.dialRoutedUDP(audit.NewContext(withRestrict(ctx, a.userRestrict(u.Username)), af), userSelRow(u, cred.Row), a.userSrc(policy.KindSS, u, src), dst)
 				if derr != nil {
 					af.End(derr)
-					flow.mu.Unlock()
-					flowsMu.Lock()
-					if cur, ok := flows[clientKey]; ok && cur == flow {
-						delete(flows, clientKey)
-						flow.drop()
-					}
-					flowsMu.Unlock()
+					f.dead = true
+					f.mu.Unlock()
+					table.remove(f)
 					return
 				}
-				flow.upstream = remote
-				flow.af = af
-				// Spawn the reverse-direction goroutine. It captures the
-				// flow pointer so subsequent address-rotations within the
-				// same flow (different dst addrs from same client) reflect
-				// in the encoded reply header automatically.
-				go a.ssUDPReverse(ctx, listener, flow, method, saltLen, zeroNonce)
-			} else {
-				// Existing flow: update dst-of-record for reply re-keying
-				// when the client moves to a different upstream peer.
-				flow.atyp = atyp
-				flow.dstHost = host
-				flow.dstPort = port
+				f.upstream, f.af = remote, af
+				go a.ssUDPReverse(ctx, listener, table, f, method, saltLen, zeroNonce)
 			}
-			flow.lastUsed = time.Now()
-			upstream := flow.upstream
-			af := flow.af
-			flow.mu.Unlock()
-
-			if !a.userRate(u.Username).allow(true, len(payload)) {
-				return // over the user's rate limit: dropped
-			}
-			af.AddData(payload, true)
-			if _, werr := upstream.Write(payload); werr != nil {
-				// Drop on write failure — upstream conn may have died.
-				// Don't tear the flow down here; the reverse-reader's next
-				// Read will see the same error and trigger cleanup.
-			}
-			if u.Username != "" {
-				a.RecordTraffic(u.Username, int64(len(payload)))
-			}
+			f.mu.Unlock()
+			a.ssUDPSend(f, payload)
 			return
 		}
 	}
@@ -341,36 +336,67 @@ func (a *App) handleSSUDPPacket(
 	// "my client can't connect via UDP" cases that get swallowed.
 }
 
-// ssUDPForward is the "existing-flow trusted key path" — same plumbing
-// as the user-trial path but skips the user lookup. Called only when an
-// existing flow's master key successfully decrypts the incoming packet.
-func (a *App) ssUDPForward(
-	ctx context.Context,
-	listener *net.UDPConn,
-	flow *ssUDPFlow,
-	plain []byte,
-	method string,
-	saltLen int,
-	zeroNonce []byte,
-) {
-	host, port, atyp, payload, perr := parseSocksAddrUDP(plain)
-	if perr != nil {
-		return
+// ssUDPFlowOf is the flow of u's client at src to dst, made when there is
+// none (its upstream is still nil then); nil: refused.
+func (a *App) ssUDPFlowOf(table *ssUDPTable, u *UserConfig, key []byte, src *net.UDPAddr, dst string, header []byte) *ssUDPFlow {
+	addr := src.String()
+	table.mu.Lock()
+	defer table.mu.Unlock()
+	c := table.clients[addr]
+	if c != nil && (c.username != u.Username || !bytes.Equal(c.masterKey, key) || c.signedOut()) {
+		// another user's now, or its device was signed out
+		table.dropLocked(addr, c)
+		c = nil
 	}
-	flow.mu.Lock()
-	flow.atyp = atyp
-	flow.dstHost = host
-	flow.dstPort = port
-	flow.lastUsed = time.Now()
-	upstream := flow.upstream
-	username := flow.username
-	af := flow.af
-	flow.mu.Unlock()
+	if c == nil {
+		c = &ssUDPClient{addr: src, username: u.Username, masterKey: key, flows: map[string]*ssUDPFlow{}}
+		// the client's device signs in; its cut ends the flows
+		rel, admitted := a.DevLimits.Admit(u, src.IP.String(), "ss-udp:"+addr, c.signOut)
+		if !admitted {
+			return nil
+		}
+		c.release = rel
+		table.clients[addr] = c
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f := c.flows[dst]; f != nil && f.alive() {
+		return f
+	} else if f == nil && len(c.flows) >= ssUDPMaxFlows {
+		return nil // too many destinations at once: dropped
+	}
+	f := &ssUDPFlow{client: c, dst: dst, header: header, lastUsed: time.Now()}
+	c.flows[dst] = f
+	return f
+}
+
+func (c *ssUDPClient) signedOut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cut
+}
+
+// alive: false once the flow ended (one still being dialled is alive).
+func (f *ssUDPFlow) alive() bool {
+	if !f.mu.TryLock() {
+		return true
+	}
+	defer f.mu.Unlock()
+	return !f.dead
+}
+
+// ssUDPSend forwards one datagram of a dialled flow.
+func (a *App) ssUDPSend(f *ssUDPFlow, payload []byte) {
+	f.mu.Lock()
+	f.lastUsed = time.Now()
+	upstream, af := f.upstream, f.af
+	f.mu.Unlock()
+	username := f.client.username
 	if upstream == nil || a.overTrafficLimit(username) || !a.userRate(username).allow(true, len(payload)) {
-		return
+		return // over the user's traffic limit or rate: dropped
 	}
 	af.AddData(payload, true)
-	_, _ = upstream.Write(payload)
+	_, _ = upstream.Write(payload) // a dead one ends the reverse reader, which ends the flow
 	if username != "" {
 		a.RecordTraffic(username, int64(len(payload)))
 	}
@@ -383,33 +409,24 @@ func (a *App) ssUDPForward(
 func (a *App) ssUDPReverse(
 	ctx context.Context,
 	listener *net.UDPConn,
+	table *ssUDPTable,
 	flow *ssUDPFlow,
 	method string,
 	saltLen int,
 	zeroNonce []byte,
 ) {
+	up, af := flow.upstream, flow.af // set before this runs, never changed
 	defer func() {
-		flow.mu.Lock()
-		if flow.upstream != nil {
-			flow.upstream.Close()
-		}
-		// Without this the flow stayed in the table bound to a closed
-		// upstream: every later datagram was dropped until the client went
-		// quiet for udpFlowIdle.
-		flow.dead = true
-		af := flow.af
-		flow.mu.Unlock()
+		// a flow left in the table with a closed upstream would drop every
+		// later datagram until the client went quiet
+		flow.end()
+		table.remove(flow)
 		af.End(nil)
 	}()
+	key, username := flow.client.masterKey, flow.client.username
 	buf := make([]byte, 65535)
 	for {
 		if ctx.Err() != nil {
-			return
-		}
-		flow.mu.Lock()
-		up := flow.upstream
-		flow.mu.Unlock()
-		if up == nil {
 			return
 		}
 		_ = up.SetReadDeadline(time.Now().Add(udpFlowIdle))
@@ -418,20 +435,13 @@ func (a *App) ssUDPReverse(
 			return
 		}
 		flow.mu.Lock()
-		atyp := flow.atyp
-		host := flow.dstHost
-		port := flow.dstPort
-		clientAddr := flow.clientAddr
-		key := flow.masterKey
-		username := flow.username
 		flow.lastUsed = time.Now()
 		flow.mu.Unlock()
 
 		// Build plaintext = atyp|addr|port|payload, then encrypt with a
 		// fresh salt under the same master key.
-		header := buildSocksAddrUDP(atyp, host, port)
-		plain := make([]byte, 0, len(header)+n)
-		plain = append(plain, header...)
+		plain := make([]byte, 0, len(flow.header)+n)
+		plain = append(plain, flow.header...)
 		plain = append(plain, buf[:n]...)
 
 		replySalt := make([]byte, saltLen)
@@ -455,8 +465,8 @@ func (a *App) ssUDPReverse(
 		out := make([]byte, 0, len(replySalt)+len(ct))
 		out = append(out, replySalt...)
 		out = append(out, ct...)
-		_, _ = listener.WriteToUDP(out, clientAddr)
-		flow.af.Add(0, int64(n))
+		_, _ = listener.WriteToUDP(out, flow.client.addr)
+		af.Add(0, int64(n))
 		if username != "" {
 			a.RecordTraffic(username, int64(n))
 		}
