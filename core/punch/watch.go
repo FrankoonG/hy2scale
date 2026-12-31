@@ -126,7 +126,18 @@ func systemIPs(family string, own func([]netip.Addr) bool) []netip.Addr {
 // InterfaceIPs: the addresses of the system's interfaces that are up, but for
 // those with any of the flags skip and those own reports as this program's
 // (told an interface's addresses). An address also on another interface stays.
+// With SetHostNetworks they are the ones given there, which has no flags and
+// none of this program's.
 func InterfaceIPs(skip net.Flags, own func([]netip.Addr) bool) []netip.Addr {
+	if f := hostNetworks.Load(); f != nil {
+		var out []netip.Addr
+		for _, prefix := range (*f)().Prefixes {
+			if ip := prefix.Addr().Unmap(); ip.IsValid() && !slices.Contains(out, ip) {
+				out = append(out, ip)
+			}
+		}
+		return out
+	}
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil

@@ -1,11 +1,12 @@
 package mesh
 
 import (
-	"net"
 	"net/netip"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/FrankoonG/hy2scale/core/punch"
 )
 
 // ExitHost is what an exit knows of its host's own networks. Unless
@@ -70,7 +71,8 @@ func (host *ExitHost) addGateway(address netip.Addr) {
 // readExitHost is this host's networks: those of own, its interfaces'
 // addresses, and where the system offers them its routes (exit_host_linux.go).
 // What cannot be read is left out, never everything refused: on Android an
-// app may read neither (an embedder there gives them with SetExitHost); the
+// app may read neither (an embedder there gives the addresses with
+// punch.SetHostNetworks, or all of it with SetExitHost); the
 // fixed ranges and this device's own public addresses are refused anyway.
 func readExitHost(own []netip.Prefix) ExitHost {
 	var host ExitHost
@@ -80,17 +82,6 @@ func readExitHost(own []netip.Prefix) ExitHost {
 	}
 	_ = readHostRoutes(&host)
 	return host
-}
-
-// hostPrefixes: the interfaces' addresses, each with its network's length.
-func hostPrefixes() (own []netip.Prefix) {
-	addrs, _ := net.InterfaceAddrs()
-	for _, addr := range addrs {
-		if prefix, err := netip.ParsePrefix(addr.String()); err == nil {
-			own = append(own, prefix)
-		}
-	}
-	return own
 }
 
 // systemExitHost caches readExitHost.
@@ -122,7 +113,7 @@ func currentExitHost() ExitHost {
 	if !cache.checked.IsZero() && time.Since(cache.checked) < exitHostCheck {
 		return cache.host
 	}
-	own := hostPrefixes()
+	own := punch.HostPrefixes()
 	if !slices.Equal(own, cache.own) {
 		cache.moved = time.Now()
 	}
