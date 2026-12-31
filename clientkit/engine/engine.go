@@ -33,6 +33,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/punch"
 	"github.com/FrankoonG/hy2scale/core/punch/portmap"
 	"github.com/FrankoonG/hy2scale/core/udphop"
 	hyclient "github.com/apernet/hysteria/core/v2/client"
@@ -114,6 +115,10 @@ type GatewayStatus struct {
 	RetryAt time.Time `json:"retry_at,omitzero"`
 	// Punched: the gateway is reached over a punched path.
 	Punched bool `json:"punched,omitempty"`
+	// Public: that path was signalled over public services.
+	Public bool `json:"public,omitempty"`
+	// Contact: the gateway can be met over public services.
+	Contact bool `json:"contact,omitempty"`
 	// Send: how this device sends on the connection, as hysteria settled
 	// it in the login: "bbr", "bbr (<profile>)" or "brutal <rate> Mbps".
 	Send string `json:"send,omitempty"`
@@ -153,7 +158,8 @@ type gatewayState struct {
 	bbr string
 	st  GatewayStatus
 	// wake belongs to the current backoff, or is nil outside backoff.
-	wake chan struct{}
+	wake   chan struct{}
+	public publicPunch
 }
 
 // CoreVersion is the hy2scale version of the core this client embeds; it
@@ -310,7 +316,7 @@ func (e *Engine) syncGateways() {
 
 func sameGateway(a, b Gateway) bool {
 	return a.Name == b.Name && slices.Equal(a.Addrs, b.Addrs) && a.Password == b.Password &&
-		a.SNI == b.SNI && a.Insecure == b.Insecure && a.CA == b.CA && samePunch(a.Punch, b.Punch) &&
+		a.SNI == b.SNI && a.Insecure == b.Insecure && a.Cert == b.Cert && a.CA == b.CA && samePunch(a.Punch, b.Punch) &&
 		a.MaxTx == b.MaxTx && a.MaxRx == b.MaxRx && a.BBRProfile == b.BBRProfile
 }
 
@@ -322,6 +328,7 @@ func (e *Engine) Retry(name string) bool {
 	if gs == nil {
 		return false
 	}
+	gs.publicSoon()
 	select {
 	case gs.wake <- struct{}{}:
 	default:
@@ -337,9 +344,10 @@ func (e *Engine) Gateways() []GatewayStatus {
 	defer e.mu.Unlock()
 	var out []GatewayStatus
 	for _, g := range e.cfg.Load().Gateways {
-		st := GatewayStatus{Name: g.Name}
+		st := GatewayStatus{Name: g.Name, Contact: g.Contact.Usable()}
 		if gs, ok := e.gateways[g.Name]; ok {
 			st = gs.st
+			st.Contact = e.contactLocked(gs) != nil
 		}
 		if st.Connected {
 			// the peer is registered after the hello: ask core now
@@ -455,8 +463,9 @@ func (e *Engine) joinLoop(ctx context.Context, gs *gatewayState) {
 	}
 }
 
-// join tries the gateway's addresses in order, then punches if configured.
-// It returns when the attachment ends.
+// join tries the gateway's addresses in order, then punches if configured,
+// then meets it over public services if it gave a contact. It returns when
+// the attachment ends.
 func (e *Engine) join(ctx context.Context, gs *gatewayState) (string, error) {
 	g := gs.cfg
 	tlsCfg, err := tlsConfig(g)
@@ -479,13 +488,32 @@ func (e *Engine) join(ctx context.Context, gs *gatewayState) (string, error) {
 			continue
 		}
 		answered, err := e.attachGateway(ctx, gs, client, addr, send)
-		if answered || g.Punch == nil || ctx.Err() != nil {
+		if answered || ctx.Err() != nil {
 			return addr, err
 		}
 		lastErr = err
 	}
 	if g.Punch != nil && ctx.Err() == nil {
-		return e.joinPunched(ctx, gs, tlsCfg)
+		addr, err := e.joinPunched(ctx, gs, tlsCfg)
+		if addr != "" || punch.Answered(err) || ctx.Err() != nil {
+			return addr, err
+		}
+		lastErr = err
+	}
+	if ctx.Err() == nil && !signInRefused(lastErr) {
+		addr, err := e.joinPublic(ctx, gs, tlsCfg)
+		switch {
+		case addr != "" || ctx.Err() != nil:
+			return addr, err
+		case errors.Is(err, errPublicSkipped):
+		case lastErr != nil:
+			lastErr = fmt.Errorf("%w; public services: %v", lastErr, err)
+		default:
+			lastErr = fmt.Errorf("public services: %w", err)
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no way to the gateway")
 	}
 	return "", lastErr
 }
@@ -548,6 +576,8 @@ func (e *Engine) attachGateway(ctx context.Context, gs *gatewayState, client hyc
 	defer client.Close()
 	g := gs.cfg
 	answered := false
+	attached, detach := context.WithCancel(ctx)
+	defer detach()
 	err := e.node.AttachAccess(ctx, g.Name, client, func(actual string) bool {
 		answered = true
 		e.setStatus(gs, func(s *GatewayStatus) {
@@ -562,6 +592,7 @@ func (e *Engine) attachGateway(ctx context.Context, gs *gatewayState, client hyc
 		}
 		e.tree.Kick()
 		go e.fetchAttrs(ctx, actual)
+		go e.followContact(attached, gs, client)
 		return true
 	})
 	if errors.Is(err, node.ErrAccessRefused) && ctx.Err() == nil {
@@ -599,6 +630,9 @@ func tlsConfig(g Gateway) (hyclient.TLSConfig, error) {
 			return t, fmt.Errorf("gateway %s: ca: no certificate", g.Name)
 		}
 		t.RootCAs = pool
+	}
+	if g.Cert != "" {
+		t.VerifyPeerCertificate = pinCert(g.Cert)
 	}
 	_ = tls.VersionTLS13
 	return t, nil

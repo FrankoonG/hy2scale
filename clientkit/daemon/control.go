@@ -119,14 +119,16 @@ type Control struct {
 	revFile    *File     // the file rev was worked out for
 	rev        string    // its revision (configRevision)
 	namesRetry time.Time // adoptNames failed: not before (Sample only)
-	eventSlots chan struct{}
-	overlay    overlayControl
-	rendezvous rendezvousControl
-	icons      appIcons
-	publicIP   *PublicIP
-	geo        *geostore.Store // GeoIP databases (nil without a configuration directory)
-	canvasOnce sync.Once
-	canvases   *graphCanvases // the Nodes topology's custom canvases
+	// contactsRetry: the same of keepContacts
+	contactsRetry time.Time
+	eventSlots    chan struct{}
+	overlay       overlayControl
+	rendezvous    rendezvousControl
+	icons         appIcons
+	publicIP      *PublicIP
+	geo           *geostore.Store // GeoIP databases (nil without a configuration directory)
+	canvasOnce    sync.Once
+	canvases      *graphCanvases // the Nodes topology's custom canvases
 
 	product, version string // of the program (WithProduct)
 	attach           []func(*Control) Extension
@@ -188,6 +190,7 @@ func (k *Control) Sample(ctx context.Context) {
 			}
 			k.reconcileOverlaySystem()
 			k.adoptNames()
+			k.keepContacts()
 		}
 	}
 }
@@ -371,7 +374,7 @@ func (k *Control) configDoc() (api.ConfigDoc, error) {
 }
 
 func (k *Control) doc(file *File) (api.ConfigDoc, error) {
-	copy := *file
+	copy := withoutContacts(*file)
 	copy.Capture = copy.Capture.Defaults()
 	b, err := json.Marshal(&copy)
 	if err != nil {
@@ -413,6 +416,7 @@ func (k *Control) putConfig(p api.ConfigPut) (api.ConfigDoc, error) {
 	f.Overlay = k.file.Overlay
 	f.Rendezvous = k.file.Rendezvous
 	f.Update = k.file.Update
+	takeContacts(&f, k.file)
 	f.Capture = f.Capture.Defaults()
 	f.Upgrade()
 	// the client has no nesting of its own any more (the gateways decide)

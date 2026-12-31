@@ -30,6 +30,7 @@ import (
 	"github.com/FrankoonG/hy2scale/clientkit/netstack"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/clientkit/platform"
+	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
@@ -84,6 +85,8 @@ type Client struct {
 	tunAddrs atomic.Pointer[[]netip.Addr]
 	// sentBackLog: when a connection sent back was last logged (Unix time)
 	sentBackLog atomic.Int64
+	// public: the exits this device's connections to public services use
+	public publicWay
 	// uplinkFam: the uplink's families, read at most every few seconds
 	uplinkFam uplinkFamilyCache
 	rival     rivalCache
@@ -213,6 +216,7 @@ func New(cfg *engine.Config, opts Options) (*Client, error) {
 	}
 	c.an.Store(an)
 	c.set.Store(set)
+	mesh.SetPublicControl(c.publicControl)
 	return c, nil
 }
 
@@ -505,6 +509,8 @@ func (c *Client) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); c.eng.Run(ctx) }()
+	wg.Add(1)
+	go func() { defer wg.Done(); c.watchPublic(ctx) }()
 	if c.opts.Connect {
 		if err := c.Connect(); err != nil {
 			c.logf("connect: %v", err)

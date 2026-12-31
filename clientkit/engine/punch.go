@@ -83,7 +83,23 @@ func (e *Engine) joinPunched(ctx context.Context, gs *gatewayState, tlsCfg hycli
 		}
 		return e.node.DialVia(ctx, path, proto.StreamPunch)
 	})
-	gatherer := punch.Gatherer{Call: call, Reflectors: e.punchReflectors(ctx, gateway.Name), Logf: e.opts.Logf, AllowLoopback: PunchAllowLoopback}
+	gatherer := e.punchGatherer(ctx, gateway.Punch)
+	gatherer.Call, gatherer.Reflectors = call, e.punchReflectors(ctx, gateway.Name)
+	// Shapes: each attempt's checks look like pion's or libwebrtc's, as in
+	// hy2scale; a target that does not take part keeps pion's
+	initiator := punch.Initiator{Name: e.node.Name(), Gatherer: gatherer,
+		Birthday: punch.Birthday{Disable: gateway.Punch.NoBirthday}, Shapes: true}
+	result, err := initiator.Punch(ctx, request)
+	if err != nil {
+		return "", err
+	}
+	return e.loginPunched(ctx, gs, tlsCfg, result, false)
+}
+
+// punchGatherer is what every punch gathers this side's candidates with;
+// the caller adds how the target is asked and who reflects.
+func (e *Engine) punchGatherer(ctx context.Context, options *PunchConfig) punch.Gatherer {
+	gatherer := punch.Gatherer{Logf: e.opts.Logf, AllowLoopback: PunchAllowLoopback}
 	// this device's own addresses in its member networks are no candidates:
 	// a gateway is not told of them, nor may the path run inside one
 	if members := e.members.Load(); members != nil {
@@ -95,7 +111,7 @@ func (e *Engine) joinPunched(ctx context.Context, gs *gatewayState, tlsCfg hycli
 			return listen.ListenPacket(ctx, network, ":"+strconv.Itoa(port))
 		}
 	}
-	if !gateway.Punch.NoPortMap {
+	if !options.NoPortMap {
 		gatherer.PortMap = func(ctx context.Context, local netip.AddrPort) (netip.AddrPort, func(), error) {
 			lease, err := e.portmap.Map(ctx, local, time.Hour)
 			if err != nil {
@@ -104,14 +120,12 @@ func (e *Engine) joinPunched(ctx context.Context, gs *gatewayState, tlsCfg hycli
 			return lease.External(), func() { lease.Close() }, nil
 		}
 	}
-	// Shapes: each attempt's checks look like pion's or libwebrtc's, as in
-	// hy2scale; a target that does not take part keeps pion's
-	initiator := punch.Initiator{Name: e.node.Name(), Gatherer: gatherer,
-		Birthday: punch.Birthday{Disable: gateway.Punch.NoBirthday}, Shapes: true}
-	result, err := initiator.Punch(ctx, request)
-	if err != nil {
-		return "", err
-	}
+	return gatherer
+}
+
+// loginPunched signs in over a punched path and keeps the gateway attached
+// until the connection ends. public: it was met over public services.
+func (e *Engine) loginPunched(ctx context.Context, gs *gatewayState, tlsCfg hyclient.TLSConfig, result *punch.Result, public bool) (string, error) {
 	if ctx.Err() != nil {
 		result.Close()
 		return "", ctx.Err()
@@ -124,6 +138,10 @@ func (e *Engine) joinPunched(ctx context.Context, gs *gatewayState, tlsCfg hycli
 		result.Close()
 		return addr, errors.New("no_pin: the target told no certificate")
 	}
+	if gs.cfg.Cert != "" && !strings.EqualFold(gs.cfg.Cert, result.CertSHA256) {
+		result.Close()
+		return addr, errors.New("the target told another certificate than the entry has")
+	}
 	tlsCfg.VerifyPeerCertificate = pinCert(result.CertSHA256)
 	client, send, err := dialGateway(result.Factory(), result.Addr, addr, gs.dial(tlsCfg))
 	if err != nil {
@@ -131,8 +149,8 @@ func (e *Engine) joinPunched(ctx context.Context, gs *gatewayState, tlsCfg hycli
 		return addr, fmt.Errorf("punch login: %w", err)
 	}
 	defer result.Release()
-	e.setStatus(gs, func(s *GatewayStatus) { s.Punched = true })
-	defer e.setStatus(gs, func(s *GatewayStatus) { s.Punched = false })
+	e.setStatus(gs, func(s *GatewayStatus) { s.Punched, s.Public = true, public })
+	defer e.setStatus(gs, func(s *GatewayStatus) { s.Punched, s.Public = false, false })
 	_, err = e.attachGateway(ctx, gs, client, addr, send)
 	return addr, err
 }
@@ -146,7 +164,7 @@ func pinCert(pin string) func([][]byte, [][]*x509.Certificate) error {
 		}
 		sum := sha256.Sum256(raw[0])
 		if !strings.EqualFold(hex.EncodeToString(sum[:]), pin) {
-			return errors.New("the certificate is not the one the target told")
+			return errors.New("the certificate is not the expected one")
 		}
 		return nil
 	}
@@ -227,7 +245,8 @@ func (e *Engine) watchPunch(ctx context.Context) {
 			e.logf("punch: %s changed", what)
 			e.mu.Lock()
 			for _, gs := range e.gateways {
-				if gs.cfg.Punch != nil && !gs.st.Connected {
+				gs.publicSoon()
+				if (gs.cfg.Punch != nil || e.contactLocked(gs) != nil) && !gs.st.Connected {
 					select {
 					case gs.wake <- struct{}{}:
 					default:

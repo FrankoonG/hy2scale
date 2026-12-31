@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/FrankoonG/hy2scale/core/policy"
+	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
 // Gateway is one node the client joins by node access (invisible access):
@@ -30,6 +32,12 @@ type Gateway struct {
 	SNI      string `yaml:"sni,omitempty" json:"sni,omitempty"`
 	Insecure bool   `yaml:"insecure,omitempty" json:"insecure,omitempty"`
 	CA       string `yaml:"ca,omitempty" json:"ca,omitempty"`
+	// Cert: the SHA-256 (hex) of the only certificate taken from the node,
+	// checked with Insecure too ("" = any the settings above allow).
+	Cert string `yaml:"cert,omitempty" json:"cert,omitempty"`
+	// Contact: what the node is met with over public services when nothing
+	// else leads to it; the node gives it. A secret like the password.
+	Contact *proto.PunchContact `yaml:"contact,omitempty" json:"contact,omitempty"`
 	// MaxTx, MaxRx: Brutal rates in bytes/s for this device's upload and
 	// download on this gateway's connection. 0 (not set) sends none for
 	// that direction: hysteria then uses BBR there, as on hy2scale nodes.
@@ -90,6 +98,9 @@ type Config struct {
 	// (every path is nested here, node.TreeConfig.NestAll); the field is
 	// still read so older configurations load, and dropped when saved.
 	Nested []string `yaml:"nested,omitempty" json:"nested,omitempty"`
+	// PunchSeed: 32 random bytes (hex), what this device signs with towards
+	// gateways met over public services (Gateway.Contact). A secret.
+	PunchSeed string `yaml:"punch_seed,omitempty" json:"punch_seed,omitempty"`
 	// DisabledPaths: peer paths never used.
 	DisabledPaths []string `yaml:"disabled_paths,omitempty" json:"disabled_paths,omitempty"`
 	// Policy: the rules, hy2scale's policy model unchanged. Its sets and
@@ -173,10 +184,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("config: gateway %q: name contains /", g.Name)
 		case seen[g.Name]:
 			return fmt.Errorf("config: gateway %q: duplicate name", g.Name)
-		case len(g.Addrs) == 0 && g.Punch == nil:
+		case len(g.Addrs) == 0 && g.Punch == nil && !g.Contact.Usable():
 			return fmt.Errorf("config: gateway %q: no address", g.Name)
 		case g.HopInterval != 0 && g.HopInterval < 5:
 			return fmt.Errorf("config: gateway %q: hop interval must be at least 5 seconds", g.Name)
+		case g.Cert != "" && !validCert(g.Cert):
+			return fmt.Errorf("config: gateway %q: cert must be a SHA-256 in hex", g.Name)
 		case !ValidBBRProfile(g.BBRProfile):
 			return fmt.Errorf("config: gateway %q: unknown BBR profile %q", g.Name, g.BBRProfile)
 		case g.Obfs != "" && g.Punch != nil:
@@ -226,6 +239,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: capture: unknown rule group %q", c.Capture.Group)
 	}
 	return nil
+}
+
+func validCert(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32
 }
 
 func validatePolicy(p *policy.Config) error {

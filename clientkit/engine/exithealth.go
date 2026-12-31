@@ -135,5 +135,29 @@ func exitSilent(paths []string, err error) bool {
 	return true
 }
 
+// ExitUsable reports whether something at the other end of one of paths can
+// be expected to answer: its gateway or member is connected, and flows sent
+// to these paths are not left unanswered.
+func (e *Engine) ExitUsable(paths []string) bool {
+	if slices.ContainsFunc(e.ExitsDown(), func(d ExitDown) bool { return slices.Equal(d.Paths, paths) }) {
+		return false
+	}
+	return slices.ContainsFunc(paths, func(path string) bool {
+		if overlay.IsMemberPath(path) {
+			return e.MemberPathHealth(path) == nil
+		}
+		root, _, _ := strings.Cut(path, "/")
+		return e.gatewayUp(root)
+	})
+}
+
+// gatewayUp reports whether the gateway of that name, its entry's or its
+// node's, is connected.
+func (e *Engine) gatewayUp(name string) bool {
+	return slices.ContainsFunc(e.Gateways(), func(s GatewayStatus) bool {
+		return s.Connected && (s.Name == name || s.Actual == name)
+	})
+}
+
 // ExitsDown lists the exits in use that do not answer, longest first.
 func (e *Engine) ExitsDown() []ExitDown { return e.health.down(time.Now()) }
