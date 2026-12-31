@@ -234,11 +234,14 @@ type peerMeta struct {
 	// Is: this node takes slot control streams (inslots.go): a peer dialing
 	// it opens one on each of its connections.
 	Is bool `json:"is,omitempty"`
+	// Ex: this node is an exit (absent from older ones: not known). A node
+	// that registers here says so in its flags as well.
+	Ex bool `json:"ex,omitempty"`
 }
 
 // localMeta is what this node advertises in the register handshake.
 func (n *Node) localMeta() peerMeta {
-	return peerMeta{Version: NodeVersion, TunCapable: NodeTunCapable, PV: ProtocolVersion, NodeID: n.nodeID, DialNak: true, Eg: true, Rt: true, At: true, Iid: n.instanceID, Is: true}
+	return peerMeta{Version: NodeVersion, TunCapable: NodeTunCapable, PV: ProtocolVersion, NodeID: n.nodeID, DialNak: true, Eg: true, Rt: true, At: true, Iid: n.instanceID, Is: true, Ex: n.IsExit()}
 }
 
 // writeMeta sends a length-prefixed JSON metadata blob.
@@ -1299,7 +1302,7 @@ func (n *Node) AttachTo(ctx context.Context, peerName string, client hyclient.Cl
 	}
 	childCtx, childCancel := context.WithCancel(ctx)
 	p := &peer{
-		info:    PeerInfo{Name: actualName, Direction: "outbound", Version: remoteMeta.Version, NodeID: remoteMeta.NodeID, Incompatible: !compat, TunCapable: remoteMeta.TunCapable, PV: remoteMeta.PV, Unsupported: unsupported, EgressCapable: remoteMeta.Eg, RestrictTags: remoteMeta.Rt, AttrsCapable: remoteMeta.At},
+		info:    PeerInfo{Name: actualName, ExitNode: remoteMeta.Ex, Direction: "outbound", Version: remoteMeta.Version, NodeID: remoteMeta.NodeID, Incompatible: !compat, TunCapable: remoteMeta.TunCapable, PV: remoteMeta.PV, Unsupported: unsupported, EgressCapable: remoteMeta.Eg, RestrictTags: remoteMeta.Rt, AttrsCapable: remoteMeta.At},
 		client:  client,
 		waiting: make(map[string]chan net.Conn),
 		ctx:     childCtx,
