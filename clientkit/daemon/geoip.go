@@ -73,7 +73,7 @@ func (k *Control) geoRoutes(mux *http.ServeMux) {
 		}
 	})
 	// places for a rule: the countries, a country's regions, a region's
-	// cities (?country=CN&region=Guangdong&lang=zh)
+	// cities (?country=JP&region=Osaka&lang=en)
 	mux.HandleFunc("GET /v1/geoip/places", func(w http.ResponseWriter, r *http.Request) {
 		if s := store(w); s != nil {
 			q := r.URL.Query()
