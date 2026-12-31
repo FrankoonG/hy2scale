@@ -18,6 +18,7 @@ type attrStore struct {
 	mu    sync.RWMutex
 	local proto.Attrs
 	peers sync.Map // peer name → proto.Attrs
+	up    chan string // peers just connected (RunAttrs)
 }
 
 // SetAttr sets one of this node's attributes (nil removes it).
@@ -109,11 +110,18 @@ func (n *Node) withAttrs(name string, info *PeerInfo) {
 }
 
 // RunAttrs keeps the direct peers' attributes current until ctx ends:
-// fetched from every capable peer every 30 s, forgotten once the peer is
-// gone.
+// fetched from every capable peer when it connects and every 30 s, forgotten
+// once the peer is gone.
 func (n *Node) RunAttrs(ctx context.Context) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
+	fetch := func(name string) bool {
+		at, err := n.AttrsOf(name)
+		if err == nil && at != nil {
+			n.SetPeerAttrs(name, at)
+		}
+		return err == nil
+	}
 	for {
 		live := map[string]bool{}
 		for _, p := range append(n.Peers(), n.PeersAlt()...) {
@@ -121,11 +129,7 @@ func (n *Node) RunAttrs(ctx context.Context) {
 			if !p.AttrsCapable && !p.EgressCapable {
 				continue
 			}
-			go func(name string) {
-				if at, err := n.AttrsOf(name); err == nil && at != nil {
-					n.SetPeerAttrs(name, at)
-				}
-			}(p.Name)
+			go fetch(p.Name)
 		}
 		n.attrs.peers.Range(func(k, _ any) bool {
 			if !live[k.(string)] {
@@ -133,10 +137,29 @@ func (n *Node) RunAttrs(ctx context.Context) {
 			}
 			return true
 		})
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case name := <-n.attrs.up:
+				// what it serves (DERP, its egress) is wanted now, not at the
+				// next round
+				go func() {
+					for _, pause := range []time.Duration{0, 200 * time.Millisecond, time.Second, 3 * time.Second} {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(pause):
+						}
+						if fetch(name) {
+							return
+						}
+					}
+				}()
+			case <-t.C:
+				break wait
+			}
 		}
 	}
 }

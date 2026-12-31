@@ -1180,6 +1180,7 @@ func newNode(name string, exitNode bool) *Node {
 		peersOfCache:     make(map[string][]PeerInfo),
 		peersOfCacheSeen: make(map[string]time.Time),
 		bridgeTags:       newBridgeTags(),
+		attrs:            attrStore{up: make(chan string, 64)},
 	}
 }
 
@@ -3477,6 +3478,10 @@ func (n *Node) SetAPIStreamWrap(fn func(stream net.Conn, authID string) net.Conn
 func (n *Node) SetOnPeerUp(f func(name string)) { n.onPeerUp = f }
 
 func (n *Node) peerUp(name string) {
+	select {
+	case n.attrs.up <- name:
+	default: // the next round finds it
+	}
 	if f := n.onPeerUp; f != nil {
 		go f(name)
 	}
