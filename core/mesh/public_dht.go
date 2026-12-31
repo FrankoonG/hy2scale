@@ -401,7 +401,8 @@ func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, m
 		delete(directory.pending, transaction)
 		directory.mu.Unlock()
 	}()
-	args["id"] = directory.id.Load()[:]
+	id := directory.id.Load()
+	args["id"] = id[:]
 	// no "v": claiming a client (libtorrent) whose other traits (BEP 42 node
 	// id, not read-only) this directory does not have would stand out more
 	// than a read-only node (BEP 43) without a version
@@ -409,7 +410,7 @@ func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, m
 	if len(packet) > dhtMaxPacket || ctx.Err() != nil {
 		return nil
 	}
-	if err := directory.send(ctx, addr, packet); err != nil {
+	if err := directory.send(ctx, addr, id, packet); err != nil {
 		return nil
 	}
 	timeout := dhtQueryTimeout
@@ -428,13 +429,19 @@ func (directory *DHTDirectory) query(ctx context.Context, addr netip.AddrPort, m
 	return nil
 }
 
-func (directory *DHTDirectory) send(ctx context.Context, endpoint netip.AddrPort, packet []byte) error {
+// send sends packet, made for the node ID id, in its turn; not from a socket
+// that came with another ID meanwhile (Rebind).
+func (directory *DHTDirectory) send(ctx context.Context, endpoint netip.AddrPort, id *[20]byte, packet []byte) error {
 	ip := endpoint.Addr()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		directory.sendMu.Lock()
+		if directory.id.Load() != id {
+			directory.sendMu.Unlock()
+			return net.ErrClosed
+		}
 		now := time.Now()
 		delay := directory.nextSend[ip].Sub(now)
 		if delay <= 0 {
