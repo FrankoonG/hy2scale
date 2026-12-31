@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/clientkit/client"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
+	"github.com/FrankoonG/hy2scale/core/mesh"
 )
 
 type overlayControl struct {

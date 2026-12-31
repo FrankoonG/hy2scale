@@ -23,8 +23,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/policy"
-	"github.com/FrankoonG/hy2scale/core/sockmark"
 	"github.com/FrankoonG/hy2scale/clientkit/capture"
 	"github.com/FrankoonG/hy2scale/clientkit/discovery"
 	"github.com/FrankoonG/hy2scale/clientkit/dnssrv"
@@ -32,6 +30,8 @@ import (
 	"github.com/FrankoonG/hy2scale/clientkit/netstack"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/clientkit/platform"
+	"github.com/FrankoonG/hy2scale/core/policy"
+	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
 // The client's own addresses, inside the TUN: the benchmark range
@@ -82,6 +82,8 @@ type Client struct {
 	hostCheck hostConflicts
 	// tunAddrs: the addresses last given to the Tun (ownSource)
 	tunAddrs atomic.Pointer[[]netip.Addr]
+	// sentBackLog: when a connection sent back was last logged (Unix time)
+	sentBackLog atomic.Int64
 	// uplinkFam: the uplink's families, read at most every few seconds
 	uplinkFam uplinkFamilyCache
 	rival     rivalCache

@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/core/msess"
 	"github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/core/policy"
-	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 )
 
 // ExitDown is an exit that flows are sent to and that does not answer.

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
+	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
 // ErrManageRestricted: the gateway grants restricted access, which does

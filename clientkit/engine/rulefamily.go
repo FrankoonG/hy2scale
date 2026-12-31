@@ -6,8 +6,8 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
+	"github.com/FrankoonG/hy2scale/core/policy"
 )
 
 // ErrNoFamily: the exit a flow is sent to has no way out in the family of

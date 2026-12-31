@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
-	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 )
 
 func validateMemberTerminals(rules []policy.Rule, fallback *policy.Terminal) error {

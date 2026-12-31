@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/msess"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
-	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 )
 
 // Flow is one connection of this device handed to the engine.

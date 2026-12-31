@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/clientkit/client/datagram"
 	"github.com/FrankoonG/hy2scale/clientkit/dnssrv"
 	"github.com/FrankoonG/hy2scale/clientkit/engine"
 	"github.com/FrankoonG/hy2scale/clientkit/netstack"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/clientkit/platform"
+	"github.com/FrankoonG/hy2scale/core/policy"
 )
 
 // handler serves the flows of one capture session.
@@ -80,6 +80,15 @@ func isDNS(dst netip.AddrPort) bool {
 	return dst.Port() == 53 && (a == DNSAddr4 || a == DNSAddr6)
 }
 
+// refused reports a flow that must not be dialed on: one to the client's
+// own addresses, which answer DNS only (programs try DNS over TLS at the
+// system's resolver), or one of the client's own connections come back.
+// Dialed on, either could return through the capture again and again until
+// the system has no port left.
+func (h *handler) refused(network string, src, dst netip.AddrPort) bool {
+	return ownAddr(dst.Addr()) || h.client.sentBack(network, src, dst)
+}
+
 func (h *handler) HandleTCP(src, dst netip.AddrPort, conn *netstack.TCPConn) {
 	if !h.begin() {
 		conn.Close()
@@ -89,6 +98,10 @@ func (h *handler) HandleTCP(src, dst netip.AddrPort, conn *netstack.TCPConn) {
 	defer closeOnCancel(h.ctx, conn)()
 	if isDNS(dst) {
 		h.dns.ServeTCP(h.ctx, conn)
+		return
+	}
+	if h.refused("tcp", src, dst) {
+		conn.Reset()
 		return
 	}
 	if manager := h.client.overlay.Load(); manager != nil && manager.ClaimsDestination(dst.Addr()) {
@@ -225,6 +238,11 @@ func (h *handler) HandleUDP(src, dst netip.AddrPort, conn net.Conn) {
 		h.dns.ServeUDP(h.ctx, conn)
 		return
 	}
+	if h.refused("udp", src, dst) {
+		conn.Close()
+		h.stack.Unreachable(src, dst, 17)
+		return
+	}
 	if manager := h.client.overlay.Load(); manager != nil && manager.ClaimsDestination(dst.Addr()) {
 		conn.Close()
 		h.stack.Unreachable(src, dst, 17)
@@ -284,7 +302,7 @@ func (h *handler) HandleEcho(e *netstack.Echo) {
 		return
 	}
 	defer h.active.Done()
-	if e.Dst == DNSAddr4 || e.Dst == DNSAddr6 || e.Dst == TunAddr4 || e.Dst == TunAddr6 {
+	if ownAddr(e.Dst) {
 		e.Reply(nil)
 		return
 	}

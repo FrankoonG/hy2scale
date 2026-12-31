@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"path/filepath"
 
-	"github.com/FrankoonG/hy2scale/core/geoip"
 	"github.com/FrankoonG/hy2scale/clientkit/geostore"
+	"github.com/FrankoonG/hy2scale/core/geoip"
 )
 
 // GeoDir is the GeoIP databases' directory, next to the configuration.

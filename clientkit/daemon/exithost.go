@@ -4,8 +4,8 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/clientkit/platform"
+	"github.com/FrankoonG/hy2scale/core/mesh"
 )
 
 // exitHostSource gives core, as a member exit, the host's networks to

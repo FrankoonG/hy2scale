@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/clientkit/api"
+	"github.com/FrankoonG/hy2scale/core/mesh"
 )
 
 // PublicIP finds this device's public IPv4 and IPv6 addresses as seen when

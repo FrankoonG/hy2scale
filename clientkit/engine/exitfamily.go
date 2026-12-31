@@ -6,8 +6,8 @@ import (
 	"net/netip"
 	"strings"
 
-	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
+	"github.com/FrankoonG/hy2scale/core/proto"
 )
 
 // Families: the address families a way out carries.

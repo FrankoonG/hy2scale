@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -94,6 +95,32 @@ func (c *Client) ownSource(a netip.Addr) bool {
 	}
 	addrs := c.tunAddrs.Load()
 	return addrs != nil && slices.Contains(*addrs, a)
+}
+
+// ownAddr: a is one of the addresses the client itself answers at.
+func ownAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a == DNSAddr4 || a == DNSAddr6 || a == TunAddr4 || a == TunAddr6
+}
+
+// sentBack reports a connection this very program opened on the uplink and
+// the system routed into the capture all the same: Windows ignores the
+// interface a socket is bound to while the uplink forwards packets (a
+// shared connection, a router, virtual machines). Such a flow has the
+// uplink's address as its source, so only those are looked up.
+func (c *Client) sentBack(network string, src, dst netip.AddrPort) bool {
+	finder, ok := c.plat.(platform.ProcessFinder)
+	if !ok || c.ownSource(src.Addr()) {
+		return false
+	}
+	process, found := finder.FindProcess(network, src, dst)
+	if !found || process.PID != os.Getpid() {
+		return false
+	}
+	if last := c.sentBackLog.Load(); time.Now().Unix()-last >= 60 && c.sentBackLog.CompareAndSwap(last, time.Now().Unix()) {
+		c.logf("%s %s: a direct connection came back through the capture and was refused (is IP forwarding on at the uplink?)", network, dst)
+	}
+	return true
 }
 
 func (c *Client) findFlowProcess(id uint64, network string, local, remote netip.AddrPort) {

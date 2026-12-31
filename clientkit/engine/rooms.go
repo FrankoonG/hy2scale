@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/core/proto"
 	"github.com/FrankoonG/hy2scale/core/punch"
-	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 )
 
 // RoomProvider gives the client-network rooms on the node tree. It is a

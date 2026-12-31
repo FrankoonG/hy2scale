@@ -25,15 +25,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/mesh"
-	"github.com/FrankoonG/hy2scale/core/node"
-	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/clientkit/api"
 	"github.com/FrankoonG/hy2scale/clientkit/capture"
 	"github.com/FrankoonG/hy2scale/clientkit/client"
 	"github.com/FrankoonG/hy2scale/clientkit/engine"
 	"github.com/FrankoonG/hy2scale/clientkit/geostore"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
+	"github.com/FrankoonG/hy2scale/core/mesh"
+	"github.com/FrankoonG/hy2scale/core/node"
+	"github.com/FrankoonG/hy2scale/core/policy"
 	"go.yaml.in/yaml/v3"
 )
 

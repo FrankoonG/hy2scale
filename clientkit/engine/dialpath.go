@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/clientkit/overlay"
+	"github.com/FrankoonG/hy2scale/core/policy"
 )
 
 // DialPath dials target ("host:port") out of the exit at path ("G1",

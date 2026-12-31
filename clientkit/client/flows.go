@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/clientkit/platform"
+	"github.com/FrankoonG/hy2scale/core/policy"
 )
 
 // Flow actions.

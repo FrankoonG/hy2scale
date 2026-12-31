@@ -8,10 +8,10 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	"github.com/FrankoonG/hy2scale/core/exitdns"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
-	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 )
 
 // The exit mode's DNS, when no remote DNS is set, is answered by the exit

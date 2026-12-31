@@ -30,9 +30,9 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/FrankoonG/hy2scale/core/node"
 	"github.com/FrankoonG/hy2scale/clientkit/client"
 	"github.com/FrankoonG/hy2scale/clientkit/engine"
+	"github.com/FrankoonG/hy2scale/core/node"
 )
 
 // Status is the daemon's state at a glance.

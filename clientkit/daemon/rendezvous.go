@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/clientkit/geostore"
 	"github.com/FrankoonG/hy2scale/core/mesh"
 	"github.com/FrankoonG/hy2scale/core/publist"
-	"github.com/FrankoonG/hy2scale/clientkit/geostore"
 )
 
 var errRendezvousUnavailable = errors.New("public rendezvous configuration unavailable")

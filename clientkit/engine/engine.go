@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 	coreclient "github.com/FrankoonG/hy2scale/core/client"
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/geoip"
@@ -35,7 +36,6 @@ import (
 	"github.com/FrankoonG/hy2scale/core/punch/portmap"
 	"github.com/FrankoonG/hy2scale/core/udphop"
 	hyclient "github.com/apernet/hysteria/core/v2/client"
-	"github.com/FrankoonG/hy2scale/clientkit/overlay"
 )
 
 // Control is a socket control function (net.Dialer.Control).
