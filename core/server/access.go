@@ -252,6 +252,11 @@ func (o *outbound) serveHello(authID, peerAddr string, g Grant, c net.Conn) {
 // are added as a tag when every node on the chain understands it.
 func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, error) {
 	full := g.Mode == proto.ModeFull
+	if strings.Contains(chain, proto.BridgeTag) || strings.Contains(target, proto.BridgeTag) {
+		// (taken off before this; nodes further away would take it off too,
+		// and serve another address than the one checked here)
+		return "", fmt.Errorf("a bridge tag: %w", ErrAccessRefused)
+	}
 	hops := strings.Split(chain, "/")
 	parts := make([]string, len(hops))
 	for i, h := range hops {
