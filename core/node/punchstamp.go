@@ -2,7 +2,6 @@ package node
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -77,12 +76,15 @@ func (n *Node) stampPunchVia(stream net.Conn, chain string) net.Conn {
 		stream.Close()
 		return nil
 	}
-	// what this node cannot read (all of), an older or a later version's
-	// request, goes on as it is, except to a target that takes stamps: that
-	// one gets what this node read
-	if err == nil && (!extra || h.Takes) {
-		if h.Stamp(&m) || extra {
-			out, _ := json.Marshal(m)
+	// what this node cannot read goes on as it is (an older target reads no
+	// stamp). Fields of a later version pass beside the stamps, except to a
+	// target that takes them: it gets what this node read
+	if err == nil {
+		if changed := h.Stamp(&m); changed || h.Takes && extra != nil {
+			if h.Takes {
+				extra = nil
+			}
+			out, _ := punch.EncodeWith(m, extra)
 			line = append(out, '\n')
 		}
 		if m.Op == "punch" && m.Birthday {

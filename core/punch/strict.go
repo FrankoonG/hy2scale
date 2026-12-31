@@ -21,42 +21,63 @@ func DecodeStrict(data []byte, v any) error {
 	return err
 }
 
-// DecodeKnown is DecodeStrict; extra tells there were fields left out. A hop
-// that vouches for a request sends the struct on, without them.
-func DecodeKnown(data []byte, v any) (extra bool, err error) {
+// DecodeKnown is DecodeStrict that returns the fields left out (nil: none).
+func DecodeKnown(data []byte, v any) (extra map[string]json.RawMessage, err error) {
 	names := strictNames(reflect.TypeOf(v).Elem())
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return false, errors.New("punch: not a JSON object")
+		return nil, errors.New("punch: not a JSON object")
 	}
 	seen := make(map[string]bool)
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		key, _ := token.(string)
 		if seen[key] {
-			return false, errors.New("punch: repeated field")
+			return nil, errors.New("punch: repeated field")
 		}
 		seen[key] = true
 		if !names[key] {
 			for name := range names {
 				if strings.EqualFold(name, key) {
-					return false, errors.New("punch: misspelt field")
+					return nil, errors.New("punch: misspelt field")
 				}
 			}
-			extra = true
 		}
-		var skip json.RawMessage
-		if err := decoder.Decode(&skip); err != nil {
-			return false, err
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if !names[key] {
+			if extra == nil {
+				extra = make(map[string]json.RawMessage)
+			}
+			extra[key] = value
 		}
 	}
 	if _, err := decoder.Token(); err != nil {
-		return false, err
+		return nil, err
 	}
 	return extra, json.Unmarshal(data, v)
+}
+
+// EncodeWith encodes v (a struct) with the fields DecodeKnown left out beside
+// its own: what a hop sends on that rewrote v for a node that may know them.
+func EncodeWith(v any, extra map[string]json.RawMessage) ([]byte, error) {
+	out, err := json.Marshal(v)
+	if err != nil || len(extra) == 0 {
+		return out, err
+	}
+	rest, err := json.Marshal(extra)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 2 { // {}
+		return rest, nil
+	}
+	return append(append(out[:len(out)-1], ','), rest[1:]...), nil
 }
 
 var strictCache sync.Map // reflect.Type -> map[string]bool
