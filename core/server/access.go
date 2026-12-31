@@ -241,19 +241,9 @@ func (o *outbound) accessVia(peerAddr, chain, target string, g Grant) (string, e
 			}
 			continue
 		}
-		prefix := strings.Join(parts[:i], "/")
-		if !o.ex.Authorised(parts[:i+1]) {
-			return "", fmt.Errorf("%s is not shown here", strings.Join(parts[:i+1], "/"))
-		}
-		kids, ok := o.n.PeersOfCached(prefix)
-		found := false
-		for _, k := range kids {
-			if ok && k.Name == p {
-				found = true
-				break
-			}
-		}
-		if !found {
+		// (NodeInfoAt also finds what a node reached over several paths has
+		// under its own name)
+		if _, found := o.ex.NodeInfoAt(parts[:i+1]); !found || !o.ex.Authorised(parts[:i+1]) {
 			return "", fmt.Errorf("%s is not shown here", strings.Join(parts[:i+1], "/"))
 		}
 	}
