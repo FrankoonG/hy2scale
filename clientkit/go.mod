@@ -3,7 +3,7 @@ module github.com/FrankoonG/hy2scale/clientkit
 go 1.27.0
 
 require (
-	github.com/FrankoonG/hy2scale/core v0.0.0-20261231053445-1e29e5a8850f
+	github.com/FrankoonG/hy2scale/core v0.0.0-20261231094720-c88f6a9894d8
 	github.com/apernet/hysteria/core/v2 v2.14.0
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1
 	go.yaml.in/yaml/v3 v3.0.5
