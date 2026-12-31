@@ -1609,6 +1609,7 @@ func (a *App) newHy2Server(ctx context.Context, conn net.PacketConn, cert tls.Ce
 		MaxStreams: a.store.Get().ServerMaxStreams,
 		Users:      &nodeOutbound{app: a, node: a.node, ctx: ctx},
 		LocalTCP:   a.relayLocalTCP,
+		LocalUDP:   a.relayLocalUDP,
 		Access:     accessGrants{a},
 		MaxChain:   func() int { return a.tree.Limits().MaxDepth },
 		WrapAPI: func(c net.Conn, authID string) net.Conn {
@@ -2618,7 +2619,11 @@ func (o *nodeOutbound) UDP(_ context.Context, authID, peerAddr, reqAddr string) 
 	} else {
 		rt := o.app.hy2Route(authID, peerAddr, nw, t.addr)
 		rt.network = "udp" // an echo flow is matched as icmp, carried as datagrams
-		c, err = rt.dial(ctx)
+		if t.echo {
+			c, err = rt.dial(ctx)
+		} else {
+			c, err = rt.dialUDP(ctx, false)
+		}
 	}
 	if err != nil {
 		af.End(err)

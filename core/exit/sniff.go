@@ -68,7 +68,11 @@ func sniffName(dst string, peeked []byte) string {
 	if err != nil || net.ParseIP(host) == nil {
 		return ""
 	}
-	name := sniff.Host(peeked)
+	return usableName(sniff.Host(peeked))
+}
+
+// usableName: name as it is dialled, "" when it may not replace an IP.
+func usableName(name string) string {
 	if !sniff.Usable(name) {
 		return ""
 	}
@@ -82,16 +86,16 @@ func sniffName(dst string, peeked []byte) string {
 // sniffed: a client asking for one means that address — a name in its hello
 // would be resolved elsewhere (at an exit: to a public address), sending a
 // LAN request somewhere else entirely, possibly in a loop back here.
-func WantSniff(dst string) bool {
+func WantSniff(dst string) bool { return publicIP(dst) && !sniffMisses.skip(dst) }
+
+// publicIP: dst ("host:port") is an IP that is not internal.
+func publicIP(dst string) bool {
 	host, _, err := net.SplitHostPort(dst)
 	if err != nil {
 		return false
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || (internalIP(ip) && !sniffPublic(ip)) {
-		return false
-	}
-	return !sniffMisses.skip(dst)
+	return ip != nil && (!internalIP(ip) || sniffPublic(ip))
 }
 
 var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
@@ -156,11 +160,18 @@ func (e *Engine) DialSniffed(ctx context.Context, route RouteFunc, here func(con
 
 func (e *Engine) dialSniffed(ctx context.Context, route RouteFunc, here func(context.Context, string) (net.Conn, error),
 	dst string, peeked []byte, waited, localClient bool) (net.Conn, error) {
-	if here == nil {
-		here = func(ctx context.Context, addr string) (net.Conn, error) { return e.dialLocal(ctx, "tcp", addr) }
-	}
 	name := sniffName(dst, peeked)
 	sniffMisses.note(dst, name != "", waited)
+	return e.dialNamed(ctx, "tcp", route, here, dst, name, localClient)
+}
+
+// dialNamed dials a flow to the IP destination dst whose client named the
+// usable host name ("" = none).
+func (e *Engine) dialNamed(ctx context.Context, network string, route RouteFunc, here func(context.Context, string) (net.Conn, error),
+	dst, name string, localClient bool) (net.Conn, error) {
+	if here == nil {
+		here = func(ctx context.Context, addr string) (net.Conn, error) { return e.dialLocal(ctx, network, addr) }
+	}
 	if name != "" {
 		audit.FromContext(ctx).SetDstHost(name)
 	}
@@ -180,13 +191,12 @@ func (e *Engine) dialSniffed(ctx context.Context, route RouteFunc, here func(con
 			return nil, err
 		}
 	}
-	via := rt.Exit
 	switch {
-	case via != "":
+	case rt.Exit != "":
 		if target != dst {
-			debugLog("[sniff] %s → %s via %s", dst, target, via)
+			debugLog("[sniff] %s → %s via %s", dst, target, rt.Exit)
 		}
-		return e.dialExitWithPaths(withRoute(ctx, rt), via, rt.Paths, rt.Mode, target)
+		return e.Dial(ctx, rt, network, target)
 	case localClient:
 		return here(ctx, dst)
 	case target == dst:

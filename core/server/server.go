@@ -59,6 +59,8 @@ type Config struct {
 	// LocalTCP dials a plain target of a node's stream from this node
 	// (nil: through the exit engine with host-name recovery).
 	LocalTCP func(ctx context.Context, addr string, bridged bool) (net.Conn, error)
+	// LocalUDP is LocalTCP for a datagram flow to a public IP.
+	LocalUDP func(ctx context.Context, addr string) (net.Conn, error)
 	// Access grants node access by user (access.go); nil: none.
 	Access Access
 	// MaxChain bounds the via chains of node access (nil: 5).
@@ -290,6 +292,15 @@ func LocalTCP(ctx context.Context, ex *exit.Engine, addr string, bridged bool) (
 	return here(ctx, addr)
 }
 
+// LocalUDP is the default dial of a node's datagram flow to a public IP: the
+// host a QUIC client names is resolved here.
+func LocalUDP(ctx context.Context, ex *exit.Engine, addr string) (net.Conn, error) {
+	return exit.NewDeferredUDP(ctx, func(ctx context.Context, name string) (net.Conn, error) {
+		none := func(string) (exit.Route, error) { return exit.Route{}, nil }
+		return ex.DialSniffedUDP(ctx, none, ex.DialLocalUDP, addr, name, false)
+	}), nil
+}
+
 func (o *outbound) UDP(info *hyserver.RequestInfo, reqAddr string) (hyserver.UDPConn, error) {
 	authID, peerAddr := requester(info)
 	if strings.HasPrefix(authID, UserPrefix) {
@@ -334,7 +345,17 @@ func (o *outbound) UDP(info *hyserver.RequestInfo, reqAddr string) (hyserver.UDP
 	af := o.n.BeginRelay(src, nw, base)
 	pctx := policy.WithSource(o.ctx, policy.Source{Kind: policy.KindRelay, Node: authID, Addr: peerAddr})
 	pctx = proto.ContextEcho(pctx, echo)
-	conn, err := o.ex.DialLocalUDP(proto.ContextEgress(audit.NewContext(exit.WithRestrict(pctx, r), af), sel), exit.RewriteLocalAddr(base))
+	pctx = proto.ContextEgress(audit.NewContext(exit.WithRestrict(pctx, r), af), sel)
+	var conn net.Conn
+	var err error
+	switch {
+	case echo || sel != "" || !exit.WantSniffUDP(base):
+		conn, err = o.ex.DialLocalUDP(pctx, exit.RewriteLocalAddr(base))
+	case o.cfg.LocalUDP != nil:
+		conn, err = o.cfg.LocalUDP(pctx, base)
+	default:
+		conn, err = LocalUDP(pctx, o.ex, base)
+	}
 	if err != nil {
 		af.End(err)
 		return nil, err

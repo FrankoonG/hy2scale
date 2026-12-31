@@ -392,6 +392,7 @@ type udpFlow struct {
 	mu     sync.Mutex
 	remote net.Conn
 	queue  [][]byte
+	queued chan struct{} // a datagram was queued (hostName)
 	closed bool
 	dead   bool // denied or failed: datagrams are dropped until idle
 	// dns: answer locally instead of dialling
@@ -413,10 +414,43 @@ func (f *udpFlow) send(b []byte) {
 	r := f.remote
 	if r == nil && !f.closed && !f.dead && len(f.queue) < udpQueue {
 		f.queue = append(f.queue, append([]byte(nil), b...))
+		select {
+		case f.queued <- struct{}{}:
+		default:
+		}
 	}
 	f.mu.Unlock()
 	if r != nil {
 		r.Write(b)
+	}
+}
+
+// hostName waits for the queued datagrams to name the host (a QUIC hello),
+// or to show that they will not.
+func (f *udpFlow) hostName(ctx context.Context) string {
+	var hello sniff.QUIC
+	window := time.NewTimer(sniffWindow)
+	defer window.Stop()
+	for seen := 0; ; {
+		f.mu.Lock()
+		q, closed := f.queue, f.closed
+		f.mu.Unlock()
+		done := closed
+		for ; seen < len(q) && !done; seen++ {
+			done = hello.Add(q[seen])
+		}
+		if !done {
+			select {
+			case <-f.queued:
+				continue
+			case <-window.C:
+			case <-ctx.Done():
+			}
+		}
+		if name := hello.Host(); sniff.Usable(name) {
+			return strings.TrimSuffix(strings.ToLower(name), ".")
+		}
+		return ""
 	}
 }
 
@@ -518,7 +552,7 @@ func (m *Manager) serveUDP(ln *net.UDPConn, use portUse) {
 				debugf("[capture] UDP %s → %s: reply socket: %v", src, dst, err)
 				continue
 			}
-			f = &udpFlow{key: key, client: src, dst: dst, idle: udpIdle, local: local}
+			f = &udpFlow{key: key, client: src, dst: dst, idle: udpIdle, local: local, queued: make(chan struct{}, 1)}
 			if dst.Port == 53 || use.dns {
 				f.idle = udpDNSIdle
 			}
@@ -584,6 +618,13 @@ func (m *Manager) startUDPFlow(f *udpFlow, use portUse, done func()) {
 		}
 		ctx, cancel := context.WithCancel(m.ctx)
 		defer cancel()
+		pc.Sniff = func(ctx context.Context) string {
+			name := f.hostName(ctx)
+			if name != "" {
+				f.af.SetDstHost(name)
+			}
+			return name
+		}
 		remote, _, err := h.rt.DialUDP(audit.NewContext(ctx, f.af), pc, policy.Direct)
 		if err != nil {
 			// denied or failed: keep the flow (dropping) until it idles out

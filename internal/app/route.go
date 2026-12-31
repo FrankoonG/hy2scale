@@ -13,6 +13,7 @@ import (
 	"github.com/FrankoonG/hy2scale/core/exit"
 	"github.com/FrankoonG/hy2scale/core/policy"
 	"github.com/FrankoonG/hy2scale/core/proto"
+	"github.com/FrankoonG/hy2scale/core/server"
 	"github.com/FrankoonG/hy2scale/core/sockmark"
 )
 
@@ -335,9 +336,9 @@ func (r *routed) routeFunc(ctx context.Context) exit.RouteFunc {
 func (r *routed) here(ctx context.Context, addr string) (net.Conn, error) {
 	ctx = policy.WithDecided(ctx)
 	if r.done && r.d.Terminal.Type == policy.TermIface {
-		return r.a.dialIface(ctx, r.d.Terminal, "tcp", rewriteLocalAddr(addr))
+		return r.a.dialIface(ctx, r.d.Terminal, r.network, rewriteLocalAddr(addr))
 	}
-	return r.a.dialDirect(ctx, "tcp", rewriteLocalAddr(addr))
+	return r.a.dialDirect(ctx, r.network, rewriteLocalAddr(addr))
 }
 
 // dialIface executes an iface terminal.
@@ -363,9 +364,28 @@ func (a *App) dialRoutedTCP(ctx context.Context, sel exitSel, src flowSrc, addr 
 }
 
 // dialRoutedUDP is the UDP counterpart of dialRoutedTCP: one connected
-// datagram flow to addr.
+// datagram flow to addr. A flow to a public IP is dialled with its first
+// datagrams, by the host name a QUIC client gives in them; its errors come
+// from the first Write or Read then.
 func (a *App) dialRoutedUDP(ctx context.Context, sel exitSel, src flowSrc, addr string) (net.Conn, error) {
-	return a.route(sel, src, "udp", addr).dial(ctx)
+	return a.route(sel, src, "udp", addr).dialUDP(ctx, loopbackHost(src.addr))
+}
+
+// dialUDP is dial for datagrams a client sends (localClient: from this
+// host).
+func (r *routed) dialUDP(ctx context.Context, localClient bool) (net.Conn, error) {
+	if !exit.WantSniffUDP(r.addr) {
+		return r.dial(ctx)
+	}
+	return exit.NewDeferredUDP(ctx, func(ctx context.Context, name string) (net.Conn, error) {
+		ctx = policy.WithDecided(ctx)
+		return r.a.exit.DialSniffedUDP(ctx, r.routeFunc(ctx), r.here, r.addr, name, localClient)
+	}), nil
+}
+
+func loopbackHost(addr string) bool {
+	ap, err := netip.ParseAddrPort(addr)
+	return err == nil && ap.Addr().Unmap().IsLoopback()
 }
 
 // dialSniffedTCP dials a flow to the IP destination dst whose client sent
@@ -447,6 +467,14 @@ func (a *App) relayLocalTCP(ctx context.Context, addr string, bridged bool) (net
 		}), nil
 	}
 	return r.dial(ctx)
+}
+
+// relayLocalUDP is relayLocalTCP for a datagram flow to a public IP.
+func (a *App) relayLocalUDP(ctx context.Context, addr string) (net.Conn, error) {
+	if policy.Decided(ctx) || a.pol.Program().Direct() == "" {
+		return server.LocalUDP(ctx, a.exit, addr)
+	}
+	return a.route(exitSel{}, a.relaySrc(ctx), "udp", addr).dialUDP(ctx, false)
 }
 
 // relayPlainTCP: the pre-policy plain-target dial (core/server.LocalTCP).

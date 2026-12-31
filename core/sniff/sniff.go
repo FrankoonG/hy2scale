@@ -174,7 +174,12 @@ func tlsSNI(p []byte) string {
 		// we have.
 		recLen = len(p) - 5
 	}
-	body := p[5 : 5+recLen]
+	return clientHelloSNI(p[5 : 5+recLen])
+}
+
+// clientHelloSNI is tlsSNI for the handshake message alone (from its type
+// byte on), which may be cut short.
+func clientHelloSNI(body []byte) string {
 	if len(body) < 38 || body[0] != 0x01 {
 		return ""
 	}

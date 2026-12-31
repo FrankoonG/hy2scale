@@ -533,7 +533,9 @@ func installUDPForwarder(s *stack.Stack, a *App, cfg WireGuardConfig) {
 						break
 					}
 					refresh()
-					remote.Write(buf[:n])
+					if _, e := remote.Write(buf[:n]); e != nil {
+						break // the flow's next datagram starts it anew
+					}
 				}
 				done <- struct{}{}
 			}()
@@ -546,6 +548,7 @@ func installUDPForwarder(s *stack.Stack, a *App, cfg WireGuardConfig) {
 				refresh()
 				udpConn.Write(buf[:n])
 			}
+			udpConn.Close()
 			<-done
 		}()
 	})
