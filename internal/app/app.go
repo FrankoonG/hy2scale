@@ -2144,6 +2144,7 @@ func (a *App) connectAt(ctx context.Context, cl ClientEntry, dialAddr string) er
 
 func (a *App) serveProxy(ctx context.Context, ln net.Listener, pc ProxyConfig) {
 	go func() { <-ctx.Done(); ln.Close() }()
+	udp := newSocksUDP(ctx, a, &pc)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -2164,18 +2165,26 @@ func (a *App) serveProxy(ctx context.Context, ln net.Listener, pc ProxyConfig) {
 			}
 			go a.handleSS(c, method)
 		default:
-			go a.handleSOCKS5(c, &pc)
+			go a.handleSOCKS5(c, &pc, udp)
 		}
 	}
 }
 
-func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig) {
+func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig, udp *socksUDP) {
 	defer conn.Close()
 	buf := make([]byte, 512)
+	// read returns the next n bytes: a client may send its greeting, its
+	// credentials and its request in any number of segments
+	read := func(n int) []byte {
+		if _, err := io.ReadFull(conn, buf[:n]); err != nil {
+			return nil
+		}
+		return buf[:n]
+	}
 
-	// SOCKS5 greeting
-	n, _ := conn.Read(buf)
-	if n < 2 || buf[0] != 0x05 {
+	// SOCKS5 greeting: {ver=0x05, nmethods, methods}
+	b := read(2)
+	if b == nil || b[0] != 0x05 || read(int(b[1])) == nil {
 		return
 	}
 
@@ -2190,23 +2199,19 @@ func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig) {
 		conn.Write([]byte{0x05, 0x02})
 
 		// Read auth: {ver=0x01, ulen, username, plen, password}
-		n, _ = conn.Read(buf)
-		if n < 3 || buf[0] != 0x01 {
+		if b = read(2); b == nil || b[0] != 0x01 {
 			conn.Write([]byte{0x01, 0x01}) // auth failed
 			return
 		}
-		ulen := int(buf[1])
-		if n < 2+ulen+1 {
-			conn.Write([]byte{0x01, 0x01})
+		ulen := int(b[1])
+		if b = read(ulen + 1); b == nil {
 			return
 		}
-		username := string(buf[2 : 2+ulen])
-		plen := int(buf[2+ulen])
-		if n < 3+ulen+plen {
-			conn.Write([]byte{0x01, 0x01})
+		username, plen := string(b[:ulen]), int(b[ulen])
+		if b = read(plen); b == nil {
 			return
 		}
-		password := string(buf[3+ulen : 3+ulen+plen])
+		password := string(b)
 
 		var err error
 		user, userRow, err = a.LookupUser(username, password, "socks5")
@@ -2228,25 +2233,30 @@ func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig) {
 		conn.Write([]byte{0x05, 0x00})
 	}
 
-	// SOCKS5 request
-	n, _ = conn.Read(buf)
-	if n < 7 || buf[1] != 0x01 {
-		conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	// SOCKS5 request: {ver, command, reserved, address}
+	if b = read(3); b == nil {
 		return
 	}
-	var addr string
-	switch buf[3] {
-	case 0x01:
-		addr = fmt.Sprintf("%d.%d.%d.%d:%d", buf[4], buf[5], buf[6], buf[7], int(buf[8])<<8|int(buf[9]))
-	case 0x03:
-		dl := int(buf[4])
-		addr = fmt.Sprintf("%s:%d", buf[5:5+dl], int(buf[5+dl])<<8|int(buf[5+dl+1]))
-	case 0x04:
-		addr = fmt.Sprintf("[%s]:%d", net.IP(buf[4:20]), int(buf[20])<<8|int(buf[21]))
-	default:
+	command := b[1]
+	host, port, _, err := readSocksAddr(conn)
+	if err != nil {
 		conn.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
+	switch command {
+	case 0x01: // CONNECT
+	case 0x03: // UDP ASSOCIATE
+		if pc.TLSCert == "" {
+			udp.serve(conn, user, userRow)
+			return
+		}
+		// the datagrams would go in the clear beside a TLS connection
+		fallthrough
+	default:
+		conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 
 	// Route: a listener selection overrides the user's
 	username := ""
@@ -2266,7 +2276,6 @@ func (a *App) handleSOCKS5(conn net.Conn, pc *ProxyConfig) {
 	// host name from it (sniff_override.go), then dial. A failed dial can no
 	// longer be reported and just closes the connection.
 	var remote net.Conn
-	var err error
 	if wantSniff(addr) {
 		conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		peeked, waited := peekHello(conn, nil)

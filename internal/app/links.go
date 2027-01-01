@@ -190,8 +190,8 @@ type Endpoint struct {
 	Port   int    `json:"port"`
 	Ports  string `json:"ports,omitempty"`  // hy2 port hopping: every port of the listen spec
 	Method string `json:"method,omitempty"` // ss
-	TLS    bool   `json:"tls,omitempty"`    // https proxy
-	// the server certificate (hy2, trojan, https)
+	TLS    bool   `json:"tls,omitempty"`    // https proxy, SOCKS5 over TLS
+	// the server certificate (hy2, trojan, https, SOCKS5 over TLS)
 	SNI      string   `json:"sni,omitempty"`
 	Names    []string `json:"names,omitempty"`
 	Insecure bool     `json:"insecure,omitempty"`
@@ -288,7 +288,7 @@ func (a *App) endpoints() []Endpoint {
 			continue
 		}
 		ep := Endpoint{Proto: px.Protocol, Port: p}
-		if px.Protocol == "http" && px.TLSCert != "" {
+		if px.TLSCert != "" {
 			ep.TLS = true
 			ep.setTrust(certTrustOf(a.tls.CertPath(px.TLSCert)))
 		}
@@ -395,8 +395,18 @@ func link(ep Endpoint, host, user, pw, name string) (string, []kv) {
 		}
 		return "trojan://" + uriEscape(pw) + "@" + hp + "?" + strings.Join(q, "&") + frag, ck
 	case "socks5":
-		return "socks5://" + uriEscape(user) + ":" + uriEscape(pw) + "@" + hp + frag,
-			[]kv{{"name", name}, {"type", "socks5"}, {"server", server}, {"port", ep.Port}, {"username", user}, {"password", pw}, {"udp", true}}
+		// behind TLS the node takes no datagrams: they would go in the clear
+		ck := []kv{{"name", name}, {"type", "socks5"}, {"server", server}, {"port", ep.Port}, {"username", user}, {"password", pw}, {"udp", !ep.TLS}}
+		if ep.TLS {
+			ck = append(ck, kv{"tls", true})
+			if sni := ep.sniFor(server); sni != "" {
+				ck = append(ck, kv{"sni", sni})
+			}
+			if ep.Insecure {
+				ck = append(ck, kv{"skip-cert-verify", true})
+			}
+		}
+		return "socks5://" + uriEscape(user) + ":" + uriEscape(pw) + "@" + hp + frag, ck
 	case "http":
 		ck := []kv{{"name", name}, {"type", "http"}, {"server", server}, {"port", ep.Port}, {"username", user}, {"password", pw}}
 		scheme := "http"
