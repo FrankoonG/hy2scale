@@ -543,22 +543,25 @@ func (public *publicTransport) spareLanes(active, chosen []PublicEndpoint, scope
 }
 
 // laneTurn takes one of the spare relays after the other while someone is
-// missed: quickly the first time round, slowly after that, as whoever is
+// missed: quickly the first time round, a few an hour later on, as whoever is
 // missed is mostly just off and comes back at any time. Once two sides meet,
 // each hears which relays the other uses and joins those (withHints).
 type laneTurn struct {
+	began time.Time // someone was missed first
 	from  time.Time // turns begin (zero: nobody is missed)
 	met   time.Time // nobody is missed since (zero: someone is)
 	id    string    // the relay whose turn it is
 	until time.Time
 	had   []string // those that had theirs this time round
-	slow  bool     // the first round is over
+	again bool     // the first round is over
 }
 
 const (
 	laneTurnAfter = 45 * time.Second // someone on the same relays is met long before
-	laneTurnQuick = 40 * time.Second // up to half as long again, by chance, as the next
-	laneTurnSlow  = 3 * time.Minute
+	laneTurnQuick = 50 * time.Second // up to half as long again, by chance, as the next two; the relay left closes before the next is
+	laneTurnSoon  = 3 * time.Minute  // ...for laneTurnFor
+	laneTurnLater = 10 * time.Minute
+	laneTurnFor   = time.Hour
 	laneTurnMet   = 90 * time.Second // those just met are still to tell their relays
 	laneTurnReset = time.Hour        // all there for this long: quickly again the next time
 )
@@ -570,13 +573,16 @@ func (turn *laneTurn) take(spare []PublicEndpoint, missed bool, now time.Time) [
 		if turn.from.IsZero() {
 			turn.from = now.Add(probeDelay(laneTurnAfter))
 		}
+		if turn.began.IsZero() {
+			turn.began = now
+		}
 	} else {
 		turn.from = time.Time{}
 		if turn.met.IsZero() {
 			turn.met = now
 		}
 		if now.Sub(turn.met) >= laneTurnReset {
-			turn.had, turn.slow = nil, false
+			turn.had, turn.again, turn.began = nil, false, time.Time{}
 		}
 	}
 	index := slices.IndexFunc(spare, func(endpoint PublicEndpoint) bool { return endpoint.ID == turn.id })
@@ -586,21 +592,19 @@ func (turn *laneTurn) take(spare []PublicEndpoint, missed bool, now time.Time) [
 	if !missed || now.Before(turn.from) || len(spare) == 0 {
 		return nil
 	}
-	next := func() int {
-		return slices.IndexFunc(spare, func(endpoint PublicEndpoint) bool { return !slices.Contains(turn.had, endpoint.ID) })
-	}
-	if index = next(); index < 0 {
-		turn.had, turn.slow = nil, true
-		if len(spare) > 1 {
-			turn.had = []string{turn.id} // not the same one twice
-		}
-		index = max(next(), 0)
+	index = slices.IndexFunc(spare, func(endpoint PublicEndpoint) bool { return !slices.Contains(turn.had, endpoint.ID) })
+	if index < 0 {
+		turn.had, turn.again = nil, true
+		// (not the same one twice, when there is another)
+		index = max(0, slices.IndexFunc(spare, func(endpoint PublicEndpoint) bool { return endpoint.ID != turn.id }))
 	}
 	turn.id = spare[index].ID
 	turn.had = append(turn.had, turn.id)
 	wait := laneTurnQuick
-	if turn.slow {
-		wait = laneTurnSlow
+	if now.Sub(turn.began) >= laneTurnFor {
+		wait = laneTurnLater
+	} else if turn.again {
+		wait = laneTurnSoon
 	}
 	turn.until = now.Add(probeDelay(wait))
 	return spare[index : index+1]

@@ -45,9 +45,10 @@ type SignalGroup struct {
 
 	mu     sync.Mutex
 	rooms  map[*SignalRoom]struct{}
-	hints  []laneHint // relays the other side uses, when known
-	waits  bool       // see Await
-	more   int        // spare relays taken
+	hints  []laneHint          // relays the other side uses, when known
+	kept   map[string]keptLane // see Keep
+	waits  bool                // see Await
+	more   int                 // spare relays taken
 	own    []PublicEndpoint
 	chosen []PublicEndpoint
 }
@@ -85,7 +86,8 @@ const (
 	signalSpare = 4                  // relays besides the usual ones, at most
 	signalStart = 10 * time.Minute   // whoever waits takes them this long first
 	signalStep  = time.Second        // one after the other
-	signalKeep  = 7 * 24 * time.Hour // and stays on one it was needed on
+	signalKept  = 24 * time.Hour     // and stays on one it was needed on...
+	signalKeep  = 7 * 24 * time.Hour // ...longer when needed again an hour or more later
 )
 
 // OpenSignalGroup starts a group. key ranks the relays: the two sides of a
@@ -127,26 +129,55 @@ func (group *SignalGroup) Await() {
 	group.poke()
 }
 
-// Keep stays on relay ("kind address") where the other side needed it, for
-// days: it will likely come by it again.
-func (group *SignalGroup) Keep(relay string) {
-	kind, address, ok := parseLaneToken(relay)
-	if !ok {
-		return
-	}
-	same := func(k PublicKind, a string) bool { return k == kind && a == address }
+// keptLane is the relay one of those waited for needed.
+type keptLane struct {
+	hint  laneHint
+	first time.Time
+}
+
+// Keep stays on relay ("kind address"), where who came by because it had to,
+// for a day, or days when it does so again: it will likely need it the next
+// time. One relay each, and the two needed last of all. An empty relay drops
+// who's.
+func (group *SignalGroup) Keep(who, relay string) {
 	group.mu.Lock()
 	defer group.mu.Unlock()
-	if slices.ContainsFunc(group.own, func(endpoint PublicEndpoint) bool { return same(endpoint.Kind, endpoint.Address) }) {
+	kind, address, ok := parseLaneToken(relay)
+	if !ok {
+		delete(group.kept, who)
 		return
 	}
-	hints := []laneHint{{kind: kind, address: address, seen: time.Now(), from: "signal"}}
-	for _, hint := range group.hints {
-		if !same(hint.kind, hint.address) && len(hints) < publicHintSlots {
-			hints = append(hints, hint)
-		}
+	if slices.ContainsFunc(group.own, func(endpoint PublicEndpoint) bool { return endpoint.Kind == kind && endpoint.Address == address }) {
+		return
 	}
-	group.hints = hints
+	now := time.Now()
+	lane, known := group.kept[who]
+	if !known || lane.hint.kind != kind || lane.hint.address != address {
+		lane.first = now
+	}
+	lane.hint = laneHint{kind: kind, address: address, seen: now, from: "signal"}
+	if group.kept == nil {
+		group.kept = make(map[string]keptLane)
+	}
+	group.kept[who] = lane
+}
+
+// hintsLocked: the relays to be on besides the usual, newest first.
+func (group *SignalGroup) hintsLocked(now time.Time) []laneHint {
+	hints := slices.Clone(group.hints)
+	for who, lane := range group.kept {
+		keep := signalKept
+		if lane.hint.seen.Sub(lane.first) >= time.Hour {
+			keep = signalKeep
+		}
+		if now.Sub(lane.hint.seen) > keep {
+			delete(group.kept, who)
+			continue
+		}
+		hints = append(hints, lane.hint)
+	}
+	slices.SortStableFunc(hints, func(a, b laneHint) int { return b.seen.Compare(a.seen) })
+	return hints
 }
 
 // Open opens a room. tag is this side's address in it (zero: a random one
@@ -248,10 +279,7 @@ func (group *SignalGroup) run() {
 func (group *SignalGroup) reconcile(now time.Time) {
 	public := group.manager.publicLanes.Load()
 	group.mu.Lock()
-	if group.waits {
-		group.hints = slices.DeleteFunc(slices.Clone(group.hints), func(hint laneHint) bool { return now.Sub(hint.seen) > signalKeep })
-	}
-	hints := group.hints
+	hints := group.hintsLocked(now)
 	rooms := make([]*SignalRoom, 0, len(group.rooms))
 	for room := range group.rooms {
 		rooms = append(rooms, room)
@@ -280,7 +308,7 @@ func (group *SignalGroup) spare(relays []PublicEndpoint, now time.Time) []Public
 	if group.waits {
 		if group.until.IsZero() {
 			group.until = now.Add(probeDelay(signalStart))
-			group.turn.slow = true
+			group.turn.again, group.turn.began = true, now
 		}
 		all := 0
 		if now.Before(group.until) {

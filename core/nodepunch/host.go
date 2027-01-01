@@ -107,6 +107,9 @@ func (host *Host) SetUsers(users []User) (left int) {
 	}
 	for user, seat := range host.seats {
 		if !slices.Contains(users, user) {
+			if !slices.ContainsFunc(users, func(other User) bool { return other.ID == user.ID }) {
+				host.group.Keep(user.ID, "")
+			}
 			seat.close()
 			delete(host.seats, user)
 		}
@@ -384,7 +387,7 @@ func (s *seat) serve(open *seatSession, sender mesh.Tag, asked request, now time
 		s.requests[asked.Msg.Nonce] = known
 		// the client asks where both usually are first: it came by another
 		// relay because it had to
-		s.group.Keep(open.relay)
+		s.group.Keep(s.user.ID, open.relay)
 		go func() {
 			defer close(known.done)
 			known.reply = s.host.config.Answer(s.ctx, s.user.ID, cleaned(asked.Msg))
