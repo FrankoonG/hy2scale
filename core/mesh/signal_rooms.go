@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -34,15 +33,22 @@ type SignalFrame struct {
 type SignalGroup struct {
 	manager *Manager
 	rank    RendezvousScope
-	hints   []laneHint // the relays the other side uses, when known
 	ctx     context.Context
 	stop    context.CancelFunc
 	done    chan struct{}
 	wake    chan struct{}
-	wide    atomic.Bool // see Widen
+
+	// of run
+	until time.Time // see Await: several spare relays are taken until then
+	step  time.Time // then one more or less may be taken again
+	turn  laneTurn
 
 	mu     sync.Mutex
 	rooms  map[*SignalRoom]struct{}
+	hints  []laneHint // relays the other side uses, when known
+	waits  bool       // see Await
+	more   int        // spare relays taken
+	own    []PublicEndpoint
 	chosen []PublicEndpoint
 }
 
@@ -75,6 +81,11 @@ const (
 	signalDecoyRank = 5
 	signalQueue     = 64
 	signalEvery     = 2 * time.Second
+
+	signalSpare = 4                  // relays besides the usual ones, at most
+	signalStart = 10 * time.Minute   // whoever waits takes them this long first
+	signalStep  = time.Second        // one after the other
+	signalKeep  = 7 * 24 * time.Hour // and stays on one it was needed on
 )
 
 // OpenSignalGroup starts a group. key ranks the relays: the two sides of a
@@ -96,12 +107,46 @@ func (manager *Manager) OpenSignalGroup(key [32]byte, relays []string) *SignalGr
 	return group
 }
 
-// Widen has the group take every relay it can use from now on, not two of
-// them: the other side may reach none of those (see chooseLanes).
+// Widen has the group take one relay more, for good (up to signalSpare): the
+// other side may reach none of those it is on (see chooseLanes).
 func (group *SignalGroup) Widen() {
-	if !group.wide.Swap(true) {
-		group.poke()
+	group.mu.Lock()
+	group.more++
+	group.mu.Unlock()
+	group.poke()
+}
+
+// Await is for the side that waits, for as long as the group is open. It
+// does not know which relays the other side reaches: one relay more than the
+// usual is taken, each of the others in turn, and for the first minutes,
+// when those who were connected look for this side, several at once.
+func (group *SignalGroup) Await() {
+	group.mu.Lock()
+	group.waits = true
+	group.mu.Unlock()
+	group.poke()
+}
+
+// Keep stays on relay ("kind address") where the other side needed it, for
+// days: it will likely come by it again.
+func (group *SignalGroup) Keep(relay string) {
+	kind, address, ok := parseLaneToken(relay)
+	if !ok {
+		return
 	}
+	same := func(k PublicKind, a string) bool { return k == kind && a == address }
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if slices.ContainsFunc(group.own, func(endpoint PublicEndpoint) bool { return same(endpoint.Kind, endpoint.Address) }) {
+		return
+	}
+	hints := []laneHint{{kind: kind, address: address, seen: time.Now(), from: "signal"}}
+	for _, hint := range group.hints {
+		if !same(hint.kind, hint.address) && len(hints) < publicHintSlots {
+			hints = append(hints, hint)
+		}
+	}
+	group.hints = hints
 }
 
 // Open opens a room. tag is this side's address in it (zero: a random one
@@ -140,7 +185,7 @@ func (manager *Manager) SignalRelays(key [32]byte) []string {
 		return nil
 	}
 	rank := RendezvousScope{Secret: sha256.Sum256(append([]byte(domain+"signal-rank/"), key[:]...))}
-	return laneTokens(public.chooseLanes(relayEndpoints(public.catalog), nil, rank, false, time.Now()))
+	return laneTokens(public.chooseLanes(relayEndpoints(public.catalog), nil, rank, time.Now()))
 }
 
 func laneTokens(endpoints []PublicEndpoint) []string {
@@ -203,23 +248,60 @@ func (group *SignalGroup) run() {
 func (group *SignalGroup) reconcile(now time.Time) {
 	public := group.manager.publicLanes.Load()
 	group.mu.Lock()
+	if group.waits {
+		group.hints = slices.DeleteFunc(slices.Clone(group.hints), func(hint laneHint) bool { return now.Sub(hint.seen) > signalKeep })
+	}
+	hints := group.hints
 	rooms := make([]*SignalRoom, 0, len(group.rooms))
 	for room := range group.rooms {
 		rooms = append(rooms, room)
 	}
 	group.mu.Unlock()
-	var chosen []PublicEndpoint
+	var own, chosen []PublicEndpoint
 	if public != nil && len(rooms) != 0 {
-		own := public.chooseLanes(relayEndpoints(public.catalog), nil, group.rank, group.wide.Load(), now)
-		chosen = public.withHints(own, group.hints, now)
+		active := relayEndpoints(public.catalog)
+		own = public.chooseLanes(active, nil, group.rank, now)
+		chosen = public.withHints(own, hints, now)
+		chosen = append(chosen, group.spare(public.spareLanes(active, chosen, group.rank, now), now)...)
 		public.noteUnreached(own, chosen, now)
 	}
 	group.mu.Lock()
-	group.chosen = chosen
+	group.own, group.chosen = own, chosen
 	group.mu.Unlock()
 	for _, room := range rooms {
 		room.place(public, chosen)
 	}
+}
+
+// spare: those of the spare relays the group takes as well.
+func (group *SignalGroup) spare(relays []PublicEndpoint, now time.Time) []PublicEndpoint {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.waits {
+		if group.until.IsZero() {
+			group.until = now.Add(probeDelay(signalStart))
+			group.turn.slow = true
+		}
+		all := 0
+		if now.Before(group.until) {
+			all = min(len(relays), signalSpare)
+		}
+		// one more or less at a time, not all at the same moment
+		if group.more != all && !now.Before(group.step) {
+			if group.more < all {
+				group.more++
+			} else {
+				group.more--
+			}
+			wait := probeDelay(signalStep)
+			group.step = now.Add(wait)
+			time.AfterFunc(wait, group.poke)
+		}
+		if group.more == 0 && !now.Before(group.until) {
+			return group.turn.take(relays, true, now)
+		}
+	}
+	return relays[:min(group.more, len(relays), signalSpare)]
 }
 
 func (room *SignalRoom) place(public *publicTransport, chosen []PublicEndpoint) {

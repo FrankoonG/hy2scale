@@ -117,7 +117,7 @@ type network struct {
 	discovery                           *discoveryState
 	laneHints                           map[string]laneHint // relays members announced
 	lanesInUse                          []string            // public relays this device uses for the network
-	laneSweep                           laneSweep           // when it takes all it can use (public_choice.go)
+	laneTurn                            laneTurn            // the relay it takes besides while a member is missed
 	helpRoutes                          map[memberHelpRoute]*memberHelpStream
 	helpRetry                           map[memberHelpRoute]helpRetry // member help that failed, by helper and peer (member_help.go)
 	leaveTaken                          bool                          // a member has this device's leave (leave.go)

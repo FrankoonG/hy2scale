@@ -28,7 +28,10 @@ const (
 	callSlow   = 7 * time.Second // the same relay is tried again after this long
 	callAgain  = 5 * time.Second // a request without an answer is said again in its session
 	callStarts = 6               // sessions begun for one request (the node takes 6 in a row)
-	callWide   = 4 * time.Second // without an answer, every relay that can be used is tried
+	// without an answer for this long, and up to as long again by chance,
+	// the other relays are tried as well, one after the other
+	callWide = 3 * time.Second
+	callMore = 300 * time.Millisecond // until the next, and up to twice as long again
 )
 
 // Caller signals the node of contact over public services: the Call of a
@@ -106,7 +109,7 @@ func (c *call) run(ctx context.Context) (punch.Reply, error) {
 	}()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
-	widen := time.AfterFunc(callWide, c.group.Widen)
+	widen := time.NewTimer(callWide + rand.N(callWide))
 	defer widen.Stop()
 	for {
 		relays, changed := c.room.Relays()
@@ -119,6 +122,9 @@ func (c *call) run(ctx context.Context) (punch.Reply, error) {
 			return punch.Reply{}, ErrNoAnswer
 		case <-ticker.C:
 		case <-changed:
+		case <-widen.C:
+			c.group.Widen()
+			widen.Reset(callMore + rand.N(2*callMore))
 		case frame, ok := <-frames:
 			if !ok {
 				frames = nil // ctx is done

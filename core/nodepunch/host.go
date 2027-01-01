@@ -117,7 +117,7 @@ func (host *Host) SetUsers(users []User) (left int) {
 	}
 	if host.group == nil {
 		host.group = host.config.Manager.OpenSignalGroup(groupKey(host.public()), nil)
-		host.group.Widen() // a client may reach any one of them only
+		host.group.Await()
 	}
 	for _, user := range users {
 		if host.seats[user] == nil {
@@ -190,6 +190,7 @@ func (host *Host) logf(format string, args ...any) {
 // seat is the node waiting for one user.
 type seat struct {
 	host     *Host
+	group    *mesh.SignalGroup
 	user     User
 	secret   [32]byte
 	endpoint *mesh.SessionEndpoint
@@ -237,17 +238,17 @@ func (host *Host) newSeat(user User) *seat {
 		return nil
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	s := &seat{host: host, user: user, secret: secret, endpoint: local, ctx: ctx, stop: stop,
+	s := &seat{host: host, group: host.group, user: user, secret: secret, endpoint: local, ctx: ctx, stop: stop,
 		hellos:  rate.NewLimiter(rate.Every(helloEvery), helloBurst),
 		pending: make(map[[32]byte]*seatHello), sessions: make(map[[32]byte]*seatSession), requests: make(map[string]*seatRequest)}
 	s.room = host.group.Open(secret, nodeTag(secret[:]), false)
-	go s.run(host.group)
+	go s.run()
 	return s
 }
 
 func (s *seat) close() { s.stop() }
 
-func (s *seat) run(group *mesh.SignalGroup) {
+func (s *seat) run() {
 	room := s.room
 	defer func() { room.Close() }()
 	for s.ctx.Err() == nil {
@@ -258,7 +259,7 @@ func (s *seat) run(group *mesh.SignalGroup) {
 				return
 			case <-time.After(wait):
 			}
-			room = group.Open(s.secret, nodeTag(s.secret[:]), false)
+			room = s.group.Open(s.secret, nodeTag(s.secret[:]), false)
 			s.mu.Lock()
 			s.room = room
 			s.mu.Unlock()
@@ -381,6 +382,9 @@ func (s *seat) serve(open *seatSession, sender mesh.Tag, asked request, now time
 		}
 		known = &seatRequest{at: now, done: make(chan struct{})}
 		s.requests[asked.Msg.Nonce] = known
+		// the client asks where both usually are first: it came by another
+		// relay because it had to
+		s.group.Keep(open.relay)
 		go func() {
 			defer close(known.done)
 			known.reply = s.host.config.Answer(s.ctx, s.user.ID, cleaned(asked.Msg))

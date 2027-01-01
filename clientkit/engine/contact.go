@@ -58,9 +58,9 @@ func (e *Engine) contactLocked(gs *gatewayState) *proto.PunchContact {
 	return contact
 }
 
-// MetOnly reports whether every one of paths leads through a gateway that
-// can be met over public services only: its entry has neither an address nor
-// a node to punch by. While it is not connected nothing else brings it back.
+// MetOnly reports whether every one of paths leads through a gateway that is
+// not connected and can be met over public services only: its entry has
+// neither an address nor a node to punch by. Nothing else brings it back.
 func (e *Engine) MetOnly(paths []string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -68,7 +68,7 @@ func (e *Engine) MetOnly(paths []string) bool {
 		root, _, _ := strings.Cut(path, "/")
 		for _, gs := range e.gateways {
 			if gs.cfg.Name == root || gs.st.Actual == root {
-				return len(gs.cfg.Addrs) != 0 || gs.cfg.Punch != nil || e.contactLocked(gs) == nil
+				return gs.st.Connected || len(gs.cfg.Addrs) != 0 || gs.cfg.Punch != nil || e.contactLocked(gs) == nil
 			}
 		}
 		return true

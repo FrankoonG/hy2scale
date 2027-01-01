@@ -22,7 +22,7 @@ import (
 // that fail cost a decryption and nothing else. A connection that ends soon
 // after it came up is redialled with a growing delay.
 const (
-	hubIdle        = 30 * time.Second // no rooms this long: the connection closes
+	hubIdle        = 30 * time.Second // no rooms this long, and up to half as long again: the connection closes
 	hubRoomQueue   = 256
 	hubOpenTimeout = 15 * time.Second
 	hubRedialMin   = 2 * time.Second
@@ -53,14 +53,14 @@ type laneHub struct {
 	wake       chan struct{}
 	again      chan struct{} // see redial
 	soon       chan struct{} // see networkChanged
-	emptySince time.Time
+	emptyUntil time.Time     // without rooms it closes then
 	generation atomic.Uint64
 }
 
 func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicEndpoint, lane Lane) *laneHub {
 	ctx, cancel := context.WithCancel(parent)
 	hub := &laneHub{owner: owner, endpoint: endpoint, lane: lane, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), soon: make(chan struct{}, 1), emptySince: time.Now()}
+		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), soon: make(chan struct{}, 1), emptyUntil: time.Now().Add(hubIdle)}
 	if owner != nil {
 		hub.replays = &owner.replays
 	}
@@ -124,7 +124,7 @@ func (hub *laneHub) unregister(room *publicLobby) {
 	hub.mu.Lock()
 	delete(hub.rooms, room)
 	if len(hub.rooms) == 0 {
-		hub.emptySince = time.Now()
+		hub.emptyUntil = time.Now().Add(probeDelay(hubIdle))
 		if hub.owner == nil {
 			hub.cancel()
 		}
@@ -287,7 +287,7 @@ func (hub *laneHub) forget() {
 func (hub *laneHub) idle() bool {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
-	return len(hub.rooms) == 0 && time.Since(hub.emptySince) >= hubIdle
+	return len(hub.rooms) == 0 && !time.Now().Before(hub.emptyUntil)
 }
 
 var errLaneAddress = errors.New("relay name resolves to a local address")

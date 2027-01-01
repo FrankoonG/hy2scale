@@ -2,6 +2,7 @@ package nodepunch
 
 import (
 	"errors"
+	"math/rand/v2"
 	"time"
 )
 
@@ -12,6 +13,7 @@ import (
 // were, else a device back online would wait out what had grown meanwhile.
 // One the other side did not answer waits twice as long as the last, but
 // not long at first: the other side, or a relay, may be away for a moment.
+// Every wait is up to half as long again, by chance.
 type Retry struct {
 	at    time.Time     // not before
 	wait  time.Duration // after the last try that was not answered
@@ -19,6 +21,7 @@ type Retry struct {
 }
 
 const (
+	retryUnmet = 20 * time.Second // without a relay
 	retryMin   = 30 * time.Second // a node takes three requests in a row, then one every 20 s
 	retrySoon  = 2 * time.Minute  // at most, for the first retryFor; then also without a relay
 	retryFor   = 30 * time.Minute
@@ -36,11 +39,11 @@ func (retry *Retry) Failed(err error, now time.Time) {
 	long := now.Sub(retry.since) >= retryFor
 	if errors.Is(err, ErrNoRelay) {
 		retry.wait = 0
-		wait := retryMin
+		wait := retryUnmet
 		if long {
 			wait = retrySoon
 		}
-		retry.at = now.Add(wait)
+		retry.at = now.Add(wait + rand.N(wait/2))
 		return
 	}
 	most := retrySoon
@@ -48,5 +51,5 @@ func (retry *Retry) Failed(err error, now time.Time) {
 		most = retryLater
 	}
 	retry.wait = min(max(2*retry.wait, retryMin), most)
-	retry.at = now.Add(retry.wait)
+	retry.at = now.Add(retry.wait + rand.N(retry.wait/2))
 }

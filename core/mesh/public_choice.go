@@ -43,14 +43,15 @@ import (
 // Two choices share a relay only while the same relays are down for both
 // sides. One that refuses a single device, or is silent in one network, sets
 // them apart, and what members announce is heard only where they meet. So
-// whoever finds nobody where it should takes every relay it can use, for a
-// while (a network, see laneSweep; a caller, SignalGroup.Widen), and a node
-// waiting for calls always does.
+// whoever finds nobody where it should takes one relay more, each of the
+// others in turn (laneTurn: a network that misses a member, a node waiting
+// for calls); a caller, who is there for seconds, takes them one after the
+// other and keeps them (SignalGroup.Widen). One of two sides with a relay in
+// common stays on it or has it next, so they meet within a round.
 const (
 	publicNostrSlots = 2
 	publicMQTTSlots  = 1
 	publicHintSlots  = 2                // relays joined because members use them
-	publicWideSlots  = 5                // of each kind, where all usable ones are taken
 	publicDownAfter  = time.Minute      // failing this long without a success: down
 	publicAloneAfter = 10 * time.Second // ...this long when the network has no relay connected
 	publicHintTTL    = 30 * time.Minute // a member's announced relay is kept this long
@@ -450,18 +451,14 @@ func rankLanes(endpoints []PublicEndpoint, scope RendezvousScope) []PublicEndpoi
 // first: any two members' choices of two among the same three share a relay,
 // and a device in several networks keeps fewer connections. When all of a
 // kind are down, the first ranked are taken anyway. Then the relays members
-// announced. wide: every relay that is not down, up to publicWideSlots.
-func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []laneHint, scope RendezvousScope, wide bool, now time.Time) []PublicEndpoint {
+// announced.
+func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []laneHint, scope RendezvousScope, now time.Time) []PublicEndpoint {
 	var chosen []PublicEndpoint
 	ranked := rankLanes(active, scope)
 	for _, kind := range []PublicKind{PublicNostr, PublicMQTT} {
 		slots := publicNostrSlots
 		if kind == PublicMQTT {
 			slots = publicMQTTSlots
-		}
-		take, among := slots, slots+1
-		if wide {
-			take, among = publicWideSlots, publicWideSlots
 		}
 		var candidates, fallback []PublicEndpoint
 		for _, endpoint := range ranked {
@@ -471,7 +468,7 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			if len(fallback) < slots+1 {
 				public.noteWanted(endpoint.ID, now) // would be chosen were it up: worth probing
 			}
-			if !public.down(endpoint.ID, now) && len(candidates) < among {
+			if !public.down(endpoint.ID, now) && len(candidates) < slots+1 {
 				candidates = append(candidates, endpoint)
 			}
 			if len(fallback) < slots {
@@ -487,13 +484,13 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			chosen = append(chosen, fallback...)
 			continue
 		}
-		if slots > 1 && !wide {
+		if slots > 1 {
 			// a broker is a single slot: the first ranked, as every member
 			slices.SortStableFunc(candidates, func(a, b PublicEndpoint) int {
 				return boolOrder(public.inUse(b.ID)) - boolOrder(public.inUse(a.ID))
 			})
 		}
-		chosen = append(chosen, candidates[:min(take, len(candidates))]...)
+		chosen = append(chosen, candidates[:min(slots, len(candidates))]...)
 	}
 	return public.withHints(chosen, hints, now)
 }
@@ -532,42 +529,81 @@ func (public *publicTransport) inUse(id string) bool {
 	return len(hub.rooms) != 0
 }
 
-// laneSweep is when a network takes every relay it can use because a member
-// is found nowhere: a while after it was missed, then ever more rarely, as
-// the member is mostly just off. Once they meet, each hears which relays the
-// other uses and joins those.
-type laneSweep struct {
-	next  time.Time // the next one begins
-	until time.Time // this one lasts
-	wait  time.Duration
+// spareLanes: the relays that are not down and not among chosen, those this
+// device is on already first, then as scope ranks them.
+func (public *publicTransport) spareLanes(active, chosen []PublicEndpoint, scope RendezvousScope, now time.Time) []PublicEndpoint {
+	spare := slices.DeleteFunc(rankLanes(active, scope), func(endpoint PublicEndpoint) bool {
+		return public.down(endpoint.ID, now) ||
+			slices.ContainsFunc(chosen, func(other PublicEndpoint) bool { return other.ID == endpoint.ID })
+	})
+	slices.SortStableFunc(spare, func(a, b PublicEndpoint) int {
+		return boolOrder(public.inUse(b.ID)) - boolOrder(public.inUse(a.ID))
+	})
+	return spare
+}
+
+// laneTurn takes one of the spare relays after the other while someone is
+// missed: quickly the first time round, slowly after that, as whoever is
+// missed is mostly just off and comes back at any time. Once two sides meet,
+// each hears which relays the other uses and joins those (withHints).
+type laneTurn struct {
+	from  time.Time // turns begin (zero: nobody is missed)
+	met   time.Time // nobody is missed since (zero: someone is)
+	id    string    // the relay whose turn it is
+	until time.Time
+	had   []string // those that had theirs this time round
+	slow  bool     // the first round is over
 }
 
 const (
-	laneSweepFirst = 45 * time.Second // members on the same relays meet long before
-	laneSweepFor   = 90 * time.Second
-	laneSweepMin   = 5 * time.Minute
-	laneSweepMax   = 30 * time.Minute
+	laneTurnAfter = 45 * time.Second // someone on the same relays is met long before
+	laneTurnQuick = 40 * time.Second // up to half as long again, by chance, as the next
+	laneTurnSlow  = 3 * time.Minute
+	laneTurnMet   = 90 * time.Second // those just met are still to tell their relays
+	laneTurnReset = time.Hour        // all there for this long: quickly again the next time
 )
 
-// wide: every usable relay is to be taken now; missed: some member is.
-func (sweep *laneSweep) wide(missed bool, now time.Time) bool {
-	if now.Before(sweep.until) {
-		return true // to its end: those met are still to tell their relays
+// take: the spare relay to use now, if any.
+func (turn *laneTurn) take(spare []PublicEndpoint, missed bool, now time.Time) []PublicEndpoint {
+	if missed {
+		turn.met = time.Time{}
+		if turn.from.IsZero() {
+			turn.from = now.Add(probeDelay(laneTurnAfter))
+		}
+	} else {
+		turn.from = time.Time{}
+		if turn.met.IsZero() {
+			turn.met = now
+		}
+		if now.Sub(turn.met) >= laneTurnReset {
+			turn.had, turn.slow = nil, false
+		}
 	}
-	if !missed {
-		*sweep = laneSweep{}
-		return false
+	index := slices.IndexFunc(spare, func(endpoint PublicEndpoint) bool { return endpoint.ID == turn.id })
+	if index >= 0 && (now.Before(turn.until) || !missed && now.Sub(turn.met) < laneTurnMet) {
+		return spare[index : index+1]
 	}
-	if sweep.next.IsZero() {
-		sweep.next = now.Add(probeDelay(laneSweepFirst))
+	if !missed || now.Before(turn.from) || len(spare) == 0 {
+		return nil
 	}
-	if now.Before(sweep.next) {
-		return false
+	next := func() int {
+		return slices.IndexFunc(spare, func(endpoint PublicEndpoint) bool { return !slices.Contains(turn.had, endpoint.ID) })
 	}
-	sweep.wait = min(max(2*sweep.wait, laneSweepMin), laneSweepMax)
-	sweep.until = now.Add(laneSweepFor)
-	sweep.next = sweep.until.Add(probeDelay(sweep.wait))
-	return true
+	if index = next(); index < 0 {
+		turn.had, turn.slow = nil, true
+		if len(spare) > 1 {
+			turn.had = []string{turn.id} // not the same one twice
+		}
+		index = max(next(), 0)
+	}
+	turn.id = spare[index].ID
+	turn.had = append(turn.had, turn.id)
+	wait := laneTurnQuick
+	if turn.slow {
+		wait = laneTurnSlow
+	}
+	turn.until = now.Add(probeDelay(wait))
+	return spare[index : index+1]
 }
 
 // missesLocked: this device waits to be let in, or some member is reached
