@@ -190,6 +190,8 @@ func (cache *dohCache) ask(ctx context.Context, client *http.Client, endpoints [
 				}
 				if ctx.Err() == nil {
 					note(got.endpoint, true)
+					// the next question does not wait on the same dead connection
+					client.CloseIdleConnections()
 				}
 				errs = append(errs, got.err)
 				if len(next) != 0 {

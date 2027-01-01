@@ -23,6 +23,8 @@ type publicTransport struct {
 	stop      context.CancelFunc
 	directory atomic.Pointer[DHTDirectory]
 	unmapped  atomic.Pointer[string] // what noteUnmapped logged last
+	told      map[string]laneTold    // why relays were not reached, as logged
+	walkAgain atomic.Bool            // the next DHT refresh is due now
 	replays   publicReplays          // frames accepted lately, per scope, by the device's rooms
 }
 
@@ -58,6 +60,7 @@ func (manager *Manager) SetPublicRendezvous(catalog *PublicCatalog, factory func
 	manager.publicLanes.Store(public)
 	manager.runtimeWorkers.Go(func() { manager.runPublicDirectory(ctx, public, directoryOptions) })
 	manager.runtimeWorkers.Go(public.probeRelays)
+	manager.runtimeWorkers.Go(func() { manager.watchAddresses(ctx, public) })
 }
 
 // publicActive: the device uses public rendezvous now (not turned off, some

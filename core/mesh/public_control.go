@@ -1,6 +1,8 @@
 package mesh
 
 import (
+	"maps"
+	"slices"
 	"sync/atomic"
 	"syscall"
 )
@@ -50,16 +52,7 @@ func (manager *Manager) RedialPublic() {
 		return
 	}
 	public.mu.Lock()
-	hubs := make([]*laneHub, 0, len(public.hubs))
-	for _, hub := range public.hubs {
-		hubs = append(hubs, hub)
-	}
-	// what failed did so on the old way
-	for id, failure := range public.failing {
-		if !failure.unusable && !failure.probing {
-			delete(public.failing, id)
-		}
-	}
+	hubs := public.forgetFailuresLocked()
 	public.mu.Unlock()
 	for _, hub := range hubs {
 		hub.redial()
@@ -68,4 +61,31 @@ func (manager *Manager) RedialPublic() {
 		_ = directory.Rebind()
 	}
 	manager.NetworkChanged()
+}
+
+// forgetFailuresLocked: what failed did so on another way or network. It
+// returns the hubs there are.
+func (public *publicTransport) forgetFailuresLocked() []*laneHub {
+	for id, failure := range public.failing {
+		if !failure.unusable && !failure.probing {
+			delete(public.failing, id)
+		}
+	}
+	return slices.Collect(maps.Values(public.hubs))
+}
+
+// networkChanged: the device's addresses are others than before. Relays that
+// failed are tried again at once, connections are asked whether they still
+// work, and the DHT is refreshed.
+func (public *publicTransport) networkChanged() {
+	if drop := dropResolver.Load(); drop != nil {
+		(*drop)()
+	}
+	public.mu.Lock()
+	hubs := public.forgetFailuresLocked()
+	public.mu.Unlock()
+	for _, hub := range hubs {
+		hub.networkChanged()
+	}
+	public.walkAgain.Store(true)
 }

@@ -36,6 +36,7 @@ const (
 type nostrWebSocket struct {
 	ws      *wsConn
 	stop    chan struct{}
+	check   chan struct{} // see Check
 	once    sync.Once
 	mu      sync.Mutex
 	failure error
@@ -63,7 +64,8 @@ func dialNostrWebSocketWith(ctx context.Context, endpoint string, roots *x509.Ce
 	var mu sync.Mutex
 	var raw net.Conn
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+		// the request's own context does not end (see below): connecting does
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return nil, err
@@ -112,7 +114,12 @@ func dialNostrWebSocketWith(ctx context.Context, endpoint string, roots *x509.Ce
 		if err == nil {
 			response.Body.Close()
 		}
-		return nil, ctx.Err()
+		mu.Lock()
+		defer mu.Unlock()
+		if raw == nil {
+			return nil, fmt.Errorf("connecting: %w", ctx.Err())
+		}
+		return nil, fmt.Errorf("TLS or WebSocket handshake: %w", ctx.Err())
 	}
 	if err != nil {
 		return nil, err
@@ -138,9 +145,18 @@ func dialNostrWebSocketWith(ctx context.Context, endpoint string, roots *x509.Ce
 		return nil, err
 	}
 	ws.coderFraming = true
-	socket := &nostrWebSocket{ws: ws, stop: make(chan struct{})}
+	socket := &nostrWebSocket{ws: ws, stop: make(chan struct{}), check: make(chan struct{}, 1)}
 	go socket.pinger()
 	return socket, nil
+}
+
+// Check asks at once whether the connection still works: the network under it
+// changed. Without an answer it is given up, not after the third miss.
+func (socket *nostrWebSocket) Check() {
+	select {
+	case socket.check <- struct{}{}:
+	default:
+	}
 }
 
 // pinger: coder/websocket's Ping as go-nostr calls it (payload a counter).
@@ -149,10 +165,13 @@ func (socket *nostrWebSocket) pinger() {
 	defer ticker.Stop()
 	misses := 0
 	for counter := 1; ; counter++ {
+		allowed := nostrPingMisses
 		select {
 		case <-socket.stop:
 			return
 		case <-ticker.C:
+		case <-socket.check:
+			allowed = 1
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), nostrPingTimeout)
 		err := socket.ws.ping(ctx, strconv.Itoa(counter))
@@ -162,7 +181,7 @@ func (socket *nostrWebSocket) pinger() {
 		// deadline)
 		if err == nil {
 			misses = 0
-		} else if misses++; misses >= nostrPingMisses {
+		} else if misses++; misses >= allowed {
 			socket.fail(errWSPingTimeout)
 			return
 		}

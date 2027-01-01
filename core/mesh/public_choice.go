@@ -30,7 +30,9 @@ import (
 // authentication is left for hours; one given up after 10 seconds is probed
 // every 10-15 seconds at first while others connect, as members that never
 // lost it are still there; when every relay of a kind is down, the
-// best ranked are used anyway. Every scope is carried on the chosen
+// best ranked are used anyway, and while no relay connects the others are
+// probed every 10 seconds to a minute (the best ranked may be the very ones
+// this device's network cannot reach). Every scope is carried on the chosen
 // relays (one connection each, see public_hub.go). Members also announce the
 // relays they use (signed, in presence) and invites carry the issuer's: an
 // announced relay is joined too when it is exactly one this device lists (a
@@ -56,6 +58,9 @@ const (
 
 	publicEarlyProbe = 10 * time.Second // one given up early is probed this often (plus jitter)...
 	publicEarlyFor   = 3 * time.Minute  // ...until it has been failing this long
+
+	publicAloneProbe    = 10 * time.Second // while no relay is connected one is probed after this (plus jitter)...
+	publicAloneProbeMax = time.Minute      // ...doubling up to this
 )
 
 type laneHint struct {
@@ -227,8 +232,10 @@ type laneFailure struct {
 	retryAt  time.Time
 	backoff  time.Duration
 	probing  bool
-	early    bool // down before publicDownAfter: a network had no relay connected
-	unusable bool // it connects, but is no use to this device: until retryAt a connection clears nothing
+	aloneAt  time.Time     // probed at while no relay is connected...
+	alone    time.Duration // ...after this long
+	early    bool          // down before publicDownAfter: a network had no relay connected
+	unusable bool          // it connects, but is no use to this device: until retryAt a connection clears nothing
 }
 
 func (failure *laneFailure) down(now time.Time) bool {
@@ -272,6 +279,7 @@ func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, 
 			delete(public.failing, endpoint.ID)
 		}
 		for _, other := range public.failing {
+			other.aloneAt, other.alone = time.Time{}, 0
 			if other.probing || other.unusable || !other.down(now) {
 				continue
 			}
@@ -326,9 +334,10 @@ func (public *publicTransport) down(id string, now time.Time) bool {
 // connection and a subscription on a throwaway topic. Only a relay some
 // network would choose if it were up is probed (no periodic connections to
 // relays nothing needs). Rooms stay where they are meanwhile; a relay that
-// answers is chosen again. One given up early is probed often only while
-// another relay is connected: with none, the device itself is offline, and the
-// first connection has them all probed (see noteLaneResult).
+// answers is chosen again. While no relay is connected, the device is offline
+// or reaches only some of them: those no hub dials already are probed at a
+// growing interval, and the first connection has them all probed (see
+// noteLaneResult).
 func (public *publicTransport) probeDown(now time.Time) {
 	connected := public.connected()
 	public.mu.Lock()
@@ -341,7 +350,13 @@ func (public *publicTransport) probeDown(now time.Time) {
 		if !failure.down(now) || failure.probing || now.Sub(public.wanted[id]) > publicWantedFor {
 			continue
 		}
-		if failure.recent(now) && !connected {
+		if !connected {
+			// a hub idle for a while has ended, and stays listed
+			hub := public.hubs[id]
+			if (hub == nil || hub.ctx.Err() != nil) && !failure.unusable && !now.Before(failure.aloneAt) {
+				failure.probing = true
+				due = append(due, failure)
+			}
 			continue
 		}
 		if failure.retryAt.IsZero() {
@@ -397,6 +412,8 @@ func (public *publicTransport) probe(failure *laneFailure) {
 	defer public.mu.Unlock()
 	failure.probing = false
 	failure.probeAgain(began, now)
+	failure.alone = min(max(2*failure.alone, publicAloneProbe), publicAloneProbeMax)
+	failure.aloneAt = now.Add(probeDelay(failure.alone))
 }
 
 // rankLanes orders relays for scope: by HMAC(scope secret, kind, address).
@@ -450,6 +467,11 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			}
 		}
 		if len(candidates) == 0 {
+			for _, endpoint := range ranked {
+				if endpoint.Kind == kind {
+					public.noteWanted(endpoint.ID, now) // any that works will do
+				}
+			}
 			chosen = append(chosen, fallback...)
 			continue
 		}

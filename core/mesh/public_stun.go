@@ -381,21 +381,95 @@ func dialPublicTCP(ctx context.Context, host, port string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	var errs []error
-	for _, ip := range ips {
-		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
-		if err == nil {
-			return conn, nil
-		}
-		errs = append(errs, err)
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	if len(errs) == 0 {
+	return dialAddresses(ctx, ips, func(ctx context.Context, ip netip.Addr) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+	})
+}
+
+const (
+	dialFamilyDelay = 300 * time.Millisecond // the other address family follows after this, as in net.Dialer
+	dialAddressMin  = 2 * time.Second        // the least time one address gets of what is left
+)
+
+// dialAddresses connects to one of ips as net.Dialer does for a name: one
+// after the other within a family, none taking more than its share of the
+// time left (a silent first address leaves some for the next), the other
+// family beside it after a moment or once the first has failed.
+func dialAddresses(ctx context.Context, ips []netip.Addr, dial func(context.Context, netip.Addr) (net.Conn, error)) (net.Conn, error) {
+	if len(ips) == 0 {
 		return nil, errors.New("public host unavailable")
 	}
-	return nil, errors.Join(errs...)
+	var families [2][]netip.Addr
+	for _, ip := range ips {
+		index := 0
+		if ip.Unmap().Is4() != ips[0].Unmap().Is4() {
+			index = 1
+		}
+		families[index] = append(families[index], ip)
+	}
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	serial := func(ctx context.Context, ips []netip.Addr) (out result) {
+		var errs []error
+		for index, ip := range ips {
+			attempt, cancel := ctx, context.CancelFunc(func() {})
+			if deadline, ok := ctx.Deadline(); ok {
+				left := time.Until(deadline)
+				attempt, cancel = context.WithTimeout(ctx, max(left/time.Duration(len(ips)-index), dialAddressMin))
+			}
+			conn, err := dial(attempt, ip)
+			cancel()
+			if err == nil {
+				return result{conn: conn}
+			}
+			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return result{err: errors.Join(errs...)}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan result, 2)
+	pending := 1
+	go func() { results <- serial(ctx, families[0]) }()
+	var second <-chan time.Time
+	if len(families[1]) != 0 {
+		timer := time.NewTimer(dialFamilyDelay)
+		defer timer.Stop()
+		second = timer.C
+	}
+	var errs []error
+	for {
+		select {
+		case <-second:
+		case got := <-results:
+			pending--
+			if got.err == nil {
+				if pending != 0 {
+					go func() { // the other one may have connected as well
+						if late := <-results; late.conn != nil {
+							_ = late.conn.Close()
+						}
+					}()
+				}
+				return got.conn, nil
+			}
+			errs = append(errs, got.err)
+			if second == nil {
+				if pending == 0 {
+					return nil, errors.Join(errs...)
+				}
+				continue
+			}
+		}
+		second = nil
+		pending++
+		go func() { results <- serial(ctx, families[1]) }()
+	}
 }
 
 func resolvePublicSTUN(ctx context.Context, address string, ipv4 bool) (netip.AddrPort, error) {

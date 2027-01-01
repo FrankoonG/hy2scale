@@ -52,6 +52,7 @@ type laneHub struct {
 	changed    chan struct{} // closed and replaced when conn or watched change
 	wake       chan struct{}
 	again      chan struct{} // see redial
+	soon       chan struct{} // see networkChanged
 	emptySince time.Time
 	generation atomic.Uint64
 }
@@ -59,7 +60,7 @@ type laneHub struct {
 func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicEndpoint, lane Lane) *laneHub {
 	ctx, cancel := context.WithCancel(parent)
 	hub := &laneHub{owner: owner, endpoint: endpoint, lane: lane, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), emptySince: time.Now()}
+		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), soon: make(chan struct{}, 1), emptySince: time.Now()}
 	if owner != nil {
 		hub.replays = &owner.replays
 	}
@@ -79,6 +80,24 @@ func (hub *laneHub) poke() {
 func (hub *laneHub) redial() {
 	select {
 	case hub.again <- struct{}{}:
+	default:
+	}
+}
+
+// networkChanged: a connection is asked whether it still works, the wait for
+// the next attempt ends.
+func (hub *laneHub) networkChanged() {
+	hub.mu.Lock()
+	conn := hub.conn
+	hub.mu.Unlock()
+	if conn != nil {
+		if checker, ok := conn.(interface{ Check() }); ok {
+			checker.Check()
+		}
+		return
+	}
+	select {
+	case hub.soon <- struct{}{}:
 	default:
 	}
 }
@@ -194,7 +213,8 @@ func (hub *laneHub) run() {
 		}
 		start := time.Now()
 		conn, err := hub.connect()
-		if err == nil {
+		connected := err == nil
+		if connected {
 			err = hub.serve(conn, start)
 		}
 		if errors.Is(err, errHubRedial) {
@@ -216,6 +236,7 @@ func (hub *laneHub) run() {
 				message = "refuses events"
 			}
 			hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{Error: message})
+			hub.owner.noteReason(hub.endpoint, laneReason(err, connected), time.Now())
 			switch {
 			case errors.Is(err, ErrNostrAuthRequired):
 				hub.owner.noteUnusable(hub.endpoint, publicUnusable, time.Now())
@@ -230,6 +251,10 @@ func (hub *laneHub) run() {
 		case <-hub.ctx.Done():
 		case <-timer.C:
 		case <-hub.again:
+		case <-hub.soon:
+			timer.Stop()
+			delay = hubRedialMin
+			continue
 		}
 		timer.Stop()
 		// failures, and sessions that end soon after they began, back off
@@ -251,6 +276,7 @@ func (hub *laneHub) forget() {
 	if public.hubs[hub.endpoint.ID] == hub {
 		delete(public.hubs, hub.endpoint.ID)
 		delete(public.lanes, hub.endpoint.ID)
+		delete(public.told, hub.endpoint.ID)
 		// its refusal outlasts the hub: the invite naming it would bring it back
 		if failure := public.failing[hub.endpoint.ID]; failure == nil || !failure.unusable || !time.Now().Before(failure.retryAt) {
 			delete(public.failing, hub.endpoint.ID)
@@ -355,6 +381,7 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 				stamp, latency := time.Now(), time.Since(started).Milliseconds()
 				hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
 				hub.owner.noteLaneResult(hub.endpoint, true, started, stamp)
+				hub.owner.noteReason(hub.endpoint, "", stamp)
 			}
 		}
 		select {

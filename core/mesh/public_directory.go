@@ -60,6 +60,7 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	var nextProbe time.Time
+	var retry time.Duration // after refreshes without an answer
 	var memberCursor uint64
 	for ctx.Err() == nil {
 		changed := public.catalog.Changed()
@@ -70,14 +71,17 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 		case <-changed:
 			continue
 		}
-		if time.Now().Before(nextProbe) || !manager.needsPublicDirectory() {
+		if time.Now().Before(nextProbe) && !public.walkAgain.Load() || !manager.needsPublicDirectory() {
 			continue
 		}
 		id := public.dhtEndpoint()
 		if id == "" {
 			continue
 		}
-		nextProbe = time.Now().Add(5*time.Minute + rand.N(time.Minute))
+		if public.walkAgain.Swap(false) {
+			retry = 0
+		}
+		nextProbe = time.Now().Add(directoryRefresh + rand.N(time.Minute))
 		probeCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 		loaded := make(chan struct{})
 		go manager.watchPublicDirectory(probeCtx, stop, changed, loaded)
@@ -104,13 +108,17 @@ func (manager *Manager) runPublicDirectory(ctx context.Context, public *publicTr
 			if err == nil {
 				stamp, latency := time.Now(), time.Since(start).Milliseconds()
 				public.catalog.SetHealth(id, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
+				public.noteReason(PublicEndpoint{ID: id, Kind: PublicDHT}, "", stamp)
+				retry = 0
 			} else {
 				public.catalog.SetHealth(id, &PublicHealth{Error: "directory unavailable"})
+				public.noteReason(PublicEndpoint{ID: id, Kind: PublicDHT}, err.Error(), time.Now())
+				retry = min(max(2*retry, directoryRetry), directoryRefresh)
+				nextProbe = time.Now().Add(retry + rand.N(retry/4))
 			}
 		}
 		if active && directory != nil && public.dhtEndpoint() != "" {
 			if invitesDone == nil {
-				go manager.watchAddresses(ctx)
 				invitesDone = make(chan struct{})
 				go func() {
 					defer close(invitesDone)
@@ -160,6 +168,7 @@ func (manager *Manager) NetworkChanged() {
 			if directory := public.directory.Load(); directory != nil {
 				_ = directory.Rebind()
 			}
+			public.networkChanged()
 		}
 		manager.addressGeneration.Add(1)
 	}
@@ -176,13 +185,18 @@ func (manager *Manager) NetworkChanged() {
 	})
 }
 
-const addressSpacing = 30 * time.Second
+const (
+	addressSpacing   = 30 * time.Second
+	directoryRefresh = 5 * time.Minute  // between refreshes of the DHT's contacts (plus jitter)
+	directoryRetry   = 30 * time.Second // after one without an answer, doubling up to directoryRefresh
+)
 
 // watchAddresses calls NetworkChanged when the interface addresses a
 // directory exchange publishes are others than before, once they have
 // settled. Addresses that were all gone count as changed even when the same
-// come back: the network behind them may be another.
-func (manager *Manager) watchAddresses(ctx context.Context) {
+// come back: the network behind them may be another. It looks only while some
+// public service is in use.
+func (manager *Manager) watchAddresses(ctx context.Context, public *publicTransport) {
 	addresses := func() []netip.Addr {
 		return directoryHostAddresses(manager, false)
 	}
@@ -195,6 +209,9 @@ func (manager *Manager) watchAddresses(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if !public.inUseAtAll() {
+			continue
 		}
 		now := addresses()
 		if len(now) == 0 {

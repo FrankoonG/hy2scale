@@ -198,6 +198,13 @@ func (lane *NostrLane) Open(ctx context.Context, topic LaneTopic) (LaneSession, 
 	return &nostrTopicSession{conn: conn.(*nostrConn), topic: topic.Name}, nil
 }
 
+// Check has the connection asked at once whether it still works.
+func (conn *nostrConn) Check() {
+	if wire, ok := conn.wire.(interface{ Check() }); ok {
+		wire.Check()
+	}
+}
+
 // Connect opens the relay connection; Watch subscribes.
 func (lane *NostrLane) Connect(ctx context.Context) (LaneConn, error) {
 	if err := ctx.Err(); err != nil {
