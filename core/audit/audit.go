@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -454,7 +455,11 @@ func Interim(now time.Time, every time.Duration) int {
 	return n
 }
 
+// dialPrefix names a layer of this program, not what went wrong.
+const dialPrefix = "msess: exit dial failed: "
+
 func shortErr(s string) string {
+	s = strings.TrimPrefix(s, dialPrefix)
 	if len(s) > maxErrLen {
 		return s[:maxErrLen]
 	}
