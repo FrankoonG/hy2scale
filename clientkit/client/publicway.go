@@ -16,11 +16,18 @@ import (
 // program's and leave by the exit the rules give them. While that exit is
 // down they would be down with it, and with them the way to get it back:
 // they go out by the uplink then, until the exit has been back for a while.
+// An exit met over public services only is gone around as soon as it is down.
 
 const (
 	publicOutAfter  = 10 * time.Second // an exit down this long is gone around
 	publicBackAfter = 60 * time.Second // and used again when up this long
 )
+
+// exitState is what publicWay asks of the engine.
+type exitState interface {
+	ExitUsable(paths []string) bool
+	MetOnly(paths []string) bool
+}
 
 // publicWay follows the exits public services were found to use.
 type publicWay struct {
@@ -36,8 +43,8 @@ type publicExit struct {
 }
 
 // around reports whether the exit with these paths is gone around, and
-// follows it from now on. usable is asked for one not followed yet.
-func (w *publicWay) around(paths []string, usable func([]string) bool, now time.Time) bool {
+// follows it from now on. state is asked for one not followed yet.
+func (w *publicWay) around(paths []string, state exitState, now time.Time) bool {
 	key := strings.Join(paths, "\n")
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -46,7 +53,8 @@ func (w *publicWay) around(paths []string, usable func([]string) bool, now time.
 		if w.exits == nil {
 			w.exits = map[string]*publicExit{}
 		}
-		exit = &publicExit{paths: paths, up: usable(paths), since: now}
+		exit = &publicExit{paths: paths, up: state.ExitUsable(paths), since: now}
+		exit.out = !exit.up && state.MetOnly(paths)
 		w.exits[key] = exit
 	}
 	return exit.out
@@ -54,17 +62,17 @@ func (w *publicWay) around(paths []string, usable func([]string) bool, now time.
 
 // step takes the exits' state as of now; it reports whether one is gone
 // around that was not, or the other way round.
-func (w *publicWay) step(usable func([]string) bool, now time.Time) bool {
+func (w *publicWay) step(state exitState, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	changed := false
 	for _, exit := range w.exits {
-		if up := usable(exit.paths); up != exit.up {
+		if up := state.ExitUsable(exit.paths); up != exit.up {
 			exit.up, exit.since = up, now
 		}
 		held := now.Sub(exit.since)
 		switch {
-		case !exit.up && !exit.out && held >= publicOutAfter:
+		case !exit.up && !exit.out && (held >= publicOutAfter || state.MetOnly(exit.paths)):
 			exit.out, changed = true, true
 		case exit.up && exit.out && held >= publicBackAfter:
 			exit.out, changed = false, true
@@ -100,7 +108,7 @@ func (c *Client) publicControl(network, address string, conn syscall.RawConn) er
 	if d.Terminal.Type != policy.TermExit || len(d.Terminal.Paths) == 0 {
 		return nil
 	}
-	if !c.public.around(d.Terminal.Paths, c.eng.ExitUsable, time.Now()) {
+	if !c.public.around(d.Terminal.Paths, c.eng, time.Now()) {
 		return nil
 	}
 	if bypass := c.plat.BypassControl(); bypass != nil {
@@ -123,7 +131,7 @@ func (c *Client) watchPublic(ctx context.Context) {
 			if c.rules.Load() == nil {
 				changed = c.public.forget()
 			} else {
-				changed = c.public.step(c.eng.ExitUsable, now)
+				changed = c.public.step(c.eng, now)
 			}
 			if manager := c.overlay.Load(); changed && manager != nil {
 				c.logf("public services: the exit went down or came back, connecting again")
