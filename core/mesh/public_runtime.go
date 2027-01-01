@@ -121,9 +121,11 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 		if current.membership != nil {
 			networkID = current.membership.State().NetworkID
 		}
+		wide := current.laneSweep.wide(len(scopes) != 0 && current.missesLocked(now), now)
 		current.mu.Unlock()
-		own := public.chooseLanes(active, nil, publicRankScope(networkID), now)
-		// the relays this device announces (presence, invites)
+		own := public.chooseLanes(active, nil, publicRankScope(networkID), false, now)
+		// the relays this device announces (presence, invites): those it stays
+		// on, not the ones of a sweep
 		if wireID.RoomID != (RoomID{}) && current.publicWantedLocked() {
 			for _, endpoint := range own {
 				if len(inUse) < maxLaneAnnounce {
@@ -132,6 +134,9 @@ func (manager *Manager) reconcilePublicRooms(current *network, rooms map[publicR
 			}
 		}
 		if len(scopes) != 0 {
+			if wide {
+				own = public.chooseLanes(active, nil, publicRankScope(networkID), true, now)
+			}
 			chosen := public.withHints(own, hints, now)
 			public.noteUnreached(own, chosen, now)
 			nostr := slices.ContainsFunc(chosen, func(endpoint PublicEndpoint) bool { return endpoint.Kind == PublicNostr })

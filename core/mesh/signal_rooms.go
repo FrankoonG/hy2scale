@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +39,7 @@ type SignalGroup struct {
 	stop    context.CancelFunc
 	done    chan struct{}
 	wake    chan struct{}
+	wide    atomic.Bool // see Widen
 
 	mu     sync.Mutex
 	rooms  map[*SignalRoom]struct{}
@@ -94,6 +96,14 @@ func (manager *Manager) OpenSignalGroup(key [32]byte, relays []string) *SignalGr
 	return group
 }
 
+// Widen has the group take every relay it can use from now on, not two of
+// them: the other side may reach none of those (see chooseLanes).
+func (group *SignalGroup) Widen() {
+	if !group.wide.Swap(true) {
+		group.poke()
+	}
+}
+
 // Open opens a room. tag is this side's address in it (zero: a random one
 // for this room); a decoy is watched like any other and nobody comes to it.
 func (group *SignalGroup) Open(secret [32]byte, tag Tag, decoy bool) *SignalRoom {
@@ -130,7 +140,7 @@ func (manager *Manager) SignalRelays(key [32]byte) []string {
 		return nil
 	}
 	rank := RendezvousScope{Secret: sha256.Sum256(append([]byte(domain+"signal-rank/"), key[:]...))}
-	return laneTokens(public.chooseLanes(relayEndpoints(public.catalog), nil, rank, time.Now()))
+	return laneTokens(public.chooseLanes(relayEndpoints(public.catalog), nil, rank, false, time.Now()))
 }
 
 func laneTokens(endpoints []PublicEndpoint) []string {
@@ -200,7 +210,7 @@ func (group *SignalGroup) reconcile(now time.Time) {
 	group.mu.Unlock()
 	var chosen []PublicEndpoint
 	if public != nil && len(rooms) != 0 {
-		own := public.chooseLanes(relayEndpoints(public.catalog), nil, group.rank, now)
+		own := public.chooseLanes(relayEndpoints(public.catalog), nil, group.rank, group.wide.Load(), now)
 		chosen = public.withHints(own, group.hints, now)
 		public.noteUnreached(own, chosen, now)
 	}

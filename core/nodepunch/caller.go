@@ -24,10 +24,11 @@ const (
 	// node listens for a few seconds from its first answer on, so one that a
 	// relay drops must come by another within them (the node knows the
 	// request again and punches once). Up to half as long again, by chance.
-	callNext    = 800 * time.Millisecond
-	callSlow    = 7 * time.Second // the same relay is tried again after this long
-	callAgain   = 5 * time.Second  // a request without an answer is said again in its session
-	callStarts  = 4                // sessions begun for one request (the node takes 6 in a row)
+	callNext   = 800 * time.Millisecond
+	callSlow   = 7 * time.Second // the same relay is tried again after this long
+	callAgain  = 5 * time.Second // a request without an answer is said again in its session
+	callStarts = 6               // sessions begun for one request (the node takes 6 in a row)
+	callWide   = 4 * time.Second // without an answer, every relay that can be used is tried
 )
 
 // Caller signals the node of contact over public services: the Call of a
@@ -58,13 +59,14 @@ func Caller(manager *mesh.Manager, contact Contact, seed [32]byte) punch.Caller 
 		if err != nil {
 			return punch.Reply{}, err
 		}
-		call := &call{room: room, endpoint: local, contact: contact, msg: msg, node: nodeTag(contact.Secret),
+		call := &call{group: group, room: room, endpoint: local, contact: contact, msg: msg, node: nodeTag(contact.Secret),
 			pending: make(map[[32]byte]*callSession), open: make(map[[32]byte]*callSession), tried: make(map[string]int)}
 		return call.run(ctx)
 	}
 }
 
 type call struct {
+	group    *mesh.SignalGroup
 	room     *mesh.SignalRoom
 	endpoint *mesh.SessionEndpoint
 	contact  Contact
@@ -104,6 +106,8 @@ func (c *call) run(ctx context.Context) (punch.Reply, error) {
 	}()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	widen := time.AfterFunc(callWide, c.group.Widen)
+	defer widen.Stop()
 	for {
 		relays, changed := c.room.Relays()
 		c.advance(ctx, relays, time.Now())

@@ -117,6 +117,7 @@ func (host *Host) SetUsers(users []User) (left int) {
 	}
 	if host.group == nil {
 		host.group = host.config.Manager.OpenSignalGroup(groupKey(host.public()), nil)
+		host.group.Widen() // a client may reach any one of them only
 	}
 	for _, user := range users {
 		if host.seats[user] == nil {

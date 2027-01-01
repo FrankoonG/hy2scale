@@ -39,10 +39,18 @@ import (
 // list of another version, a relay disabled on one side). The relays of the
 // invite this device joined with are joined whatever their host (the user
 // chose that invite), and stay so while members keep announcing them.
+//
+// Two choices share a relay only while the same relays are down for both
+// sides. One that refuses a single device, or is silent in one network, sets
+// them apart, and what members announce is heard only where they meet. So
+// whoever finds nobody where it should takes every relay it can use, for a
+// while (a network, see laneSweep; a caller, SignalGroup.Widen), and a node
+// waiting for calls always does.
 const (
 	publicNostrSlots = 2
 	publicMQTTSlots  = 1
 	publicHintSlots  = 2                // relays joined because members use them
+	publicWideSlots  = 5                // of each kind, where all usable ones are taken
 	publicDownAfter  = time.Minute      // failing this long without a success: down
 	publicAloneAfter = 10 * time.Second // ...this long when the network has no relay connected
 	publicHintTTL    = 30 * time.Minute // a member's announced relay is kept this long
@@ -442,14 +450,18 @@ func rankLanes(endpoints []PublicEndpoint, scope RendezvousScope) []PublicEndpoi
 // first: any two members' choices of two among the same three share a relay,
 // and a device in several networks keeps fewer connections. When all of a
 // kind are down, the first ranked are taken anyway. Then the relays members
-// announced.
-func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []laneHint, scope RendezvousScope, now time.Time) []PublicEndpoint {
+// announced. wide: every relay that is not down, up to publicWideSlots.
+func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []laneHint, scope RendezvousScope, wide bool, now time.Time) []PublicEndpoint {
 	var chosen []PublicEndpoint
 	ranked := rankLanes(active, scope)
 	for _, kind := range []PublicKind{PublicNostr, PublicMQTT} {
 		slots := publicNostrSlots
 		if kind == PublicMQTT {
 			slots = publicMQTTSlots
+		}
+		take, among := slots, slots+1
+		if wide {
+			take, among = publicWideSlots, publicWideSlots
 		}
 		var candidates, fallback []PublicEndpoint
 		for _, endpoint := range ranked {
@@ -459,7 +471,7 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			if len(fallback) < slots+1 {
 				public.noteWanted(endpoint.ID, now) // would be chosen were it up: worth probing
 			}
-			if !public.down(endpoint.ID, now) && len(candidates) < slots+1 {
+			if !public.down(endpoint.ID, now) && len(candidates) < among {
 				candidates = append(candidates, endpoint)
 			}
 			if len(fallback) < slots {
@@ -475,13 +487,13 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			chosen = append(chosen, fallback...)
 			continue
 		}
-		if slots > 1 {
+		if slots > 1 && !wide {
 			// a broker is a single slot: the first ranked, as every member
 			slices.SortStableFunc(candidates, func(a, b PublicEndpoint) int {
 				return boolOrder(public.inUse(b.ID)) - boolOrder(public.inUse(a.ID))
 			})
 		}
-		chosen = append(chosen, candidates[:min(slots, len(candidates))]...)
+		chosen = append(chosen, candidates[:min(take, len(candidates))]...)
 	}
 	return public.withHints(chosen, hints, now)
 }
@@ -518,6 +530,66 @@ func (public *publicTransport) inUse(id string) bool {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	return len(hub.rooms) != 0
+}
+
+// laneSweep is when a network takes every relay it can use because a member
+// is found nowhere: a while after it was missed, then ever more rarely, as
+// the member is mostly just off. Once they meet, each hears which relays the
+// other uses and joins those.
+type laneSweep struct {
+	next  time.Time // the next one begins
+	until time.Time // this one lasts
+	wait  time.Duration
+}
+
+const (
+	laneSweepFirst = 45 * time.Second // members on the same relays meet long before
+	laneSweepFor   = 90 * time.Second
+	laneSweepMin   = 5 * time.Minute
+	laneSweepMax   = 30 * time.Minute
+)
+
+// wide: every usable relay is to be taken now; missed: some member is.
+func (sweep *laneSweep) wide(missed bool, now time.Time) bool {
+	if now.Before(sweep.until) {
+		return true // to its end: those met are still to tell their relays
+	}
+	if !missed {
+		*sweep = laneSweep{}
+		return false
+	}
+	if sweep.next.IsZero() {
+		sweep.next = now.Add(probeDelay(laneSweepFirst))
+	}
+	if now.Before(sweep.next) {
+		return false
+	}
+	sweep.wait = min(max(2*sweep.wait, laneSweepMin), laneSweepMax)
+	sweep.until = now.Add(laneSweepFor)
+	sweep.next = sweep.until.Add(probeDelay(sweep.wait))
+	return true
+}
+
+// missesLocked: this device waits to be let in, or some member is reached
+// over no path and met in no lobby.
+func (current *network) missesLocked(now time.Time) bool {
+	if current.membership == nil {
+		return false
+	}
+	state := current.membership.State()
+	if !state.HasMember(current.device) {
+		return true
+	}
+	link := current.linkLocked()
+	for device := range state.Members {
+		if device == current.device || current.nodePeerLocked(device) || link != nil && link.reachableLocked(device) {
+			continue
+		}
+		if at, met := current.lobbyLive[device]; !met || now.Sub(at) >= lobbyMet {
+			return true
+		}
+	}
+	return false
 }
 
 // withHints adds to chosen the announced relays this device may use.
