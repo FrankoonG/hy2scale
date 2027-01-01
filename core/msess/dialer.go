@@ -334,9 +334,9 @@ type pathMgr struct {
 
 	// selector (selector.go)
 	win       map[string]time.Duration // a path's longer up-window after it flapped
-	upAt      map[string]time.Time     // when the session last moved up to a path
+	upAt      map[string]time.Time     // when the session last moved to a path
 	leftStuck map[string]bool          // left because data stalled on it
-	leftAt    map[string]time.Time     // when the session last moved down off a path
+	leftAt    map[string]time.Time     // when the session last left a path that did not serve it
 	lastDecay time.Time
 	lastHot   time.Time
 	jitter    time.Duration

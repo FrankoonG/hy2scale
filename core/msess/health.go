@@ -2,6 +2,7 @@ package msess
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -92,6 +93,11 @@ type PathHealth struct {
 	Usable time.Duration
 	// Failed: Bad because probes fail or stopped answering (not merely slow).
 	Failed bool
+	// ByLoss: Bad while it answers as fast as usual in between. Two
+	// retransmissions close together also raise Cur, and one lost again
+	// fails a probe; a path that got slower stays up, one that failed stays
+	// silent.
+	ByLoss bool
 	// Lossy: losing at least SettleSpikes now or within HealthWindow.
 	Lossy bool
 	// Loaded: this node moves PathLoadRate over the path; Masked: it would
@@ -276,7 +282,7 @@ func (st *probeState) judgeLocked(now time.Time, t *Tuning, v *healthView) PathH
 		return PathHealth{State: HealthBad, Failed: true}
 	}
 	if st.fails > 0 {
-		return PathHealth{State: HealthBad, Failed: true}
+		return st.failedLocked(now, t, v)
 	}
 	n := len(st.short)
 	if n == 0 {
@@ -284,7 +290,7 @@ func (st *probeState) judgeLocked(now time.Time, t *Tuning, v *healthView) PathH
 	}
 	if now.Sub(st.short[n-1].at) > st.gapLimit(now, st.short[n-1].at) && !now.Before(st.pingDue) {
 		// no sample for long, and no PING still waiting within its timeout
-		return PathHealth{State: HealthBad, Failed: true}
+		return st.failedLocked(now, t, v)
 	}
 	// a gated path (adaptive.go) queues only what this node's gate lets
 	// through: its RTT under this node's traffic is this node's doing
@@ -295,60 +301,12 @@ func (st *probeState) judgeLocked(now time.Time, t *Tuning, v *healthView) PathH
 		last = append(last, s.rtt)
 	}
 	h.Cur = median(last)
-	if n >= 10 {
-		// a lost PING or PONG shows as one sample far above its neighbours
-		// that the next sample comes back from (the retransmission); a level
-		// shift (the path got slower) stays up and is not a spike
-		lim := func(i int) time.Duration {
-			ref := make([]time.Duration, 0, 5)
-			for j := max(0, i-5); j < i; j++ {
-				ref = append(ref, st.short[j].rtt)
-			}
-			m := median(ref)
-			if l := m + m*7/10; l > m+40*time.Millisecond {
-				return l
-			}
-			return m + 40*time.Millisecond
-		}
-		// a retransmission holds back the next sample or two as well (one
-		// stream): a run of up to three high samples that comes back down
-		// is one loss event; a longer run is a slower path, not loss, and
-		// the level the next samples are held against. A run is held
-		// against the level it left: its own samples soon make up the
-		// reference, which would end a lasting rise as if it came back.
-		// Samples taken while the path carried this node's traffic are not
-		// judged (they queue behind it).
-		events, judged, run := 0, 0, 0
-		var left time.Duration // the limit where the run began
-		for i := 3; i < n; i++ {
-			if st.short[i].carry {
-				run = 0
-				continue
-			}
-			judged++
-			if run == 0 {
-				left = lim(i)
-			}
-			if st.short[i].rtt > left {
-				if run++; run > 3 {
-					run = 0 // slower now
-				}
-				continue
-			}
-			if run > 0 {
-				events++
-			}
-			run = 0
-		}
-		if judged > 0 {
-			h.Spike = float64(events) / float64(judged)
-		}
-		h.events = events
-	}
+	h.Spike, h.events = st.lossLocked()
+	far := t.badRatio()*float64(h.Base) + float64(t.badExtra())
 	switch {
 	case n < 3:
 		h.State = HealthUnknown
-	case float64(h.Cur) > t.badRatio()*float64(h.Base)+float64(t.badExtra()) || h.events >= 2 && h.Spike >= t.badSpikes():
+	case float64(h.Cur) > far || h.events >= 2 && h.Spike >= t.badSpikes():
 		h.State = HealthBad
 	case float64(h.Cur) > SlowRatio*float64(h.Base)+float64(SlowExtra) || h.Spike >= SlowSpikes:
 		h.State = HealthSlow
@@ -367,7 +325,85 @@ func (st *probeState) judgeLocked(now time.Time, t *Tuning, v *healthView) PathH
 		}
 		h.Usable = now.Sub(from)
 	}
-	h.Lossy = h.events >= 2 && h.Spike >= t.settleSpikes() && !h.Loaded || !v.lossyAt.IsZero() && now.Sub(v.lossyAt) < HealthWindow
+	h.Lossy = h.events >= 2 && h.Spike >= t.settleSpikes() && !h.Loaded || v.lately(now)
+	h.ByLoss = h.State == HealthBad &&
+		slices.ContainsFunc(st.short[max(0, n-4):], func(s rttSample) bool { return float64(s.rtt) <= far })
+	return h
+}
+
+// lossLocked: the share of retransmission-like samples in HealthWindow and
+// their number (prober lock held).
+func (st *probeState) lossLocked() (spike float64, _ int) {
+	n := len(st.short)
+	if n < 10 {
+		return 0, 0
+	}
+	// a lost PING or PONG shows as one sample far above its neighbours
+	// that the next sample comes back from (the retransmission); a level
+	// shift (the path got slower) stays up and is not a spike
+	lim := func(i int) time.Duration {
+		ref := make([]time.Duration, 0, 5)
+		for j := max(0, i-5); j < i; j++ {
+			ref = append(ref, st.short[j].rtt)
+		}
+		m := median(ref)
+		if l := m + m*7/10; l > m+40*time.Millisecond {
+			return l
+		}
+		return m + 40*time.Millisecond
+	}
+	// a retransmission holds back the next sample or two as well (one
+	// stream): a run of up to three high samples that comes back down
+	// is one loss event; a longer run is a slower path, not loss, and
+	// the level the next samples are held against. A run is held
+	// against the level it left: its own samples soon make up the
+	// reference, which would end a lasting rise as if it came back.
+	// Samples taken while the path carried this node's traffic are not
+	// judged (they queue behind it).
+	events, judged, run := 0, 0, 0
+	var left time.Duration // the limit where the run began
+	for i := 3; i < n; i++ {
+		if st.short[i].carry {
+			run = 0
+			continue
+		}
+		judged++
+		if run == 0 {
+			left = lim(i)
+		}
+		if st.short[i].rtt > left {
+			if run++; run > 3 {
+				run = 0 // slower now
+			}
+			continue
+		}
+		if run > 0 {
+			events++
+		}
+		run = 0
+	}
+	if judged > 0 {
+		spike = float64(events) / float64(judged)
+	}
+	return spike, events
+}
+
+// clearlyBelow: the path loses less than o by more than chance explains
+// (two standard deviations of the events counted on both).
+func (h PathHealth) clearlyBelow(o PathHealth) bool {
+	return h.Spike < o.Spike && float64(o.events-h.events) >= 2*math.Sqrt(float64(o.events+h.events))
+}
+
+// failedLocked: the path's probes fail or stopped answering. One that was
+// losing packets until then may have lost a retransmission too: it counts as
+// failed for good once silent for another timeout.
+func (st *probeState) failedLocked(now time.Time, t *Tuning, v *healthView) PathHealth {
+	h := PathHealth{State: HealthBad, Failed: true}
+	if n := len(st.short); n > 0 && now.Sub(st.short[n-1].at) < 2*st.hotTimeout() {
+		h.Spike, h.events = st.lossLocked()
+		h.Lossy = h.events >= 2 && h.Spike >= t.settleSpikes() || v.lately(now)
+		h.ByLoss = h.Lossy
+	}
 	return h
 }
 

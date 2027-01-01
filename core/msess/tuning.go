@@ -135,6 +135,11 @@ type healthView struct {
 	used    time.Time
 }
 
+// lately: judged lossy within HealthWindow.
+func (v *healthView) lately(now time.Time) bool {
+	return !v.lossyAt.IsZero() && now.Sub(v.lossyAt) < HealthWindow
+}
+
 // viewIdle: a non-default view not asked for this long is dropped.
 const viewIdle = 10 * time.Minute
 

@@ -2,6 +2,7 @@ package msess
 
 import (
 	"errors"
+	"math"
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
@@ -11,7 +12,16 @@ import (
 // a session on the first usable path in configuration order:
 //
 //   - the active path unusable (data stalled on it, or the prober finds it
-//     Bad) → the first usable path, in order; none usable → stay;
+//     Bad) → the first usable path, in order, one losing packets only when
+//     none is clean (then the one losing least); none usable → stay;
+//   - left for its loss alone, only for a path that loses clearly less:
+//     between paths losing alike a move gains nothing and sends what is
+//     under way again;
+//   - a path left as unusable or stalled is not taken again for a while,
+//     longer each time it lasts short, unless the active one failed; one
+//     losing packets then, only once HealthWindow showed no loss at all
+//     (or after LossyRetry): two retransmissions make a path unusable
+//     before its loss is known;
 //   - an earlier path usable long enough and not losing packets → move up to
 //     the earliest such; a path that fails again soon after is given a longer
 //     window next time. One that keeps losing a little (never unusable for
@@ -174,6 +184,11 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		}
 		return w + pm.jitter
 	}
+	// losing: known to lose packets, or it was left and lost one since
+	losing := func(name string, h PathHealth) bool {
+		t, ok := pm.leftAt[name]
+		return h.Lossy || h.events > 0 && ok && now.Sub(t) < LossyRetry
+	}
 	ready := func(p Path) bool { return pm.readyLocked(p.Name, now) }
 	usable := func(p Path) bool { return ready(p) && pr.HealthFor(p.Name, tn).State.Usable() }
 
@@ -189,6 +204,7 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		}
 	}
 	target, why, requeue := -1, "", true
+	var bad PathHealth // the active path's, when it is unusable
 	switch {
 	case act == nil:
 		target, why = pm.failoverTargetLocked(now, live, ready, usable)
@@ -206,31 +222,50 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 		switch {
 		case h.State != HealthBad && !h.Masked:
 		case h.Failed || !busy && !h.Masked:
-			why = "unusable"
+			why, bad = "unusable", h
 		case !gated && ref > 0 && float64(h.Cur) > tn.badRatio()*float64(ref)+float64(tn.badExtra()):
 			why = "slower under load"
 		}
 	}
 	if act != nil {
 		if why != "" {
-			// the first usable path, preferring one not just left for a stall
-			// (a bandwidth collapse the idle probes do not see). Stalled
-			// again where it stalled before: the bottleneck is likely shared
-			// (this node's own link) — stay rather than move back and forth,
+			// Stalled again where it stalled before (a bandwidth collapse the
+			// idle probes do not see): the bottleneck is likely shared (this
+			// node's own link) — stay rather than move back and forth,
 			// resending what is in flight each time.
-			fresh := func(p Path) bool {
+			unstuck := func(p Path) bool {
 				t, ok := pm.leftAt[p.Name]
 				return usable(p) && !(ok && pm.leftStuck[p.Name] && now.Sub(t) < tn.stuckWindow())
 			}
-			picks := []func(Path) bool{fresh, usable}
-			if why == "stalled" {
-				picks = picks[:1]
+			rested := func(p Path) bool {
+				t, ok := pm.leftAt[p.Name]
+				return unstuck(p) && !(ok && now.Sub(t) < window(p.Name))
+			}
+			picks := []func(Path) bool{rested}
+			switch {
+			case why == "stalled":
+				picks = append(picks, unstuck)
+			case bad.Failed && !bad.ByLoss:
+				picks = append(picks, unstuck, usable)
+			}
+			// one losing too is worth a move for loss only when it loses
+			// clearly less, by samples taken since the last move
+			worth := func(h PathHealth) bool {
+				return !bad.ByLoss || now.Sub(pm.lastSwitch) >= HealthWindow && h.clearlyBelow(bad)
 			}
 			for _, ok := range picks {
+				least := math.Inf(1)
 				for i, p := range order {
-					if i != ci && ok(p) {
+					if i == ci || !ok(p) {
+						continue
+					}
+					h := pr.HealthFor(p.Name, tn)
+					if !losing(p.Name, h) {
 						target = i
 						break
+					}
+					if h.Spike < least && worth(h) {
+						target, least = i, h.Spike
 					}
 				}
 				if target >= 0 {
@@ -250,7 +285,7 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 				}
 				// usable but still losing packets is where it was left, or
 				// close to it: moving up would only move back down
-				lossy := h.Lossy && now.Sub(away) < LossyRetry
+				lossy := losing(order[i].Name, h) && now.Sub(away) < LossyRetry
 				if ready(order[i]) && h.State != HealthBad && h.State != HealthUnknown && !lossy && usableFor >= window(order[i].Name) {
 					target, why, requeue = i, "recovered", false
 					break
@@ -260,9 +295,11 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 	}
 	if target >= 0 && target != ci && (act == nil || now.Sub(pm.lastSwitch) >= MinSwitchGap) {
 		tp := order[target]
-		if act != nil && target > ci {
-			// leaving: damp a path that failed soon after we moved up to it
+		if act != nil && why != "recovered" {
+			// leaving: damp a path that failed soon after we moved to it (once
+			// for a stay: a move that waits for its join comes by here again)
 			if t, ok := pm.upAt[cur]; ok && now.Sub(t) < FlapTime {
+				delete(pm.upAt, cur)
 				if pathByName(pm.paths, cur).Preferred && pm.win[cur] == 0 {
 					pm.win[cur] = tn.upWindow() // a preferred path's damping starts at the up window
 				} else {
@@ -275,9 +312,7 @@ func (pm *pathMgr) evalSelectorLocked(now time.Time) {
 			}
 			pm.leftAt[cur] = now
 		}
-		if target < ci {
-			pm.upAt[tp.Name] = now
-		}
+		pm.upAt[tp.Name] = now
 		if sf := live[tp.Name]; sf != nil {
 			pm.noteLocked(LiveEvent{At: now, Kind: "switch", From: cur, To: tp.Name, Why: why})
 			pm.cfg.Logf("[msess] %s: quality %s → %s (%s)", s.sidShort(), orDash(cur), tp.Name, why)
