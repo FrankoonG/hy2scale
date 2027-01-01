@@ -163,7 +163,7 @@ func WindowsAppRoot(file string) string {
 			return upTo(4)
 		}
 		return upTo(3)
-	case "programdata":
+	case "programdata", "windowsapps": // store apps kept on another drive
 		return upTo(3)
 	case "users":
 		if len(lower) < 5 || lower[3] != "appdata" {

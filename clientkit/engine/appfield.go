@@ -18,7 +18,8 @@ import (
 //   - a name ("chrome", "Safari"): the program's file name or app bundle,
 //     with or without ".exe" / ".app", in any case;
 //   - a path (with / or \): the program's full path; one ending in a
-//     separator is a folder and matches every program under it;
+//     separator is a folder and matches every program under it; in a
+//     Windows store app's folder, of any version of that app;
 //   - either with * for any run of characters.
 //
 // A connection has the values the host's process lookup gives
@@ -91,6 +92,26 @@ func globMatch(pattern, s string) bool {
 	return true
 }
 
+// storePath: a store app's program keeps its path's meaning over updates.
+// Windows installs each version in a folder of its own, named
+// name_version_architecture_resource_publisher under WindowsApps; the name
+// and the publisher tell the app, the rest is left out. Other paths are
+// returned as they are. p is folded (foldApp).
+func storePath(p string) string {
+	const store = "/windowsapps/"
+	at := strings.Index(p, store)
+	if at < 0 {
+		return p
+	}
+	at += len(store)
+	pkg, rest, _ := strings.Cut(p[at:], "/")
+	parts := strings.Split(pkg, "_")
+	if len(pkg) == len(p[at:]) || len(parts) < 5 {
+		return p // a program of the folder itself, or no package's name
+	}
+	return p[:at] + parts[0] + "_" + parts[len(parts)-1] + "/" + rest
+}
+
 // MatchApp reports whether rule value v matches got, one of a connection's
 // app values (a name, or a path when it has a separator).
 func MatchApp(v, got string) bool {
@@ -101,6 +122,9 @@ func MatchApp(v, got string) bool {
 	if pathValue(v) {
 		if !strings.Contains(got, "/") {
 			return false
+		}
+		if !strings.Contains(v, "*") { // a pattern says itself what varies
+			v, got = storePath(v), storePath(got)
 		}
 		// a macOS app bundle (as the file picker gives it) is the folder of
 		// the programs inside it
