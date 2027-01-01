@@ -83,6 +83,3 @@
 .iface-topo-legend-item.eg6 svg{color:#8b5cf6}
 @media(max-width:640px){.iface-topo-legend{display:none}}
 .iface-topo-actions{flex:0 1 auto;min-width:0}
-.iface-topo-actions .hy-btn{height:30px}
-.iface-topo-actions .hy-actions-overflow{width:30px;height:30px}
-.iface-topo-actions .hy-actions-row{flex-wrap:wrap;justify-content:flex-end;gap:6px}

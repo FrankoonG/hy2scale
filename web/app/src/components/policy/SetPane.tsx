@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, EditableTitle, IconStar, IconTrash, SegmentedControl, useConfirm, useToast } from '@hy2scale/ui';
+import { Card, EditableTitle, IconStar, IconTrash, SegmentedControl, useConfirm, useToast } from '@hy2scale/ui';
 import {
   createCondition, createPolicySet, deleteCondition, deletePolicySet, updateCondition, updateGroup, updatePolicySet,
   getPolicyCapabilities, PolicyValidationError,
@@ -10,7 +10,8 @@ import {
 import * as api from '@/api';
 import { useNodeStore } from '@/store/node';
 import { useUnsaved } from '@/store/unsaved';
-import { ContentActions } from '@/shell/ContentActions';
+import { BarButton } from '@/shell/BarButton';
+import { ContentActions, SaveButtons } from '@/shell/ContentActions';
 import FlowEditor from './FlowEditor';
 import { issueText } from './groups';
 import { refsList } from './RefsLine';
@@ -217,12 +218,9 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
         </div>
       </Card>
       <ContentActions>
-        {editing && isPolicy && cfg?.direct !== editing.id && <Button size="sm" icon={<IconStar size={14} />} onClick={setPrimary} data-testid="set-primary">{t('policy.group.setPrimary')}</Button>}
-        {editing && <Button size="sm" variant="danger" icon={<IconTrash size={14} />} onClick={remove} data-testid="set-delete">{t('app.delete')}</Button>}
-        <div className="con-save">
-          <Button size="sm" onClick={revert} disabled={!dirty || saving} data-testid="set-revert">{t('app.revert')}</Button>
-          <Button size="sm" variant="primary" onClick={save} loading={saving} disabled={!dirty} data-testid="set-save">{t('app.save')}</Button>
-        </div>
+        {editing && isPolicy && cfg?.direct !== editing.id && <BarButton icon={IconStar} label={t('policy.group.setPrimary')} onClick={setPrimary} testId="set-primary" />}
+        {editing && <BarButton icon={IconTrash} label={t('app.delete')} danger onClick={remove} testId="set-delete" />}
+        <SaveButtons dirty={dirty} saving={saving} onSave={save} onRevert={revert} testId="set-save" revertTestId="set-revert" />
       </ContentActions>
     </>
   );

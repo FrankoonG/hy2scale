@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Button, Badge, IconPlus, IconLogOut, IconPencil, IconPower, IconShare2, IconTrash, IconUndo, Table, Tooltip, IconCircleAlert,
+  Card, Badge, IconPlus, IconLogOut, IconPencil, IconPower, IconShare2, IconTrash, IconUndo, Table, Tooltip, IconCircleAlert,
   actionsColumn, useToast, useSelection, useModalState, type Column,
 } from '@hy2scale/ui';
 import type { UserConfig, Session, PasswordConflicts } from '@/api';
@@ -23,6 +23,7 @@ import { AreaList } from '@/shell/area';
 import { exitFacet, useFacets } from '@/shell/facets';
 import { useAskedOpen } from '@/hooks/useNavSelect';
 import { usePageFilter } from '@/store/searchScope';
+import { BarButton } from '@/shell/BarButton';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import UsageMeter from '@/components/UsageMeter';
@@ -259,8 +260,8 @@ export default function UsersPage() {
       <SelectionBar count={selection.count} onClear={selection.clear}>
         <BulkButtons selected={selected} isEnabled={(u) => u.enabled}
           onToggle={(enabled) => actions.toggle(selected, enabled)} onDelete={() => actions.remove(selected)}
-          deleteLabel={leaving ? t('users.leave') : undefined}>
-          <Button size="sm" icon={<IconUndo size={14} />} onClick={() => actions.reset(selected)} data-testid="bulk-reset">{t('users.bulkResetTraffic')}</Button>
+          deleteLabel={leaving ? t('users.leave') : undefined} deleteIcon={leaving ? IconLogOut : undefined}>
+          <BarButton icon={IconUndo} label={t('users.bulkResetTraffic')} onClick={() => actions.reset(selected)} testId="bulk-reset" />
         </BulkButtons>
       </SelectionBar>
       <Card fill={1} noPadding>

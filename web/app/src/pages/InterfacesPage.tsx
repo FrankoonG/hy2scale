@@ -4,8 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  Button, IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
-  IconShare2, IconTrash, IconZap, ActionButtons, useToast, useConfirm, useSelection, type RowAction,
+  IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
+  IconShare2, IconTrash, IconZap, useToast, useConfirm, useSelection, type RowAction,
 } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { IfaceEntry, IfaceFamily, IfaceFamilyKey, IfaceAddr, Egress } from '@/api/types';
@@ -20,6 +20,7 @@ import { useIfaceOpts } from '@/store/ifaceOpts';
 import { useNodeStore } from '@/store/node';
 import { usePageActions } from '@/store/barActions';
 import { AreaList, Dot, type AreaItem } from '@/shell/area';
+import { BarActions, BarButton } from '@/shell/BarButton';
 import SelectionBar from '@/shell/SelectionBar';
 import { BulkButtons } from '@/components/SelectionActions';
 
@@ -258,13 +259,13 @@ export default function InterfacesPage() {
   // In the content bar: one selected interface's own actions; of several,
   // what they have in common.
   const selActions = () => {
-    if (selectedItems.length === 1) return <ActionButtons actions={ifaceActions(selectedItems[0])} />;
+    if (selectedItems.length === 1) return <BarActions actions={ifaceActions(selectedItems[0])} />;
     const own = selectedItems.every((x) => x.kind === 'child');
     const pub = selectedItems.filter(detectable);
     const dhcp = selectedItems.filter(leased);
     const extra = <>
-      {own && dhcp.length > 0 && <Button size="sm" icon={<IconRotateCw size={14} />} onClick={() => dhcp.forEach(renew)} data-testid="bulk-renew">{t('iface.renew')}</Button>}
-      {pub.length > 0 && <Button size="sm" icon={<IconRefreshCw size={14} />} onClick={() => pub.forEach(refreshOne)} data-testid="bulk-refresh-public">{t('iface.refreshPublic')}</Button>}
+      {own && dhcp.length > 0 && <BarButton icon={IconRotateCw} label={t('iface.renew')} onClick={() => dhcp.forEach(renew)} testId="bulk-renew" />}
+      {pub.length > 0 && <BarButton icon={IconRefreshCw} label={t('iface.refreshPublic')} onClick={() => pub.forEach(refreshOne)} testId="bulk-refresh-public" />}
     </>;
     if (!own) return extra;
     return (

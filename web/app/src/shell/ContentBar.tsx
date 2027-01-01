@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
-import { Button, HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
+import { HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
 import ThemeMenu from '@/components/ThemeMenu';
 import UserMenu from '@/components/UserMenu';
 import { offProps, useBarActions } from '@/store/barActions';
@@ -59,9 +59,7 @@ export default function ContentBar({ title, listShown, narrow, onMenu, search }:
   const shown = loose.length > room ? loose.slice(0, room - 1) : loose;
   const extra = loose.slice(shown.length);
 
-  const icon = (a: (typeof actions)[number]) => (sub && a.wide && !narrow) ? (
-    <Button key={a.id} size="sm" icon={a.icon} disabled={a.disabled} onClick={a.onClick} data-testid={a.testId}>{a.label}</Button>
-  ) : (
+  const icon = (a: (typeof actions)[number]) => (
     <HoverTip key={a.id} label={a.hover ?? a.label}>
       <button type="button" className={clsx('con-icon', a.active && 'active', a.danger && 'danger')} {...offProps(a)}
         aria-label={a.label} onClick={(e) => { if (!a.disabled) a.onClick(e); }} data-testid={a.testId}>{a.icon}</button>

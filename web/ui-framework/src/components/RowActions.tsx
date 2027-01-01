@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { Button, IconButton } from './Button';
+import { IconButton } from './Button';
 import { HoverCard } from './HoverTip';
 import { useUiLabels } from './UiLabels';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -62,18 +62,6 @@ export function RowActions({ actions, className, menuOnly }: { actions: Given; c
         </HoverCard>
       )}
     </div>
-  );
-}
-
-/** The same actions as buttons with their words, for a bar over one object. */
-export function ActionButtons({ actions }: { actions: Given }) {
-  return (
-    <>
-      {(actions.filter(Boolean) as RowAction[]).map((a) => (
-        <Button key={a.key} size="sm" variant={a.danger ? 'danger' : 'default'} icon={<a.icon size={14} />} disabled={a.disabled}
-          data-testid={a.testId ?? `act-${a.key}`} onClick={(e) => a.onClick(e.currentTarget)}>{a.label}</Button>
-      ))}
-    </>
   );
 }
 

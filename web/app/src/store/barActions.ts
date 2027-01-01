@@ -21,8 +21,6 @@ export interface BarAction {
   pin?: boolean;
   /** shown on hover, beside the action */
   hover?: ReactNode;
-  /** a sub-page's main action: with its label in the content bar */
-  wide?: boolean;
   testId?: string;
 }
 

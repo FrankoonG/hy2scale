@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Card, FormGrid, FormGroup, FormStack, Hint, IconSettings, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
+import { Button, Card, FormGrid, FormGroup, FormStack, Hint, IconSettings, IconTrash, Input, Modal, Toggle, useConfirm, useToast } from '@hy2scale/ui';
 import { getStorageSettings, updateStorageSettings, wipeStorage, type StorageKind } from '@/api/storage';
 import { fmtBytes } from '@/hooks/useFormat';
+import { BarButton } from '@/shell/BarButton';
 import { ContentActions, SaveActions } from '@/shell/ContentActions';
 import type { BarAction } from '@/store/barActions';
 import type { StoredFeature } from './FeatureGate';
@@ -81,7 +82,7 @@ function useStorageForm(kind: StoredFeature, cur?: StorageKind) {
   );
   const saveButton = <Button variant="primary" onClick={save} loading={saving} disabled={!dirty} data-testid={`storage-${kind}-save`}>{t('app.save')}</Button>;
   const wipeButton = <Button variant="danger" onClick={wipe} disabled={!cur?.used_bytes} data-testid={`storage-${kind}-wipe`}>{t('storage.wipe')}</Button>;
-  return { fields, saveButton, wipeButton, dirty, saving, save, revert };
+  return { fields, saveButton, wipeButton, dirty, saving, save, revert, wipe };
 }
 
 function Used({ cur }: { cur?: StorageKind }) {
@@ -97,7 +98,7 @@ export function StorageCard({ kind }: { kind: StoredFeature }) {
   return (
     <Card title={t(`storage.${kind}`)} actions={<Used cur={cur} />}>
       {f.fields}
-      <ContentActions>{f.wipeButton}</ContentActions>
+      <ContentActions><BarButton icon={IconTrash} label={t('storage.wipe')} danger onClick={f.wipe} disabled={!cur?.used_bytes} testId={`storage-${kind}-wipe`} /></ContentActions>
       <SaveActions dirty={f.dirty} saving={f.saving} onSave={f.save} onRevert={f.revert} testId={`storage-${kind}-save`} />
     </Card>
   );

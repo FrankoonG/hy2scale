@@ -3,8 +3,8 @@ import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Button, IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconShare2, IconTrash, IconZap,
-  ActionButtons, useToast, useConfirm, useSelection, type RowAction,
+  IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconShare2, IconTrash, IconZap,
+  useToast, useConfirm, useSelection, type RowAction,
 } from '@hy2scale/ui';
 import type { TopologyNode } from '@/api';
 import * as api from '@/api';
@@ -25,6 +25,7 @@ import { latencyClass } from '@/utils/latency';
 import { fmtPunchAddr, punchesFor } from '@/utils/punch';
 import VersionBadge from '@/components/VersionBadge';
 import { PublicIP } from '@/components/CountryFlag';
+import { BarActions, BarButton } from '@/shell/BarButton';
 import SelectionBar from '@/shell/SelectionBar';
 import { BulkButtons } from '@/components/SelectionActions';
 import { AreaList, Dot } from '@/shell/area';
@@ -237,16 +238,16 @@ export default function NodesPage() {
     const peers = picked.filter((x) => !x.n.is_self);
     const own = peers.filter((x) => isOwnNode(x.n, x.key));
     const keys = peers.map((x) => x.key);
+    const nested = peers.every((x) => x.n.nested);
     return (
       <SelectionBar count={selection.count} onClear={selection.clear} more={more || undefined}>
         {picked.length === 1
           // the canvas's own card opens the remote panel
-          ? <ActionButtons actions={nodeActions(picked[0].n, picked[0].key).filter((a) => a && a.key !== 'remote')} />
+          ? <BarActions actions={nodeActions(picked[0].n, picked[0].key).filter((a) => a && a.key !== 'remote')} />
           : (
             <BulkButtons selected={peers} isEnabled={(x) => !x.n.disabled} onToggle={(on) => setDisabled(keys, !on)}
               onDelete={own.length ? () => deleteNodes(own.map((x) => x.key)) : undefined}>
-              {peers.some((x) => !x.n.nested) && <Button size="sm" icon={<IconNetwork size={14} />} onClick={() => setNestedAll(keys, true)}>{t('nodes.bulkEnableNested')}</Button>}
-              {peers.some((x) => x.n.nested) && <Button size="sm" icon={<IconNetwork size={14} />} onClick={() => setNestedAll(keys, false)}>{t('nodes.bulkDisableNested')}</Button>}
+              {peers.length > 0 && <BarButton icon={IconNetwork} active={nested} label={t(nested ? 'nodes.bulkDisableNested' : 'nodes.bulkEnableNested')} onClick={() => setNestedAll(keys, !nested)} testId="bulk-nested" />}
             </BulkButtons>
           )}
       </SelectionBar>

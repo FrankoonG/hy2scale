@@ -3,17 +3,17 @@ import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Card, Badge, Button, IconCrown, IconEyeOff, IconLink, IconLogOut, IconPlus, IconShield, IconShieldCheck, IconTrash, IconUserPlus, Table,
-  Toggle, actionsColumn, useConfirm, useModalState, useSelection, useToast, type Column,
+  Card, Badge, Button, IconCrown, IconEyeOff, IconLink, IconLogOut, IconPlus, IconPower, IconShield, IconShieldCheck, IconTrash, IconUserPlus, Table,
+  actionsColumn, useConfirm, useModalState, useSelection, useToast, type Column,
 } from '@hy2scale/ui';
 import {
   getMeshNetworks, setMeshEnabled, leaveMeshNetwork, setMeshMemberRole, removeMeshMember, forgetMeshMember, transferMeshNetwork,
   getMeshAdmissions, resolveMeshAdmission, type MeshMember, type MeshNetwork,
 } from '@/api/mesh';
-import ResponsiveActions from '@/components/ResponsiveActions';
 import { AreaList, Dot } from '@/shell/area';
 import { ContentActions } from '@/shell/ContentActions';
-import { pickRow } from '@/shell/SelectionBar';
+import { BarButton } from '@/shell/BarButton';
+import SelectionBar, { pickRow } from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
 import { ListScope } from '@/hooks/useDeselectOnBlankClick';
 import { pickSelected } from '@/components/SelectionActions';
@@ -111,7 +111,7 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
     const author = net.departure && (members.find((m) => m.device === net.departure!.author)?.name || net.departure.author.slice(0, 12));
     return (
       <Card>
-        <ContentActions><Button size="sm" variant="danger" icon={<IconTrash size={14} />} onClick={drop} data-testid={`mesh-delete-${net.id}`}>{t('mesh.deleteLocal')}</Button></ContentActions>
+        <ContentActions><BarButton icon={IconTrash} label={t('mesh.deleteLocal')} danger onClick={drop} testId={`mesh-delete-${net.id}`} /></ContentActions>
         <Badge variant="warn">{t(`mesh.state.${net.state}`)}</Badge>
         {net.departure && <p>{t(net.state === 'removed' ? 'mesh.removedDetails' : 'mesh.leftDetails', {
           author, time: new Date(net.departure.at).toLocaleString(),
@@ -157,16 +157,15 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
 
   return (
     <Card noPadding>
+      <SelectionBar count={selection.count} onClear={selection.clear}>
+        {removable.length > 0 && <BarButton icon={IconTrash} label={t('mesh.remove')} danger onClick={() => remove(removable)} testId="mesh-member-remove" />}
+      </SelectionBar>
       <ContentActions>
-        <ResponsiveActions selectedCount={selection.count} onClearSelection={selection.clear} narrowAt={selection.count ? 1100 : 640}>
-          {removable.length > 0 && (
-            <Button size="sm" variant="danger" icon={<IconTrash size={14} />} data-testid="mesh-member-remove" onClick={() => remove(removable)}>{t('mesh.remove')}</Button>
-          )}
-          <Toggle size="sm" checked={net.enabled} disabled={busy} onChange={(e) => toggle(e.target.checked)} data-testid={`mesh-enable-${net.id}`} />
-          {can(net, 'invite') && <Button size="sm" icon={<IconUserPlus size={14} />} onClick={(e) => onInvite(net.id, e)} data-testid={`mesh-invite-${net.id}`}>{t('mesh.invite')}</Button>}
-          <Button size="sm" variant="danger" icon={<IconLogOut size={14} />} disabled={!can(net, 'leave')} title={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
-            onClick={leave} data-testid={`mesh-leave-${net.id}`}>{t('mesh.leave')}</Button>
-      </ResponsiveActions>
+        <BarButton icon={IconPower} label={t(net.enabled ? 'app.bulkDisable' : 'app.bulkEnable')} active={net.enabled} loading={busy}
+          onClick={() => toggle(!net.enabled)} testId={`mesh-enable-${net.id}`} />
+        {can(net, 'invite') && <BarButton icon={IconUserPlus} label={t('mesh.invite')} onClick={(e) => onInvite(net.id, e)} testId={`mesh-invite-${net.id}`} />}
+        <BarButton icon={IconLogOut} label={t('mesh.leave')} danger disabled={!can(net, 'leave')} tip={can(net, 'leave') ? undefined : t('mesh.transferFirst')}
+          onClick={leave} testId={`mesh-leave-${net.id}`} />
       </ContentActions>
       <div className="mesh-net-meta">
         {net.role && <Badge variant={roleVariant(net.role)}>{t(`mesh.roles.${net.role}`)}</Badge>}

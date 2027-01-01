@@ -134,12 +134,16 @@
 .con-crumb-count{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--type-bg);color:var(--text-secondary)}
 .con-crumb-sep{flex:none;color:var(--text-muted)}
 .con-fill{flex:1;min-width:0}
-.con-content-actions{display:flex;align-items:center;gap:6px;flex:none}
+.con-content-actions{display:flex;align-items:center;flex:none}
 .con-content-actions:empty{display:none}
-.con-content-actions .hy-btn{padding:5px 12px;font-size:12px}
 /* always the last, apart from the actions of what is selected */
-.con-save{order:1;display:flex;align-items:center;gap:6px;flex:none}
-.con-save:not(:only-child){margin-left:4px;padding-left:10px;border-left:1px solid var(--border)}
+.con-save{order:1;display:flex;align-items:center;flex:none}
+.con-save:not(:only-child),.con-own:not(:only-child)>.con-save{margin-left:6px;padding-left:6px;border-left:1px solid var(--border)}
+.con-own{display:contents}
+.con-selected{display:flex;align-items:center}
+.con-selected:not(:last-child),.con-own:not(:last-child)>.con-selected{margin-right:6px;padding-right:6px;border-right:1px solid var(--border)}
+.con-count{display:flex;align-items:center;gap:4px;height:22px;margin-right:4px;padding:0 7px;border:none;border-radius:999px;background:var(--primary-light);color:var(--primary);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.con-count:hover{background:var(--primary);color:#fff}
 .con-actions{display:flex;align-items:center;flex:none}
 .con-actions:empty{display:none}
 .con-icon{display:flex;align-items:center;justify-content:center;width:32px;height:30px;padding:0;border:none;background:none;border-radius:var(--radius-sm);cursor:pointer;color:var(--text-secondary);flex-shrink:0}
@@ -151,6 +155,8 @@
 .con-me{display:grid;place-items:center;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:var(--primary-light);color:var(--primary);box-shadow:0 0 0 1px var(--border);font:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;flex:none}
 .con-me:hover,.con-me[aria-expanded="true"]{box-shadow:0 0 0 2px var(--primary)}
 .con-me:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.con-icon.primary:not(:disabled){background:var(--primary);color:#fff}
+.con-icon.primary:not(:disabled):hover{background:var(--primary-dark)}
 .con-icon.danger:hover:not(:disabled){background:var(--red-bg);color:var(--red)}
 .con-menu{padding:5px;min-width:170px}
 .con-menu .hy-dropdown-item svg{width:16px;height:16px;flex:none}
@@ -179,7 +185,6 @@
 /* a table runs to the content's edges */
 .con-content .hy-card.no-pad>.hy-card-body{margin:0 -24px}
 
-.con-content-actions .spacer{display:none}
 .seg-row{display:flex;align-items:center;gap:8px}
 
 /* A line at the top of a page, under the content bar */

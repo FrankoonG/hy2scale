@@ -8,15 +8,6 @@
 .hy-topo-graph-topbar{position:absolute;top:10px;left:12px;right:12px;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:12px;pointer-events:none;cursor:default}
 .hy-topo-graph-topbar>*{pointer-events:auto}
 .hy-topo-graph-actions{flex:0 1 auto;min-width:0}
-.hy-topo-graph-actions .hy-btn{height:30px}
-/* Ghost buttons (Import / Export) get an outline on the canvas. */
-.hy-topo-graph-actions .hy-btn.ghost,.iface-topo-actions .hy-btn.ghost{border:1px solid var(--border);background:var(--surface);color:var(--text)}
-.hy-topo-graph-actions .hy-btn.ghost:hover,.iface-topo-actions .hy-btn.ghost:hover{border-color:var(--primary);color:var(--primary);background:var(--surface)}
-.hy-topo-graph-actions .hy-actions-overflow,.iface-topo-actions .hy-actions-overflow{border-color:var(--border);background:var(--surface);color:var(--text-secondary)}
-.hy-topo-graph-actions .hy-actions-overflow{width:30px;height:30px}
-.hy-topo-graph-actions .hy-actions-overflow:hover,.hy-topo-graph-actions .hy-actions-overflow.open,
-.iface-topo-actions .hy-actions-overflow:hover,.iface-topo-actions .hy-actions-overflow.open{background:var(--surface);color:var(--primary);border-color:var(--primary)}
-.hy-topo-graph-actions .hy-actions-row{flex-wrap:wrap;justify-content:flex-end;gap:6px}
 .hy-topo-graph-svg{flex:1;min-height:0;width:100%;display:block}
 .hy-topo-graph.is-preset .hy-topo-dot{cursor:pointer}
 .hy-topo-graph.is-custom .hy-topo-dot{cursor:grab}

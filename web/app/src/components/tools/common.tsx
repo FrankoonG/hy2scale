@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Input } from '@hy2scale/ui';
+import { Button, Input, IconTrash } from '@hy2scale/ui';
+import { BarButton } from '@/shell/BarButton';
 import { clearToolsHistory, getToolsHistory, setToolsHistoryMax, type ToolAvail, type ToolsHistory } from '@/api/tools';
 
 const HISTORY_KEY = ['toolsHistory'];
@@ -99,8 +100,8 @@ export function HistoryLimit() {
       <Input className="tool-num" type="number" min={0} max={200} value={max} data-testid="tools-history-max"
         onChange={(e) => setMax(e.target.value)} onBlur={save}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); } }} />
-      <Button size="sm" disabled={empty} data-testid="tools-history-clear"
-        onClick={async () => qc.setQueryData(HISTORY_KEY, await clearToolsHistory())}>{t('tools.historyClear')}</Button>
+      <BarButton icon={IconTrash} label={t('tools.historyClear')} danger disabled={empty} testId="tools-history-clear"
+        onClick={async () => qc.setQueryData(HISTORY_KEY, await clearToolsHistory())} />
     </div>
   );
 }

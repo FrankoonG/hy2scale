@@ -66,8 +66,8 @@ export default function TlsTab() {
   ];
 
   usePageActions('tls', [
-    { key: 'new', wide: true, icon: <IconPlus />, label: t('tls.new'), testId: 'tls-new', onClick: (e) => edit.show(null, e) },
-    { key: 'ca', wide: true, icon: <IconShieldCheck />, label: t('tls.newCa'), testId: 'tls-new-ca', onClick: (e) => newCa.show(null, e) },
+    { key: 'new', icon: <IconPlus />, label: t('tls.new'), testId: 'tls-new', onClick: (e) => edit.show(null, e) },
+    { key: 'ca', icon: <IconShieldCheck />, label: t('tls.newCa'), testId: 'tls-new-ca', onClick: (e) => newCa.show(null, e) },
   ], true);
   // the search opens a certificate
   useAskedOpen((id) => { const c = certs.find((x) => x.id === id); if (c) edit.show(c); return !!c; });

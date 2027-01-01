@@ -109,7 +109,7 @@ function WireGuardPanels({ wgQ }: { wgQ: UseQueryResult<api.WireGuardConfig> }) 
   ];
 
   usePageActions('wireguard', [
-    { key: 'add', wide: true, icon: <IconPlus />, label: t('wg.addPeer'), testId: 'wg-add-peer', onClick: (e) => edit.show(null, e) },
+    { key: 'add', icon: <IconPlus />, label: t('wg.addPeer'), testId: 'wg-add-peer', onClick: (e) => edit.show(null, e) },
     ...ie.actions,
   ], true);
 

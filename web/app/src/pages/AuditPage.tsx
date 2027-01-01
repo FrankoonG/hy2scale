@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -171,8 +171,8 @@ export default function AuditPage() {
   const detail = useModalState<AuditRecord>();
 
   const columns: Column<AuditRecord>[] = [
-    { key: 'time', title: t('audit.time'), render: (r) => <span className="mono nowrap">{fmtTime(r.start)}</span>, sortValue: (r) => r.start, hideable: false },
-    { key: 'dur', title: t('audit.duration'), render: (r) => <span className="nowrap">{fmtDur(Math.max(0, r.end - r.start))}{r.partial ? ' …' : ''}</span>, sortValue: (r) => r.end - r.start },
+    { key: 'time', title: t('audit.time'), render: (r) => <TimeCell r={r} />, sortValue: (r) => r.start, hideable: false },
+    { key: 'dur', title: t('audit.duration'), render: (r) => <span className="nowrap">{fmtDur(Math.max(0, r.end - r.start))}{r.partial ? ' …' : ''}</span>, sortValue: (r) => r.end - r.start, defaultHidden: true },
     { key: 'proto', title: t('audit.proto'), render: (r) => <ProtoCell r={r} />, sortValue: (r) => r.app || r.proto },
     { key: 'inbound', title: t('audit.inbound'), render: (r) => <Badge variant="muted">{t(`audit.in.${r.inbound}`, { defaultValue: r.inbound })}</Badge> },
     { key: 'src', title: t('audit.source'), render: (r) => <Source r={r} />, sortValue: (r) => r.user || r.src || '' },
@@ -285,18 +285,19 @@ function AuditSummary({ stats, loading }: { stats: AuditStats | null; loading: b
   if (!stats) {
     return loading ? <Card><div className="audit-summary-wait muted" data-testid="audit-summary-loading">{t('audit.loading')}</div></Card> : null;
   }
-  const top = (title: string, list?: { key: string; bytes: number; ip?: string }[], addr = false, name?: (k: string) => string) => (
-    <div className="audit-top">
+  const top = (title: string, list?: { key: string; bytes: number; ip?: string }[], addr = false, name?: (k: string) => string) => {
+    const shown = (list || []).filter((x) => x.bytes > 0); // a refused sign-in moved nothing
+    return <div className="audit-top">
       <div className="audit-top-title">{title}</div>
-      {(list || []).slice(0, 5).map((x) => (
+      {shown.slice(0, 5).map((x) => (
         <div className="audit-top-row" key={x.key}>
           <span className="audit-top-key">{(x.ip || addr) && <IPFlag addr={x.ip || x.key} />}{x.key ? (name ? name(x.key) : x.key) : '—'}</span>
           <span className="muted num">{fmtBytes(x.bytes)}</span>
         </div>
       ))}
-      {!list?.length && <div className="muted">—</div>}
-    </div>
-  );
+      {!shown.length && <div className="muted">—</div>}
+    </div>;
+  };
   return (
     <Card>
       <div className="audit-summary" data-testid="audit-summary">
@@ -316,6 +317,16 @@ function AuditSummary({ stats, loading }: { stats: AuditStats | null; loading: b
         </div>
       )}
     </Card>
+  );
+}
+
+/** When it began, and how long it lasted. */
+function TimeCell({ r }: { r: AuditRecord }) {
+  return (
+    <span className="audit-addr">
+      <span className="mono nowrap">{fmtTime(r.start)}</span>
+      <span className="muted nowrap audit-dur">{fmtDur(Math.max(0, r.end - r.start))}{r.partial ? ' …' : ''}</span>
+    </span>
   );
 }
 
@@ -357,7 +368,8 @@ function PolicyCell({ r }: { r: AuditRecord }) {
   const why = r.reason ? t(`audit.reason.${r.reason}`, { defaultValue: r.reason }) : '';
   return (
     <span className="audit-addr" title={why || undefined}>
-      {r.terminal && <span><Badge variant={TERM_TONE[r.terminal] ?? 'muted'}>{t(`policy.termKind.${r.terminal}`, { defaultValue: r.terminal })}</Badge></span>}
+      {/* the exit has its own column */}
+      {r.terminal && (r.terminal !== 'exit' || !(r.rule || why)) && <span><Badge variant={TERM_TONE[r.terminal] ?? 'muted'}>{t(`policy.termKind.${r.terminal}`, { defaultValue: r.terminal })}</Badge></span>}
       {r.rule ? <span className="muted nowrap">{r.rule}</span> : why && <span className="muted nowrap">{why}</span>}
     </span>
   );
@@ -368,8 +380,9 @@ function Dest({ r }: { r: AuditRecord }) {
   const port = r.dst ? r.dst.slice(r.dst.lastIndexOf(':') + 1) : '';
   return (
     <span className="audit-addr">
-      <span className="nowrap">{isIPLiteral(host) && <IPFlag addr={host} />}<b>{host}</b>{port && <span className="muted">:{port}</span>}</span>
+      {host && <span className="nowrap">{isIPLiteral(host) && <IPFlag addr={host} />}<b>{host}</b>{port && <span className="muted">:{port}</span>}</span>}
       {ip && <span className="mono muted nowrap"><IPFlag addr={ip} />{ip}</span>}
+      {r.error && <span className="audit-why" title={r.error} data-testid="audit-why">{r.error}</span>}
     </span>
   );
 }
@@ -378,12 +391,14 @@ function ExitCell({ r }: { r: AuditRecord }) {
   const { t } = useTranslation();
   if (r.exit === 'node' && r.exit_path) {
     return (
-      <span className="audit-path nowrap">
-        {r.exit_path.split('/').map((h, i) => <span key={i} className="audit-hop">{h}</span>)}
-        {r.exit_mode && <span className="muted"> · {t(`audit.mode.${r.exit_mode}`, { defaultValue: r.exit_mode })}</span>}
+      <span className="audit-addr">
+        <span className="audit-path">{r.exit_path.split('/').map((h, i) => <span key={i} className="audit-hop">{h}</span>)}</span>
+        {r.exit_mode && <span className="muted nowrap">{t(`audit.mode.${r.exit_mode}`, { defaultValue: r.exit_mode })}</span>}
       </span>
     );
   }
+  // a refused sign-in went nowhere
+  if (r.result === 'refused' && !r.dst) return <span className="muted">—</span>;
   return <span className="nowrap">{t(`audit.exitKind.${r.exit || 'direct'}`)}</span>;
 }
 
@@ -396,41 +411,44 @@ function ResultBadge({ r }: { r: AuditRecord }) {
   const { t } = useTranslation();
   const res = r.result || 'ok';
   const v = res === 'ok' ? 'green' : res === 'blocked' ? 'orange' : 'red';
-  return <span title={r.error || undefined}><Badge variant={v}>{t(`audit.res.${res}`)}</Badge></span>;
+  return <Badge variant={v}>{t(`audit.res.${res}`)}</Badge>;
 }
 
 function AuditDetail({ open, onClose, animateFrom, record: r }: { open: boolean; onClose: () => void; animateFrom?: { x: number; y: number }; record?: AuditRecord }) {
   const { t } = useTranslation();
   if (!r) return null;
-  const dash = <span className="muted">—</span>;
-  const items: DetailItem[] = [
-    [t('audit.start'), <span className="mono">{fmtTime(r.start)}</span>],
-    [t('audit.end'), <span className="mono">{fmtTime(r.end)}{r.partial ? ` (${t('audit.ongoing')})` : ''}</span>],
+  const mono = (x?: string) => x && <span className="mono">{x}</span>;
+  // only what is known of this flow
+  const known: [string, ReactNode][] = [
+    [t('audit.start'), mono(fmtTime(r.start))],
+    [t('audit.end'), mono(fmtTime(r.end) + (r.partial ? ` (${t('audit.ongoing')})` : ''))],
     [t('audit.duration'), fmtDur(Math.max(0, r.end - r.start))],
     [t('audit.proto'), r.app ? `${appName(r.app)} · ${r.proto.toUpperCase()}` : r.proto.toUpperCase()],
     [t('audit.inbound'), t(`audit.in.${r.inbound}`, { defaultValue: r.inbound })],
-    [t('audit.user'), r.user || dash],
-    [t('audit.entry'), r.entry || dash],
-    [t('audit.sourceAddr'), r.src ? <span className="mono">{r.src}</span> : dash],
-    [t('audit.peerAddr'), r.src_peer ? <span className="mono">{r.src_peer}</span> : dash],
-    [t('audit.fromNode'), r.src_node || dash],
-    [t('audit.inIface'), r.in_iface || dash],
-    [t('audit.srcMac'), r.src_mac ? <span className="mono">{r.src_mac}</span> : dash],
-    [t('audit.requested'), r.dst ? <span className="mono">{r.dst}</span> : dash],
-    [t('audit.host'), r.dst_host || dash],
-    [t('audit.dialled'), r.dst_ip ? <span className="mono">{r.dst_ip}</span> : dash],
-    [t('audit.policy'), <PolicyCell r={r} />],
-    [t('audit.reasonTitle'), r.reason ? t(`audit.reason.${r.reason}`, { defaultValue: r.reason }) : dash],
-    [t('audit.exit'), <ExitCell r={r} />],
-    [t('audit.egress'), <Egress r={r} />],
+    [t('audit.user'), r.user],
+    [t('audit.entry'), r.entry],
+    [t('audit.sourceAddr'), mono(r.src)],
+    [t('audit.peerAddr'), mono(r.src_peer)],
+    [t('audit.fromNode'), r.src_node],
+    [t('audit.inIface'), r.in_iface],
+    [t('audit.srcMac'), mono(r.src_mac)],
+    [t('audit.requested'), mono(r.dst)],
+    [t('audit.host'), r.dst_host !== hostOf(r.dst) && r.dst_host],
+    [t('audit.dialled'), mono(r.dst_ip)],
+    [t('audit.policy'), (r.terminal || r.rule) && <PolicyCell r={r} />],
+    [t('audit.reasonTitle'), r.rule && r.reason && t(`audit.reason.${r.reason}`, { defaultValue: r.reason })],
+    [t('audit.exit'), r.exit && !(r.result === 'refused' && !r.dst) && <ExitCell r={r} />],
+    [t('audit.egress'), (r.egress_iface || r.egress_src) && <Egress r={r} />],
     [t('audit.up'), fmtBytes(r.up || 0)],
     [t('audit.down'), fmtBytes(r.down || 0)],
-    [t('audit.result'), <><ResultBadge r={r} />{r.error && <span className="muted"> {r.error}</span>}</>],
+    [t('audit.result'), <ResultBadge r={r} />],
   ];
+  const items = known.filter(([, v]) => v) as DetailItem[];
   return (
     <Modal open={open} onClose={onClose} animateFrom={animateFrom} wide title={t('audit.flow')}
       footer={<><span className="spacer" /><Button onClick={onClose}>{t('app.close')}</Button></>}>
       <div data-testid="audit-detail">
+        {r.error && <div className="audit-error" data-testid="audit-error">{r.error}</div>}
         <DetailGrid items={items} variant="plain" columns={3} />
         <div className="audit-geo">
           <GeoBlock title={t('audit.source')} addr={r.src_peer || r.src} />

@@ -89,7 +89,7 @@ export default function SettingsPage() {
   ) : activeTab === 'web' ? (
     <SaveActions dirty={web.dirty} saving={web.saving} onSave={web.save} onRevert={web.revert} />
   ) : activeTab === 'account' ? (
-    <SaveActions dirty={pw.dirty} saving={pw.saving} onSave={pw.save} onRevert={pw.revert} saveLabel={t('settings.update')} />
+    <SaveActions dirty={pw.dirty} saving={pw.saving} onSave={pw.save} onRevert={pw.revert} />
   ) : null;
 
   return (
