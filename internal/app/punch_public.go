@@ -47,7 +47,7 @@ type punchPublic struct {
 	left map[string]bool // users with a contact there is no place for, by ID
 	// retry: route → its next public attempt; attempts back off by themselves,
 	// slower than the route's own
-	retry map[string]publicRetry
+	retry map[string]nodepunch.Retry
 }
 
 type punchPublicFile struct {
@@ -68,20 +68,13 @@ type issuedContact struct {
 	Seen  int64  `yaml:"seen"`  // unix seconds: given or asked for last
 }
 
-type publicRetry struct {
-	at   time.Time
-	wait time.Duration
-}
-
 const (
-	publicRetryMin = 30 * time.Second
-	publicRetryMax = 10 * time.Minute
 	contactWait    = 6 * time.Second // (a client waits 10 s for the whole answer)
 	contactRefresh = 6 * time.Hour   // a contact kept is asked for again on a connection this old
 )
 
 func newPunchPublic(a *App) *punchPublic {
-	p := &punchPublic{a: a, kick: make(chan struct{}, 1), ready: make(chan struct{}), retry: make(map[string]publicRetry),
+	p := &punchPublic{a: a, kick: make(chan struct{}, 1), ready: make(chan struct{}), retry: make(map[string]nodepunch.Retry),
 		// one request of a user at once, 3 in a row, then one in 20 s; as
 		// many slots as users waited for, so that nobody can fill them
 		gate: punch.Gate{Active: nodepunch.MaxUsers, PerSource: 1, PerKey: 1, Burst: 3, Every: 20 * time.Second}}
@@ -395,7 +388,7 @@ func (p *punchPublic) punch(ctx context.Context, cl ClientEntry, addr string, in
 	if !ok || p.a.mesh == nil || cl.Password == "" || !p.a.mesh.mgr.PublicUsable() {
 		return nil, errNoContact
 	}
-	if time.Now().Before(retry.at) {
+	if !retry.Due(time.Now()) {
 		return nil, errPunchBackoff
 	}
 	asker := *in
@@ -408,8 +401,7 @@ func (p *punchPublic) punch(ctx context.Context, cl ClientEntry, addr string, in
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err != nil {
-		retry.wait = min(max(2*retry.wait, publicRetryMin), publicRetryMax)
-		retry.at = time.Now().Add(retry.wait)
+		retry.Failed(err, time.Now())
 		p.retry[addr] = retry
 		// (the code comes first: the UI translates it)
 		switch {

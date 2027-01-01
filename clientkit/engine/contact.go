@@ -19,13 +19,7 @@ import (
 // When none of its addresses answers and no node leads to it, it is met
 // over public services with that, and a path to it is punched.
 
-const (
-	contactRefresh = 6 * time.Hour // a connection this old asks again
-	// between two tries over public services: a gateway takes three in a
-	// row, then one every 20 s
-	publicRetryMin = 30 * time.Second
-	publicRetryMax = 10 * time.Minute
-)
+const contactRefresh = 6 * time.Hour // a connection this old asks again
 
 // errPublicSkipped: nothing was asked over public services.
 var errPublicSkipped = errors.New("not asked over public services")
@@ -34,8 +28,7 @@ var errPublicSkipped = errors.New("not asked over public services")
 type publicPunch struct {
 	contact *proto.PunchContact // as the gateway gave it last (learned)
 	learned bool
-	at      time.Time // not before
-	wait    time.Duration
+	retry   nodepunch.Retry
 	err     error // what the last try failed with
 }
 
@@ -138,7 +131,7 @@ func (e *Engine) joinPublic(ctx context.Context, gs *gatewayState, tlsCfg hyclie
 	if contact == nil || err != nil || len(seed) != 32 || manager == nil || !manager.PublicUsable() {
 		return "", errPublicSkipped
 	}
-	if time.Now().Before(last.at) {
+	if !last.retry.Due(time.Now()) {
 		return "", last.err
 	}
 	options := gateway.Punch
@@ -158,8 +151,8 @@ func (e *Engine) joinPublic(ctx context.Context, gs *gatewayState, tlsCfg hyclie
 	}
 	e.mu.Lock()
 	if err != nil {
-		wait := min(max(2*gs.public.wait, publicRetryMin), publicRetryMax)
-		gs.public.at, gs.public.wait, gs.public.err = time.Now().Add(wait), wait, err
+		gs.public.retry.Failed(err, time.Now())
+		gs.public.err = err
 	} else {
 		gs.publicSoon()
 	}
@@ -173,7 +166,7 @@ func (e *Engine) joinPublic(ctx context.Context, gs *gatewayState, tlsCfg hyclie
 // publicSoon lets gs ask over public services at once. Called with e.mu
 // held.
 func (gs *gatewayState) publicSoon() {
-	gs.public.at, gs.public.wait, gs.public.err = time.Time{}, 0, nil
+	gs.public.retry, gs.public.err = nodepunch.Retry{}, nil
 }
 
 // signInRefused: the server at an address answered and refused the
