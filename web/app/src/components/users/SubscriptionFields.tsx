@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Input, Toggle, FormGroup, FormGrid } from '@hy2scale/ui';
 import { SUB_NAME_DEFAULT, SUB_NAME_MAX, SUB_NAME_PLACEHOLDERS, formatLinkName, type SubNameValues } from './subName';
@@ -21,6 +21,8 @@ export function SubscriptionFields({ value, onChange, sample }: {
   const nameRef = useRef<HTMLInputElement>(null);
   // the last cursor / selection in the name (none yet: its end)
   const caret = useRef<[number, number] | null>(null);
+  // where the cursor goes once a placeholder is in
+  const after = useRef<number | null>(null);
   const set = (patch: Partial<SubForm>) => onChange({ ...value, ...patch });
 
   // a placeholder goes in at the cursor
@@ -31,14 +33,17 @@ export function SubscriptionFields({ value, onChange, sample }: {
     const name = (value.name.slice(0, start) + token + value.name.slice(end)).slice(0, SUB_NAME_MAX);
     const at = Math.min(start + token.length, name.length);
     caret.current = [at, at];
+    after.current = at;
     set({ name });
-    requestAnimationFrame(() => {
-      const el = nameRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(at, at);
-    });
   };
+  // the cursor goes behind it with the new text, before a key can come
+  useLayoutEffect(() => {
+    const at = after.current, el = nameRef.current;
+    if (at === null || !el) return;
+    after.current = null;
+    el.focus();
+    el.setSelectionRange(at, at);
+  });
 
   return (
     <>
