@@ -1,165 +1,173 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
+import clsx from 'clsx';
 import {
-  Card, Button, FormStack, Hint, FileDropZone, Progress, Badge, DetailGrid, IconButton, IconTrash, SegmentedControl,
-  useConfirm, useToast,
+  Badge, Card, IconButton, IconRefreshCw, IconTrash, IconUpload, Progress, Table, Toggle, Tooltip, actionsColumn,
+  useConfirm, useToast, type Column,
 } from '@hy2scale/ui';
 import {
-  deleteGeoDatabase, uploadGeoDatabase, setGeoMode, updateGeoNow, type GeoDatabase, type GeoMode,
+  deleteGeoDatabase, getGeoStatus, setGeoEntry, updateGeoNow, uploadGeoDatabase, type GeoEntry, type GeoStatus,
 } from '@/api/storage';
-import { useGeoStatus, clearGeoCache } from '@/hooks/useGeo';
+import { useGeoStatus, clearGeoCache, geoBusy } from '@/hooks/useGeo';
 import { fmtBytes } from '@/hooks/useFormat';
 
-const KIND_ORDER = ['city', 'country', 'asn'] as const;
-const SOURCE_NAME: Record<string, string> = { dbip: 'DB-IP Lite', iplocate: 'IPLocate' };
-const when = (s?: string) => (s ? new Date(s).toLocaleString() : '—');
+const NAME: Record<string, string> = {
+  'dbip-city': 'DB-IP City Lite', 'iplocate-country': 'IPLocate Country', 'dbip-asn': 'DB-IP ASN Lite', 'iplocate-asn': 'IPLocate ASN',
+};
+const ACCEPT = '.mmdb,.gz,.tgz';
 
-/** GeoIP databases: uploaded, or downloaded from the publishers the public-services list names. */
+/** A file on its way to the node: the last row of the list. */
+interface Sending { id: 'sending'; name: string; pct: number }
+type Row = GeoEntry | Sending;
+const isSending = (r: Row): r is Sending => r.id === 'sending';
+
+/**
+ * The GeoIP databases as one list: those kept up to date from their
+ * publishers, each with a switch, then the uploaded ones. Of each type the
+ * topmost that is on and has its file is used.
+ */
 export default function GeoIPCard() {
   const { t } = useTranslation();
   const toast = useToast();
   const confirm = useConfirm();
   const qc = useQueryClient();
-  const { data: status } = useGeoStatus();
-  const [file, setFile] = useState<File | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [switching, setSwitching] = useState(false);
-  const mode: GeoMode = status?.mode || 'manual';
-  const auto = status?.auto;
-  const checking = mode === 'auto' && auto?.state === 'checking';
+  const { data: status } = useGeoStatus(true);
+  const entries = status?.entries ?? [];
+  const pick = useRef<HTMLInputElement>(null);
+  const [sending, setSending] = useState<Sending | null>(null);
+  const [switching, setSwitching] = useState('');
+  const [over, setOver] = useState(false);
 
-  const refresh = () => { clearGeoCache(); qc.invalidateQueries({ queryKey: ['geoStatus'] }); qc.invalidateQueries({ queryKey: ['geoPlaces'] }); };
-  // While an automatic check runs, follow it.
+  // another database in use: what was looked up may be different now
+  const inUse = (status?.databases ?? []).map((d) => `${d.kind} ${d.source} ${d.type} ${d.build}`).join('\n');
+  const before = useRef<string | null>(null);
   useEffect(() => {
-    if (!checking) return;
-    const id = window.setInterval(refresh, 3000);
-    return () => window.clearInterval(id);
-  }, [checking]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!status) return;
+    if (before.current !== null && before.current !== inUse) {
+      clearGeoCache();
+      qc.invalidateQueries({ queryKey: ['geoPlaces'] });
+    }
+    before.current = inUse;
+  }, [inUse, !status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const switchMode = async (m: GeoMode) => {
-    if (m === mode) return;
-    setSwitching(true);
+  const nameOf = (id: string) => NAME[id] ?? (entries.find((e) => e.id === id)?.type || id);
+  const fail = (e: unknown) => { toast.error(String((e as Error).message || e)); };
+  const show = (s: GeoStatus) => qc.setQueryData(['geoStatus'], s);
+  const reload = async () => { const s = await getGeoStatus(); show(s); return s; };
+
+  const turn = async (e: GeoEntry, on: boolean) => {
+    setSwitching(e.id);
     try {
-      await setGeoMode(m);
-      refresh();
-    } catch (e: any) {
-      toast.error(String(e.message || e));
-    } finally {
-      setSwitching(false);
-    }
+      await qc.cancelQueries({ queryKey: ['geoStatus'] });
+      show(await setGeoEntry(e.id, on));
+    } catch (err) { fail(err); } finally { setSwitching(''); }
   };
-  const checkNow = async () => {
+  const update = (id?: string) => updateGeoNow(id).then(reload).catch(fail);
+  const upload = async (file?: File) => {
+    if (!file || sending) return;
+    setSending({ id: 'sending', name: file.name, pct: 0 });
     try {
-      await updateGeoNow();
-      refresh();
-    } catch (e: any) { toast.error(String(e.message || e)); }
+      const r = await uploadGeoDatabase(file, (pct) => setSending({ id: 'sending', name: file.name, pct }));
+      const by = (await reload()).entries?.find((e) => e.id === r.kind)?.covered_by;
+      toast.success(by ? t('storage.geoUploadedStandby', { type: r.type, name: nameOf(by) }) : t('storage.geoUploaded', { type: r.type }));
+    } catch (err) { fail(err); } finally { setSending(null); }
   };
-  const upload = async () => {
-    if (!file) return;
-    setProgress(0);
-    try {
-      const r = await uploadGeoDatabase(file, setProgress);
-      toast.success(t('storage.geoUploaded', { type: r.type }));
-      setFile(null);
-      refresh();
-    } catch (e: any) {
-      toast.error(String(e.message || e));
-    } finally {
-      setProgress(null);
-    }
-  };
-  const remove = async (db: GeoDatabase) => {
-    if (!await confirm({ title: t('storage.geoip'), message: t('storage.geoDeleteConfirm', { type: db.type }), danger: true, confirmText: t('app.delete') })) return;
-    try {
-      await deleteGeoDatabase(db.kind);
-      refresh();
-    } catch (e: any) { toast.error(String(e.message || e)); }
+  const remove = async (e: GeoEntry) => {
+    if (!await confirm({ title: t('storage.geoip'), message: t('storage.geoDeleteConfirm', { type: e.auto ? nameOf(e.id) : e.type }), danger: true, confirmText: t('app.delete') })) return;
+    await deleteGeoDatabase(e.id).then(reload).catch(fail);
   };
 
-  const dbs = [...(status?.databases || [])].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+  const state = (r: Row) => {
+    if (isSending(r)) {
+      return r.pct < 100
+        ? <Bar pct={r.pct} text={`${Math.floor(r.pct)}%`} />
+        : <span className="muted">{t('storage.geoState.checking')}</span>;
+    }
+    if (r.state === 'downloading') {
+      const done = fmtBytes(r.done ?? 0);
+      return <Bar pct={r.total ? ((r.done ?? 0) / r.total) * 100 : undefined} text={r.total ? `${done} / ${fmtBytes(r.total)}` : done} />;
+    }
+    const tip = [
+      r.error,
+      r.last_check && t('storage.geoLastCheck', { time: new Date(r.last_check).toLocaleString() }),
+      r.last_update && t('storage.geoLastUpdate', { time: new Date(r.last_update).toLocaleString() }),
+    ].filter(Boolean);
+    const failed = !!r.error && (r.state === 'active' || r.state === 'missing');
+    return (
+      <Tooltip content={tip.length > 0 && tip.map((x) => <div key={x as string}>{x}</div>)}>
+        <span className="geo-state">
+          {!(failed && r.state === 'missing') && (
+            <Badge variant={r.state === 'active' ? 'green' : r.state === 'waiting' || r.state === 'checking' ? 'blue' : 'muted'}>{t(`storage.geoState.${r.state}`)}</Badge>
+          )}
+          {failed && <Badge variant={r.state === 'active' ? 'orange' : 'red'}>{t(r.state === 'active' ? 'storage.geoUpdateFailed' : 'storage.geoDownloadFailed')}</Badge>}
+          {r.covered_by && <span className="geo-by">{t('storage.geoUses', { name: nameOf(r.covered_by) })}</span>}
+        </span>
+      </Tooltip>
+    );
+  };
+
+  const columns: Column<Row>[] = [
+    {
+      key: 'name', title: t('storage.geoName'), hideable: false, render: (r) => (
+        <>
+          <b>{isSending(r) ? r.name : r.auto ? nameOf(r.id) : r.type}</b>
+          <span className="peer-addr-sub">{t(!isSending(r) && r.auto ? 'storage.geoAutomatic' : 'storage.geoOwn')}</span>
+        </>
+      ),
+    },
+    { key: 'kind', title: t('storage.geoType'), className: 'geo-col-more', render: (r) => !isSending(r) && <Badge variant="blue">{t(`storage.geoKind.${r.kind}`)}</Badge> },
+    { key: 'build', title: t('storage.geoBuild'), className: 'geo-col-more', render: (r) => <span>{!isSending(r) && r.build ? new Date(r.build).toLocaleDateString() : '—'}</span> },
+    { key: 'size', title: t('storage.geoSize'), className: 'geo-col-more', render: (r) => <span>{!isSending(r) && r.size ? fmtBytes(r.size) : '—'}</span> },
+    { key: 'state', title: t('storage.geoStatus'), className: 'geo-col-state', render: (r) => <span data-testid={`geo-state-${r.id}`}>{state(r)}</span> },
+    {
+      key: 'on', title: t('storage.geoOn'), className: 'geo-col-on', hideable: false, render: (r) => !isSending(r) && r.auto && (
+        <Toggle size="sm" checked={r.enabled} disabled={switching !== ''} aria-label={nameOf(r.id)} data-testid={`geo-on-${r.id}`}
+          onChange={(e) => turn(r, e.target.checked)} />
+      ),
+    },
+    actionsColumn<Row>((r) => (isSending(r) ? [] : [
+      r.auto && r.enabled && r.state !== 'standby' && { key: 'update', icon: IconRefreshCw, label: t('storage.geoUpdate'), disabled: geoBusyEntry(r), onClick: () => update(r.id) },
+      (!r.auto || (!r.enabled && r.size > 0)) && { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => remove(r) },
+    ])),
+  ];
+
+  const drop = {
+    onDragOver: (e: DragEvent) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } },
+    onDragLeave: (e: DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false); },
+    onDrop: (e: DragEvent) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files[0]); },
+  };
 
   return (
-    <Card
-      title={t('storage.geoip')}
-      fill={1}
-      actions={(
-        <SegmentedControl<GeoMode>
-          items={[
-            { key: 'manual', label: t('storage.geoManual'), testId: 'geo-mode-manual' },
-            { key: 'auto', label: t('storage.geoAuto'), testId: 'geo-mode-auto' },
-          ]}
-          value={mode}
-          onChange={(m) => { if (!switching) switchMode(m); }}
-        />
-      )}
-    >
-      <FormStack maxWidth={640}>
-        <Hint>{t(mode === 'auto' ? 'storage.geoAutoHint' : 'storage.geoHint')}</Hint>
-
-        {mode === 'auto' && (
-          <div className="geo-auto" data-testid="geo-auto">
-            <DetailGrid
-              variant="plain"
-              columns={2}
-              items={[
-                [t('storage.geoSource'), (
-                  <span data-testid="geo-auto-source">
-                    {auto?.source ? SOURCE_NAME[auto.source] : '—'}
-                    {auto?.source && <span className="muted"> · {t(auto.source === 'dbip' ? 'storage.geoPrimary' : 'storage.geoBackup')}</span>}
-                  </span>
-                )],
-                [t('storage.geoState'), (
-                  <span data-testid="geo-auto-state">
-                    {auto?.state === 'checking' ? t('storage.geoChecking')
-                      : auto?.state === 'error' ? <span className="storage-warn">{auto.error || t('storage.geoFailed')}</span>
-                        : t('storage.geoIdle')}
-                  </span>
-                )],
-                [t('storage.geoLastUpdate'), when(auto?.last_update)],
-                [t('storage.geoNextCheck'), when(auto?.next_check)],
-              ]}
-            />
-            <Button className="align-start" onClick={checkNow} loading={checking} data-testid="geo-check">{t('storage.geoCheckNow')}</Button>
-          </div>
-        )}
-
-        {dbs.length === 0 ? (
-          <div className="muted" data-testid="geo-none">{t('storage.geoNone')}</div>
-        ) : (
-          <div className="geo-dbs" data-testid="geo-dbs">
-            {dbs.map((d) => (
-              <div className="geo-db" key={d.kind} data-testid={`geo-db-${d.kind}`}>
-                <Badge variant="blue">{t(`storage.geoKind.${d.kind}`)}</Badge>
-                <span className="geo-db-type">{d.type}</span>
-                <span className="muted">
-                  {[d.build ? new Date(d.build).toLocaleDateString() : '', fmtBytes(d.size),
-                    d.source ? (SOURCE_NAME[d.source] || t('storage.geoUploadedSrc')) : ''].filter(Boolean).join(' · ')}
-                </span>
-                <span className="spacer" />
-                {mode === 'manual' && <IconButton icon={IconTrash} tone="danger" label={t('app.delete')} onClick={() => remove(d)} data-testid="geo-db-delete" />}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {mode === 'manual' && (
+    <div className={clsx('geo-list', over && 'over')} data-testid="geo-dbs" {...drop}>
+      <Card
+        title={t('storage.geoip')}
+        noPadding
+        actions={(
           <>
-            <FileDropZone
-              file={file}
-              onFileSelected={setFile}
-              accept=".mmdb,.gz,.tgz"
-              emptyHint={t('storage.geoDrop')}
-              emptyAcceptHint={t('storage.geoAccept')}
-              disabled={progress !== null}
-            />
-            {progress !== null && <Progress value={progress} />}
-            <Button variant="primary" className="align-start" onClick={upload} disabled={!file || progress !== null} data-testid="geo-upload">
-              {t('storage.geoUpload')}
-            </Button>
+            <IconButton icon={IconUpload} label={`${t('storage.geoUpload')} (.mmdb, .mmdb.gz, .tar.gz)`} disabled={!!sending} onClick={() => pick.current?.click()} data-testid="geo-upload" />
+            <IconButton icon={IconRefreshCw} label={t('storage.geoCheckNow')} disabled={!entries.some((e) => e.auto && e.enabled) || geoBusy(status)} onClick={() => update()} data-testid="geo-check" />
           </>
         )}
-      </FormStack>
-    </Card>
+      >
+        <input ref={pick} type="file" accept={ACCEPT} hidden data-testid="geo-file"
+          onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
+        <Table<Row>
+          id="geoip"
+          columns={columns}
+          data={sending ? [...entries, sending] : entries}
+          rowKey={(r) => r.id}
+          rowClassName={(r) => (!isSending(r) && (!r.enabled || (!r.size && !geoBusyEntry(r))) ? 'disabled-row' : undefined)}
+          paginate={false}
+        />
+      </Card>
+    </div>
   );
+}
+
+const geoBusyEntry = (e: GeoEntry) => e.state === 'waiting' || e.state === 'checking' || e.state === 'downloading';
+
+/** How far a transfer is; pct undefined: its size is not known. */
+function Bar({ pct, text }: { pct?: number; text: string }) {
+  return <span className="geo-bar">{pct !== undefined && <Progress value={pct} />}<span>{text}</span></span>;
 }

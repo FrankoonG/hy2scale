@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { getGeoStatus, lookupGeo, type GeoInfo } from '@/api/storage';
+import { getGeoStatus, lookupGeo, type GeoInfo, type GeoStatus } from '@/api/storage';
 
 /*
  * Geo information of IP addresses, from this node's local GeoIP databases.
@@ -54,8 +54,15 @@ export function clearGeoCache() {
   caches.forEach((c) => { c.data.clear(); c.subs.forEach((f) => f()); });
 }
 
-export function useGeoStatus() {
-  return useQuery({ queryKey: ['geoStatus'], queryFn: getGeoStatus, staleTime: 5 * 60_000, retry: false });
+/** Something is being checked or downloaded. */
+export const geoBusy = (s?: GeoStatus) => s?.auto?.state === 'checking';
+
+/** follow: keeps it up to date, closely while something is downloaded. */
+export function useGeoStatus(follow = false) {
+  return useQuery({
+    queryKey: ['geoStatus'], queryFn: getGeoStatus, staleTime: follow ? 0 : 5 * 60_000, retry: false,
+    refetchInterval: follow ? (q) => (geoBusy(q.state.data) ? 1000 : 15_000) : false,
+  });
 }
 
 /** API language of the UI language (zh-CN, ko-KR … → zh, ko, en). */

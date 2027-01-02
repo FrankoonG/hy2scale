@@ -1,10 +1,11 @@
-// Add-on GeoIP: local MaxMind-format databases, uploaded by the operator
-// ("manual") or kept up to date from the official publishers ("auto"),
-// and lookups against them (internal/geoip).
+// Add-on GeoIP: local MaxMind-format databases, kept up to date from the
+// official publishers or uploaded by the operator, and lookups against them
+// (internal/geoip).
 
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/FrankoonG/hy2scale/core/publist"
 	"github.com/FrankoonG/hy2scale/internal/app"
@@ -21,6 +24,9 @@ import (
 
 // geoStore: the node's GeoIP databases (<data>/geoip).
 var geoStore *geoip.Store
+
+// geoSetMu: one change of the automatic databases at a time.
+var geoSetMu sync.Mutex
 
 // maxLookupIPs: addresses one POST /api/geoip/lookup may ask about.
 const maxLookupIPs = 512
@@ -43,9 +49,7 @@ func (s *Server) geoipRoutes(m *http.ServeMux) {
 		geoStore.Load()
 		app.SetPolicyGeoIP(geoStore.PolicyGeoIP)
 		app.SetPolicyGeoPlace(geoStore.PolicyPlace)
-		if s.app.Store().Get().GeoIPMode() == geoip.ModeAuto {
-			geoStore.EnableAuto(geoip.BootDelay())
-		}
+		geoStore.SetAuto(s.app.Store().Get().GeoIPAuto(geoip.AutoIDs()), geoip.BootDelay())
 	}
 	m.HandleFunc("GET /api/geoip/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, geoStore.Status())
@@ -62,52 +66,78 @@ func (s *Server) geoipRoutes(m *http.ServeMux) {
 			http.Error(w, `mode must be "manual" or "auto"`, http.StatusBadRequest)
 			return
 		}
-		if err := s.app.Store().Update(func(c *app.Config) { c.GeoIP = &app.GeoIPConfig{Mode: body.Mode} }); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		var ids []string
+		if body.Mode == geoip.ModeAuto {
+			ids = geoip.AutoIDs()
+		}
+		s.setGeoAuto(w, func([]string) []string { return ids })
+	})
+	// one automatic database on or off
+	m.HandleFunc("PUT /api/geoip/entries/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var body struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || body.Enabled == nil {
+			http.Error(w, `invalid request: "enabled" must be true or false`, http.StatusBadRequest)
 			return
 		}
-		if body.Mode == geoip.ModeAuto {
-			geoStore.EnableAuto(0)
-		} else {
-			geoStore.DisableAuto()
+		if !geoip.ValidAuto(id) {
+			http.Error(w, "unknown automatic database", http.StatusNotFound)
+			return
 		}
-		log.Printf("[geoip] mode %s", body.Mode)
-		writeJSON(w, geoStore.Status())
+		s.setGeoAuto(w, func(on []string) []string {
+			var ids []string
+			for _, a := range geoip.AutoIDs() {
+				if a == id && *body.Enabled || a != id && slices.Contains(on, a) {
+					ids = append(ids, a)
+				}
+			}
+			return ids
+		})
 	})
+	// {"id": …}: of that automatic database only
 	m.HandleFunc("POST /api/geoip/update", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && err != io.EOF {
+			http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 		if geoStore.Mode() != geoip.ModeAuto {
 			http.Error(w, "automatic updates are off", http.StatusConflict)
 			return
 		}
+		var started bool
+		if body.ID == "" {
+			started = geoStore.TriggerCheck()
+		} else if started = geoStore.TriggerCheck(body.ID); !started {
+			http.Error(w, "this database is off", http.StatusConflict)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
-		json.NewEncoder(w).Encode(map[string]bool{"started": geoStore.TriggerCheck()})
+		json.NewEncoder(w).Encode(map[string]bool{"started": started})
 	})
-	m.HandleFunc("POST /api/geoip/upload", func(w http.ResponseWriter, r *http.Request) {
-		if geoStore.Mode() == geoip.ModeAuto {
-			// read the body first: a client still sending it would see the
-			// connection reset instead of the answer
-			io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, geoip.MaxUpload))
-		}
-		if geoAutoRefuses(w) {
+	m.HandleFunc("POST /api/geoip/upload", geoUpload)
+	// an uploaded database (by its kind), or the file of an automatic one
+	// that is off
+	m.HandleFunc("DELETE /api/geoip/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !geoip.ValidKind(id) && !geoip.ValidAuto(id) {
+			http.Error(w, "unknown database", http.StatusBadRequest)
 			return
 		}
-		geoUpload(w, r)
-	})
-	m.HandleFunc("DELETE /api/geoip/{kind}", func(w http.ResponseWriter, r *http.Request) {
-		if geoAutoRefuses(w) {
+		if geoStore.IsOn(id) {
+			http.Error(w, "turn this database off first", http.StatusConflict)
 			return
 		}
-		kind := r.PathValue("kind")
-		if !geoip.ValidKind(kind) {
-			http.Error(w, "unknown database kind (city, country or asn)", http.StatusBadRequest)
-			return
-		}
-		if err := geoStore.Remove(kind); err != nil {
+		if err := geoStore.Remove(id); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		log.Printf("[geoip] %s database removed", kind)
+		log.Printf("[geoip] %s database removed", id)
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	m.HandleFunc("POST /api/geoip/lookup", func(w http.ResponseWriter, r *http.Request) {
@@ -137,13 +167,22 @@ func (s *Server) geoipRoutes(m *http.ServeMux) {
 	})
 }
 
-// geoAutoRefuses answers 409 to manual changes while updates are automatic.
-func geoAutoRefuses(w http.ResponseWriter) bool {
-	if geoStore.Mode() == geoip.ModeAuto {
-		http.Error(w, "automatic updates are on", http.StatusConflict)
-		return true
+// setGeoAuto stores and applies which automatic databases are on (given
+// those that are), and answers with the status.
+func (s *Server) setGeoAuto(w http.ResponseWriter, next func(on []string) []string) {
+	geoSetMu.Lock()
+	defer geoSetMu.Unlock()
+	var ids []string
+	if err := s.app.Store().Update(func(c *app.Config) {
+		ids = next(c.GeoIPAuto(geoip.AutoIDs()))
+		c.GeoIP = app.NewGeoIPConfig(ids)
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
-	return false
+	geoStore.SetAuto(ids, 0)
+	log.Printf("[geoip] automatic databases: %s", cmp.Or(strings.Join(ids, ", "), "none"))
+	writeJSON(w, geoStore.Status())
 }
 
 func geoResults(ips []string, lang string) map[string]any {

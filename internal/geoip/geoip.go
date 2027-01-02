@@ -4,10 +4,12 @@
 // uploads, automatic updates and their metadata. Nothing is bundled:
 // without a database there is simply no geo information.
 //
-// Databases live in one directory as city.mmdb, country.mmdb and asn.mmdb
-// (one per kind). A city database also answers country questions; every
-// loaded database contributes what it knows to a lookup (city, then
-// country, then asn). Databases are swapped in place while lookups run.
+// Databases live in one directory, each under its entry's id (entries.go):
+// uploads as city.mmdb, country.mmdb and asn.mmdb, downloads as
+// <source>-<kind>.mmdb. One per kind is loaded. A city database also
+// answers country questions; every loaded database contributes what it
+// knows to a lookup (city, then country, then asn). Databases are swapped
+// in place while lookups run.
 package geoip
 
 import (
@@ -74,8 +76,9 @@ type DBInfo struct {
 type Status struct {
 	Available bool       `json:"available"`
 	Mode      string     `json:"mode"` // manual | auto
-	Databases []DBInfo   `json:"databases"`
+	Databases []DBInfo   `json:"databases"` // the loaded ones
 	Auto      AutoStatus `json:"auto"`
+	Entries   []Entry    `json:"entries"`
 }
 
 // Store holds the databases of one directory.
@@ -83,10 +86,11 @@ type Store struct {
 	dir string
 	set *core.Set
 
-	srcMu sync.Mutex
-	src   map[string]string // kind → source of the loaded database
+	srcMu  sync.Mutex
+	active map[string]string    // kind → entry of the loaded database
+	files  map[string]core.Info // entry → its file, loaded or not
 
-	install sync.Mutex // one upload / removal at a time
+	install sync.Mutex // one change of the files or of what is loaded at a time
 
 	metaMu sync.Mutex // meta (meta.json)
 	meta   meta
@@ -98,7 +102,7 @@ type Store struct {
 
 // New is the store of dir (created when needed); Load opens what is there.
 func New(dir string) *Store {
-	s := &Store{dir: dir, set: core.NewSet(), src: map[string]string{}}
+	s := &Store{dir: dir, set: core.NewSet(), active: map[string]string{}, files: map[string]core.Info{}}
 	s.auto.init()
 	return s
 }
@@ -106,11 +110,12 @@ func New(dir string) *Store {
 // Dir is the store's directory.
 func (s *Store) Dir() string { return s.dir }
 
-// Path is the file of a kind.
-func (s *Store) Path(kind string) string { return filepath.Join(s.dir, kind+".mmdb") }
+// Path is the file of an entry (an upload's id is its kind).
+func (s *Store) Path(id string) string { return filepath.Join(s.dir, id+".mmdb") }
 
-// Load opens the databases found in the directory and removes leftovers of
-// interrupted uploads. A file that does not open is logged and skipped.
+// Load opens the uploaded databases found in the directory (SetAuto: those
+// of automatic entries) and removes leftovers of interrupted uploads. A
+// file that does not open is logged and skipped.
 func (s *Store) Load() {
 	s.install.Lock()
 	defer s.install.Unlock()
@@ -120,8 +125,8 @@ func (s *Store) Load() {
 			os.Remove(f)
 		}
 	}
-	for _, k := range Kinds {
-		p := s.Path(k)
+	for _, id := range append(AutoIDs(), Kinds...) {
+		p, k := s.Path(id), kindOf(id)
 		if _, err := os.Stat(p); err != nil {
 			continue
 		}
@@ -131,14 +136,15 @@ func (s *Store) Load() {
 			continue
 		}
 		in := d.Info()
+		d.Close()
 		if in.Kind != k {
 			log.Printf("[geoip] %s holds a %s database; ignored", p, in.Kind)
-			d.Close()
 			continue
 		}
-		src := s.fileMeta(k).source()
-		s.swap(k, d, src)
-		log.Printf("[geoip] loaded %s (%s from %s, built %s)", p, in.Type, src, in.Build)
+		s.setFile(id, &in)
+	}
+	for _, k := range Kinds {
+		s.activate(k, false)
 	}
 }
 
@@ -169,101 +175,98 @@ func (s *Store) PolicyPlace(ip netip.Addr) (country, region, city string, asn ui
 // Status lists the loaded databases and the state of automatic updates.
 func (s *Store) Status() Status {
 	st := Status{Databases: []DBInfo{}}
-	s.srcMu.Lock()
 	for _, in := range s.set.Infos() {
-		st.Databases = append(st.Databases, dbInfo(in, s.src[in.Kind]))
+		st.Databases = append(st.Databases, dbInfo(in, s.fileMeta(s.activeID(in.Kind)).source()))
 	}
-	s.srcMu.Unlock()
 	st.Available = len(st.Databases) > 0
 	st.Mode, st.Auto = s.autoStatus()
+	st.Entries = s.entries()
 	return st
 }
 
-// loaded says whether a database of kind is loaded.
-func (s *Store) loaded(kind string) bool { return s.set.Loaded(kind) }
-
-// swap installs d as kind (nil = remove), from source, and closes the one
-// it replaces once no lookup uses it.
-func (s *Store) swap(kind string, d *core.DB, source string) {
+// swap loads d as kind, the file of entry id (nil = none), and closes the
+// one it replaces once no lookup uses it.
+func (s *Store) swap(kind, id string, d *core.DB) {
 	s.srcMu.Lock()
 	defer s.srcMu.Unlock()
 	if d != nil {
-		s.src[kind] = source
+		s.active[kind] = id
 		s.set.Put(d)
 	} else {
-		delete(s.src, kind)
+		delete(s.active, kind)
 		s.set.Remove(kind)
 	}
 }
 
-// Remove deletes the database of kind.
-func (s *Store) Remove(kind string) error {
-	if !ValidKind(kind) {
-		return fmt.Errorf("unknown kind %q", kind)
+// Remove deletes the file of an entry: an upload (id = its kind), or what
+// an automatic one downloaded.
+func (s *Store) Remove(id string) error {
+	if !ValidKind(id) && !ValidAuto(id) {
+		return fmt.Errorf("unknown database %q", id)
 	}
 	s.install.Lock()
 	defer s.install.Unlock()
-	if kind == KindCity {
-		defer s.dropPlaces()()
+	kind := kindOf(id)
+	if s.activeID(kind) == id {
+		if kind == KindCity {
+			defer s.dropPlaces()()
+		}
+		s.swap(kind, "", nil)
 	}
-	s.swap(kind, nil, "")
-	if err := os.Remove(s.Path(kind)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	err := os.Remove(s.Path(id))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.activate(kind, false)
 		return err
 	}
-	s.setFileMeta(kind, nil)
+	s.setFile(id, nil)
+	s.setFileMeta(id, nil)
+	s.activate(kind, false)
 	return nil
 }
 
-// InstallFile validates the mmdb at tmp (a file in the store's directory),
-// moves it to its kind's place and swaps it in as an upload. tmp is gone
-// afterwards.
+// InstallFile validates the mmdb at tmp (a file in the store's directory)
+// and keeps it as the uploaded database of its kind. tmp is gone afterwards.
 func (s *Store) InstallFile(tmp string) (DBInfo, error) {
 	return s.installTemp(tmp, "", fileMeta{Source: SourceUpload})
 }
 
-// installTemp installs tmp; want = the kind it must be ("" = any; else it
-// must also have that kind's data for well-known addresses).
-func (s *Store) installTemp(tmp, want string, fm fileMeta) (DBInfo, error) {
+// installTemp keeps tmp as the file of the automatic entry id, whose kind it
+// must be, with that kind's data for well-known addresses ("" = an upload,
+// of any kind).
+func (s *Store) installTemp(tmp, id string, fm fileMeta) (DBInfo, error) {
 	defer os.Remove(tmp)
 	d, err := core.Open(tmp)
 	if err != nil {
 		return DBInfo{}, err
 	}
-	kind, typ, hasData := d.Info().Kind, d.Info().Type, d.HasData(d.Info().Kind)
+	in, hasData := d.Info(), d.HasData(d.Info().Kind)
 	d.Close()
-	if want != "" {
-		if kind != want {
-			return DBInfo{}, fmt.Errorf("%w: a %s database (%s), expected %s", ErrInvalid, kind, typ, want)
-		}
-		if !hasData {
-			return DBInfo{}, fmt.Errorf("%w: no %s data for well-known addresses", ErrInvalid, kind)
-		}
+	if id == "" {
+		id = in.Kind
+	} else if want := kindOf(id); in.Kind != want {
+		return DBInfo{}, fmt.Errorf("%w: a %s database (%s), expected %s", ErrInvalid, in.Kind, in.Type, want)
+	} else if !hasData {
+		return DBInfo{}, fmt.Errorf("%w: no %s data for well-known addresses", ErrInvalid, in.Kind)
 	}
 
 	s.install.Lock()
 	defer s.install.Unlock()
-	if kind == KindCity {
+	inUse := s.activeID(in.Kind) == id
+	if inUse && in.Kind == KindCity {
 		defer s.dropPlaces()()
 	}
-	dst := s.Path(kind)
-	if runtime.GOOS == "windows" {
-		// a mapped file cannot be replaced there
-		s.swap(kind, nil, "")
+	if inUse && runtime.GOOS == "windows" {
+		s.swap(in.Kind, "", nil) // a mapped file cannot be replaced there
 	}
+	dst := s.Path(id)
 	if err := os.Rename(tmp, dst); err != nil {
+		s.activate(in.Kind, false)
 		return DBInfo{}, err
 	}
-	nd, err := core.Open(dst)
-	if err != nil {
-		return DBInfo{}, err
-	}
-	if fm.Source == "" {
-		fm.Source = SourceUpload
-	}
-	s.setFileMeta(kind, &fm)
-	s.swap(kind, nd, fm.Source)
-	in := nd.Info()
+	s.setFileMeta(id, &fm)
+	s.setFile(id, &in)
 	log.Printf("[geoip] installed %s (%s from %s, built %s)", dst, in.Type, fm.Source, in.Build)
+	s.activate(in.Kind, inUse)
 	return dbInfo(in, fm.Source), nil
 }
 

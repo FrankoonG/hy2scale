@@ -166,10 +166,16 @@
 .geo-card-row>span:first-child{color:var(--text-muted)}
 .geo-card-row>span:last-child{color:var(--text);text-align:right}
 /* Settings → Storage */
-.geo-dbs{display:flex;flex-direction:column;gap:8px}
-.geo-db{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--border-light);border-radius:var(--radius);font-size:13px}
-.geo-db-type{font-weight:600;color:var(--text)}
-.geo-auto{display:flex;flex-direction:column;gap:12px;padding:12px 14px;border:1px solid var(--border-light);border-radius:var(--radius)}
+.geo-list{border-radius:var(--radius)}
+.geo-list.over{outline:2px dashed var(--primary);outline-offset:2px}
+.geo-list .hy-table :is(th,td):first-child{padding-left:24px}
+.geo-list .geo-col-state{width:30%;min-width:190px}
+.geo-list .hy-table tr.disabled-row td:is(.geo-col-on,.geo-col-state)>*{opacity:1}
+.geo-state{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.geo-by{font-size:12px;color:var(--text-muted)}
+.geo-bar{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-secondary);white-space:nowrap}
+.geo-bar .hy-progress{flex:1;min-width:70px;max-width:160px}
+@media (max-width:640px){.geo-list .geo-col-more{display:none}.geo-list .hy-table{min-width:0}.geo-list .hy-table :is(th,td):first-child{padding-left:16px}.geo-list .geo-col-state{min-width:110px}.geo-bar{flex-wrap:wrap;gap:4px}.geo-bar .hy-progress{flex:1 0 100%}}
 .storage-warn{font-size:13px;color:var(--c-orange)}
 
 /* OpenVPN tab */

@@ -22,7 +22,19 @@ export interface GeoAuto {
   source: '' | 'dbip' | 'iplocate';
   last_check?: string; last_update?: string; next_check?: string; error?: string;
 }
-export interface GeoStatus { available: boolean; databases: GeoDatabase[]; mode?: GeoMode; auto?: GeoAuto }
+/** One row of the list: an automatic database (its publisher's file, kept up to date while on), or an uploaded one (id: its kind). */
+export interface GeoEntry {
+  id: string; kind: GeoKind; source: GeoSource; auto: boolean; enabled: boolean;
+  state: 'off' | 'waiting' | 'checking' | 'downloading' | 'missing' | 'standby' | 'active';
+  /** standby: the entry used instead. */
+  covered_by?: string;
+  type?: string; build?: string; size: number;
+  last_check?: string; last_update?: string; error?: string;
+  /** downloading: bytes, and of how many (absent: not told). */
+  done?: number; total?: number;
+}
+/** databases: the loaded ones, one per kind. */
+export interface GeoStatus { available: boolean; databases: GeoDatabase[]; mode?: GeoMode; auto?: GeoAuto; entries?: GeoEntry[] }
 export interface GeoInfo {
   country?: string; continent?: string; region?: string; city?: string; postal?: string;
   lat?: number; lon?: number; tz?: string; asn?: number; org?: string; names_lang?: string;
@@ -30,10 +42,12 @@ export interface GeoInfo {
 }
 
 export const getGeoStatus = () => api<GeoStatus>('/geoip/status');
-export const setGeoMode = (mode: GeoMode) =>
-  api<GeoStatus>('/geoip/settings', { method: 'PUT', body: JSON.stringify({ mode }) });
-export const updateGeoNow = () => api('/geoip/update', { method: 'POST' });
-export const deleteGeoDatabase = (kind: GeoKind) => api(`/geoip/${kind}`, { method: 'DELETE' });
+export const setGeoEntry = (id: string, enabled: boolean) =>
+  api<GeoStatus>(`/geoip/entries/${id}`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+/** Checks one automatic database now, or all that are on. */
+export const updateGeoNow = (id?: string) => api('/geoip/update', { method: 'POST', body: JSON.stringify({ id }) });
+/** An uploaded database, or the file of an automatic one that is off. */
+export const deleteGeoDatabase = (id: string) => api(`/geoip/${id}`, { method: 'DELETE' });
 export const lookupGeo = (ips: string[], lang: string) =>
   api<{ results: Record<string, GeoInfo> }>('/geoip/lookup', { method: 'POST', body: JSON.stringify({ ips, lang }) });
 

@@ -147,7 +147,8 @@ func (p *placesState) keep() {
 // own so that lookups and the loaded database do not wait for it, and
 // writes it beside the database.
 func (s *Store) buildPlaces(ctx context.Context, in core.Info) (*core.Places, error) {
-	d, err := core.Open(s.Path(KindCity))
+	path := s.Path(s.activeID(KindCity))
+	d, err := core.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +158,7 @@ func (s *Store) buildPlaces(ctx context.Context, in core.Info) (*core.Places, er
 		return nil, err
 	}
 	if !l.Of(in) {
-		return nil, fmt.Errorf("%s is not the database loaded (%s, built %s)", s.Path(KindCity), in.Type, in.Build)
+		return nil, fmt.Errorf("%s is not the database loaded (%s, built %s)", path, in.Type, in.Build)
 	}
 	if err := s.writePlaces(l.Bytes()); err != nil {
 		log.Printf("[geoip] list of places not kept: %v", err) // made again next time

@@ -34,9 +34,17 @@ type autoMeta struct {
 	Failed     bool   `json:"failed,omitempty"`
 }
 
+// entryMeta: the last check of one automatic entry.
+type entryMeta struct {
+	LastCheck  string `json:"last_check,omitempty"`
+	LastUpdate string `json:"last_update,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
 type meta struct {
-	Files map[string]*fileMeta `json:"files"`
-	Auto  autoMeta             `json:"auto"`
+	Files   map[string]*fileMeta `json:"files"` // by entry (an upload's id is its kind)
+	Auto    autoMeta             `json:"auto"`
+	Entries map[string]entryMeta `json:"entries,omitempty"`
 }
 
 func (s *Store) metaPath() string { return filepath.Join(s.dir, "meta.json") }
@@ -77,7 +85,23 @@ func (s *Store) saveMeta() {
 	}
 }
 
-// fileMeta: the record of kind (nil = none); a copy.
+func (s *Store) entryMeta(id string) entryMeta {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	return s.meta.Entries[id]
+}
+
+func (s *Store) setEntryMeta(id string, m entryMeta) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	if s.meta.Entries == nil {
+		s.meta.Entries = map[string]entryMeta{}
+	}
+	s.meta.Entries[id] = m
+	s.saveMeta()
+}
+
+// fileMeta: the record of an entry's file (nil = none); a copy.
 func (s *Store) fileMeta(kind string) *fileMeta {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
