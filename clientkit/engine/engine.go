@@ -96,6 +96,8 @@ type Engine struct {
 	mu       sync.Mutex
 	gateways map[string]*gatewayState // by configured name
 	runCtx   context.Context
+
+	noRoute noRoutes // addresses this device had no route to
 }
 
 // GatewayStatus is what the client shows for one configured gateway.

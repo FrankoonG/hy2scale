@@ -157,7 +157,8 @@ func (e *Engine) dialHere(ctx context.Context, t policy.Terminal, network, addr 
 	if err := e.hereRefused(addr); err != nil {
 		return nil, err
 	}
-	return e.dialBypass(ctx, network, addr)
+	conn, err := e.dialBypass(ctx, network, addr)
+	return conn, e.noRoute.note(network, addr, err)
 }
 
 // DialTCP dials the TCP flow f whose client side is client. When the
@@ -181,6 +182,16 @@ func (e *Engine) DialTCP(ctx context.Context, f Flow, client net.Conn) (up net.C
 	}
 	waited := false
 	if exit.WantSniff(dst) {
+		// Reading completes the client's handshake, so an address with no way
+		// out is refused before it: an application trying both families then
+		// takes the other one, rather than a connection that opened and
+		// broke. A name asked of the client's DNS is known here already; the
+		// rule of any other name applies to the application's next address.
+		if d = e.decide(ctx, c, cfg); d.Terminal.Type != policy.TermDeny {
+			if err = e.noWay(d, dst); err != nil {
+				return nil, nil, d, nil, err
+			}
+		}
 		peeked, waited = exit.PeekHello(client, nil)
 	}
 	up, d, via, err = e.dialByRules(ctx, cfg, c, f, func(ctx context.Context, route exit.RouteFunc, here dialHereFunc) (net.Conn, error) {

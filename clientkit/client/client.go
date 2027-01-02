@@ -834,6 +834,10 @@ func (c *Client) reconcile(ctx context.Context) {
 				ev = nil
 				continue
 			}
+			if e.Kind == platform.EventDefault || e.Kind == platform.EventAddress {
+				c.uplinkFam.forget()
+				c.eng.UplinkChanged()
+			}
 			c.followUplinkDNS(e.Kind)
 			c.apply(fmt.Sprintf("event %d %s", e.Kind, e.Detail), true)
 			if e.Kind == platform.EventDefault {

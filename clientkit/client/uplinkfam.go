@@ -18,6 +18,13 @@ type uplinkFamilyCache struct {
 	known bool
 }
 
+// forget: the uplink changed, look again.
+func (u *uplinkFamilyCache) forget() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.at = time.Time{}
+}
+
 // uplinkFamilies: the families this device's uplink has a default route
 // for, for flows the rules leave to this device. Unknown when the uplink
 // cannot be read or has neither (then nothing is refused on a guess).

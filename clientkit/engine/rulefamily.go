@@ -41,10 +41,14 @@ func (e *Engine) decisionFamilies(d policy.Decision) (Families, bool) {
 
 // hereFamilies: what this device's own way out carries (its uplink).
 func (e *Engine) hereFamilies() (Families, bool) {
-	if e.opts.HereFamilies == nil {
-		return All, false
+	f, known := All, false
+	if e.opts.HereFamilies != nil {
+		f, known = e.opts.HereFamilies()
 	}
-	return e.opts.HereFamilies()
+	if f.V4 && f.V6 && e.noRoute.family() {
+		return Families{V4: true}, true // a default route that leads nowhere
+	}
+	return f, known
 }
 
 // hereRefused: ErrNoFamily when target (host:port) is an address of a
@@ -59,10 +63,22 @@ func (e *Engine) hereRefused(target string) error {
 	if err != nil {
 		return nil
 	}
-	if f, known := e.hereFamilies(); known && beyondLink(addr) && !f.carries(addr) {
+	if f, known := e.hereFamilies(); known && beyondLink(addr) && !f.carries(addr) || e.noRoute.refuses(addr) {
 		return ErrNoFamily
 	}
 	return nil
+}
+
+// noWay: ErrNoFamily when decision d sends target, an address, where its
+// family has no way out: an exit without it, or this device's uplink.
+func (e *Engine) noWay(d policy.Decision, target string) error {
+	switch d.Terminal.Type {
+	case policy.TermExit:
+		return e.familyRefused(d, target)
+	case policy.TermIface, policy.TermDeny:
+		return nil
+	}
+	return e.hereRefused(target)
 }
 
 // beyondLink: addr is reached through a default route, not on a network

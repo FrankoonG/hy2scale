@@ -3,6 +3,7 @@ package exit
 import (
 	"context"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -153,7 +154,9 @@ func groupKey(o Owner, mode string, paths []string, expand *bool) string {
 		mode, "|", strings.Join(paths, ","), "|", e)
 }
 
-// track registers c until its session ends.
+// track registers c until its session ends. A session still open when the
+// engine ends is cut: closed by its application, it would go on looking for
+// a path to say goodbye over.
 func (e *Engine) track(ctx context.Context, c *msess.Conn, mode string, exitVia string, exitPaths []string) {
 	e.trackVia(ctx, c, mode, exitVia, exitPaths, "")
 }
@@ -184,7 +187,12 @@ func (e *Engine) trackVia(ctx context.Context, c *msess.Conn, mode string, exitV
 	}
 	r.mu.Unlock()
 	go func() {
-		<-c.Done()
+		select {
+		case <-c.Done():
+		case <-e.ctx.Done():
+			c.Abort(net.ErrClosed)
+			<-c.Done()
+		}
 		st := c.Live()
 		r.mu.Lock()
 		r.addLocked(ls, st, time.Now())
