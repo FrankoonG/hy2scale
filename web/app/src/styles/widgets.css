@@ -166,7 +166,9 @@
 .geo-card-row>span:first-child{color:var(--text-muted)}
 .geo-card-row>span:last-child{color:var(--text);text-align:right}
 /* Settings → Storage */
-.geo-list{border-radius:var(--radius)}
+.geo-list{container-type:inline-size;border-radius:var(--radius)}
+.geo-list .hy-table{min-width:0}
+.geo-list .geo-col-on{white-space:nowrap}
 .geo-list.over{outline:2px dashed var(--primary);outline-offset:2px}
 .geo-list .hy-table :is(th,td):first-child{padding-left:24px}
 .geo-list .geo-col-state{width:30%;min-width:190px}
@@ -177,7 +179,10 @@
 .geo-by{font-size:12px;color:var(--text-muted)}
 .geo-bar{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-secondary);white-space:nowrap}
 .geo-bar .hy-progress{flex:1;min-width:70px;max-width:160px}
-@media (max-width:640px){.geo-start{margin:0 16px 12px}.geo-list .geo-col-more{display:none}.geo-list .hy-table{min-width:0}.geo-list .hy-table :is(th,td):first-child{padding-left:16px}.geo-list .geo-col-state{min-width:110px}.geo-bar{flex-wrap:wrap;gap:4px}.geo-bar .hy-progress{flex:1 0 100%}}
+@media (max-width:640px){.geo-start{margin:0 16px 12px}.geo-list .hy-table :is(th,td):first-child{padding-left:16px}}
+/* by the room the list has: the state and the switch stay */
+@container (max-width:700px){.geo-list .geo-col-more{display:none}}
+@container (max-width:460px){.geo-list .geo-col-state{min-width:110px}.geo-bar{flex-wrap:wrap;gap:4px}.geo-bar .hy-progress{flex:1 0 100%}}
 .storage-warn{font-size:13px;color:var(--c-orange)}
 
 /* OpenVPN tab */
