@@ -93,16 +93,16 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter basename={(window as any).__BASE__ || ''}>
-        <ToastProvider>
-          <ConfirmProvider>
-            <ToastBridge />
-            <TitleTips />
-            <UiLabels>
+        <UiLabels>
+          <ToastProvider>
+            <ConfirmProvider>
+              <ToastBridge />
+              <TitleTips />
               <LeaveGuard />
               <App />
-            </UiLabels>
-          </ConfirmProvider>
-        </ToastProvider>
+            </ConfirmProvider>
+          </ToastProvider>
+        </UiLabels>
       </BrowserRouter>
     </QueryClientProvider>
   </React.StrictMode>,
