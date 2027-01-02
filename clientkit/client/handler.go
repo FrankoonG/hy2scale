@@ -96,7 +96,7 @@ func (h *handler) HandleTCP(src, dst netip.AddrPort, conn *netstack.TCPConn) {
 	}
 	defer h.active.Done()
 	defer closeOnCancel(h.ctx, conn)()
-	if isDNS(dst) {
+	if isDNS(dst) || h.client.askedOnUplink("tcp", src, dst) {
 		h.dns.ServeTCP(h.ctx, conn)
 		return
 	}
@@ -234,7 +234,7 @@ func (h *handler) HandleUDP(src, dst netip.AddrPort, conn net.Conn) {
 	}
 	defer h.active.Done()
 	defer closeOnCancel(h.ctx, conn)()
-	if isDNS(dst) {
+	if isDNS(dst) || h.client.askedOnUplink("udp", src, dst) {
 		h.dns.ServeUDP(h.ctx, conn)
 		return
 	}

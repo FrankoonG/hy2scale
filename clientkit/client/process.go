@@ -123,6 +123,21 @@ func (c *Client) sentBack(network string, src, dst netip.AddrPort) bool {
 	return true
 }
 
+// askedOnUplink reports a DNS query another program of this device sent from
+// the uplink's address and the system turned into the capture (macOS: the
+// resolver's lookups bound to the uplink). The client's own DNS answers it,
+// like every query of the system. Not one of this very program (the
+// client's DNS asking the uplink's servers would ask itself), nor one of
+// another device this one forwards for.
+func (c *Client) askedOnUplink(network string, src, dst netip.AddrPort) bool {
+	finder, ok := c.plat.(platform.ProcessFinder)
+	if !ok || dst.Port() != 53 || c.ownSource(src.Addr()) || ownAddr(dst.Addr()) {
+		return false
+	}
+	process, found := finder.FindProcess(network, src, dst)
+	return found && process.PID != os.Getpid()
+}
+
 func (c *Client) findFlowProcess(id uint64, network string, local, remote netip.AddrPort) {
 	finder, ok := c.plat.(platform.ProcessFinder)
 	if !ok || !c.ownSource(local.Addr()) {
