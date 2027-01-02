@@ -127,8 +127,9 @@ export default function GeoIPCard() {
       ),
     },
     actionsColumn<Row>((r) => (isSending(r) ? [] : [
-      r.auto && r.enabled && r.state !== 'standby' && { key: 'update', icon: IconRefreshCw, label: t('storage.geoUpdate'), disabled: geoBusyEntry(r), onClick: () => update(r.id) },
-      (!r.auto || (!r.enabled && r.size > 0)) && { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, onClick: () => remove(r) },
+      r.auto && { key: 'update', icon: IconRefreshCw, label: t('storage.geoUpdate'), disabled: !r.enabled || r.state === 'standby' || geoBusyEntry(r), onClick: () => update(r.id) },
+      // an automatic one is deleted only while it is off: on, it would be fetched again
+      { key: 'delete', icon: IconTrash, label: t('app.delete'), danger: true, disabled: r.auto && (r.enabled || !r.size), onClick: () => remove(r) },
     ])),
   ];
 

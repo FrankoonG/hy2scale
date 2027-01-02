@@ -61,7 +61,7 @@ export const geoBusy = (s?: GeoStatus) => s?.auto?.state === 'checking';
 export function useGeoStatus(follow = false) {
   return useQuery({
     queryKey: ['geoStatus'], queryFn: getGeoStatus, staleTime: follow ? 0 : 5 * 60_000, retry: false,
-    refetchInterval: follow ? (q) => (geoBusy(q.state.data) ? 1000 : 15_000) : false,
+    refetchInterval: follow ? (q) => (geoBusy(q.state.data) ? 400 : 15_000) : false,
   });
 }
 
