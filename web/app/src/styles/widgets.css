@@ -151,11 +151,15 @@
 .hy-tooltip-wrap:has(> .cflag){vertical-align:-.1em;margin-right:.45em}
 .hy-tooltip-wrap>.cflag{margin-right:0}
 .hy-hovercard:has(.geo-flag){overflow:hidden}
-.geo-flag{position:absolute;inset:0;z-index:-1;border-radius:inherit;overflow:hidden;pointer-events:none}
-.geo-flag img{display:block;width:100%;height:100%;object-fit:cover;opacity:.42;-webkit-mask-image:linear-gradient(200deg,#000 0%,rgba(0,0,0,.55) 50%,rgba(0,0,0,.15) 100%);mask-image:linear-gradient(200deg,#000 0%,rgba(0,0,0,.55) 50%,rgba(0,0,0,.15) 100%)}
-:root:is([data-theme="dark"],[data-darkreader-scheme="dark"]) .geo-flag img{opacity:.32}
-.geo-flag::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,var(--surface),transparent 70%);opacity:.5}
+/* the flag in the upper right half, gone towards the lower left, where the text is */
+.geo-flag{--geo-fade:linear-gradient(to top right,transparent 45%,rgba(0,0,0,.16) 53%,rgba(0,0,0,.72) 64%,#000 74%);position:absolute;inset:0;z-index:-1;border-radius:inherit;overflow:hidden;pointer-events:none;-webkit-mask-image:var(--geo-fade);mask-image:var(--geo-fade)}
+.geo-flag img{--geo-edge:linear-gradient(90deg,transparent,#000 26%);position:absolute;top:0;right:0;display:block;height:100%;aspect-ratio:3/2;object-fit:cover;opacity:.95;-webkit-mask-image:var(--geo-edge);mask-image:var(--geo-edge)}
+:root:is([data-theme="dark"],[data-darkreader-scheme="dark"]) .geo-flag img{filter:brightness(.82)}
+.geo-flag~.geo-card{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:14px;width:min(350px,calc(100vw - 48px))}
+.geo-flag~.geo-card .geo-card-ip{grid-column:1/-1;max-width:150px;overflow-wrap:anywhere;text-wrap:balance}
+.geo-flag~.geo-card .geo-card-row{display:contents}
 .geo-flag~.geo-card .geo-card-row>span:first-child{color:var(--text-secondary)}
+.geo-flag~.geo-card .geo-card-row>span:last-child{max-width:195px;text-align:left;overflow-wrap:anywhere}
 .geo-card{font-family:var(--font);white-space:normal;line-height:1.6;min-width:180px}
 .geo-card-ip{font-family:var(--mono);font-weight:600;color:var(--text);margin-bottom:4px}
 .geo-card-row{display:grid;grid-template-columns:auto 1fr;gap:12px}
