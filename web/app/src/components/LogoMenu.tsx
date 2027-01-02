@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button, HoverCard, IconSettings, IconWaypoints, MenuItem, MenuSeparator, useModalState } from '@hy2scale/ui';
+import { NoticeDot, NoticeList, useNotices } from '@/components/Notices';
 import VersionBadge from '@/components/VersionBadge';
 import UpgradeUploadModal from '@/components/UpgradeUploadModal';
 import { UpdateButton, hasUpdate, useSystemArch, useUpgradeFeed, useUpgradeStore } from '@/components/upgrade';
@@ -9,8 +10,8 @@ import { useNodeStore } from '@/store/node';
 import { SELF_KEY } from '@/utils/nodeKeys';
 
 /**
- * The logo at the top of the rail and its menu: this node, its version and
- * the update. The logo carries a mark while a newer release is known.
+ * The logo at the top of the rail and its menu: this node, the notices, its
+ * version and the update. The logo carries a dot while there is a notice.
  */
 export default function LogoMenu({ side, disabled, onNavigate, children }: {
   side: 'right' | 'bottom'; disabled?: boolean; onNavigate?: () => void; children: ReactNode;
@@ -23,6 +24,7 @@ export default function LogoMenu({ side, disabled, onNavigate, children }: {
   const { data: arch } = useSystemArch();
   const upload = useModalState();
   const update = hasUpdate(status);
+  const { notices, look } = useNotices(!disabled);
   const go = (path: string, state: unknown) => { onNavigate?.(); navigate(path, { state }); };
 
   return (
@@ -33,6 +35,8 @@ export default function LogoMenu({ side, disabled, onNavigate, children }: {
             <span className="logo-menu-name" data-testid="logo-node">{node?.name || node?.node_id}</span>
             {node?.version && <VersionBadge version={node.version} update={update} selfBuilt={arch?.official === false} />}
           </div>
+          <NoticeList notices={notices} look={look} disabled={disabled} onOpen={(n) => { close(); go(n.to, n.state); }} />
+          <MenuSeparator />
           <dl className="version-menu-rows">
             {arch && (
               <>
@@ -46,17 +50,16 @@ export default function LogoMenu({ side, disabled, onNavigate, children }: {
                 <dd data-testid="version-build">{arch.official ? t('build.official') : t('build.selfBuilt')}</dd>
               </>
             )}
-            {status?.latest && (
+            {status?.latest && !update && (
               <>
                 <dt>{t('settings.latestVersion')}</dt>
-                <dd className={update ? 'version-menu-new' : undefined} data-testid="version-latest">
+                <dd data-testid="version-latest">
                   v{status.latest.replace(/^v/, '')}
-                  {!update && <span className="version-menu-ok">{t('settings.upToDate')}</span>}
+                  <span className="version-menu-ok">{t('settings.upToDate')}</span>
                 </dd>
               </>
             )}
           </dl>
-          {status?.state === 'error' && status.error && <div className="version-menu-error">{status.error}</div>}
           {(arch?.upgradable ?? arch?.in_docker) ? (
             <div className="version-menu-actions">
               <UpdateButton size="sm" />
@@ -74,10 +77,10 @@ export default function LogoMenu({ side, disabled, onNavigate, children }: {
           </MenuItem>
         </>
       )}>
-        <button type="button" className="logo-btn" data-testid="logo-menu" data-update={update || undefined}
-          aria-label={[node?.name || 'HY2 SCALE', update && t('version.updateAvailable')].filter(Boolean).join(' · ')}>
+        <button type="button" className="logo-btn" data-testid="logo-menu"
+          aria-label={[node?.name || 'HY2 SCALE', notices.length > 0 && `${t('notice.title')} ${notices.length}`].filter(Boolean).join(' · ')}>
           {children}
-          {update && <span className="logo-mark" data-testid="logo-update" />}
+          <NoticeDot />
         </button>
       </HoverCard>
       <UpgradeUploadModal {...upload.modalProps} />

@@ -20,6 +20,8 @@ import (
 func (s *Server) coreRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/node", s.getNode)
 	m.HandleFunc("GET /api/stats", s.getStats)
+	// the servers that are on and did not start: key -> reason
+	m.HandleFunc("GET /api/service-errors", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.app.ServiceErrors()) })
 	m.HandleFunc("PUT /api/node", s.updateNode)
 	m.HandleFunc("GET /api/peers", s.getPeers)
 	m.HandleFunc("GET /api/topology", s.getTopology)

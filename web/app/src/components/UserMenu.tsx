@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { HoverCard, MenuItem, MenuRadioItem, MenuSeparator, MenuSub, IconLanguages, IconLogOut, IconSunMoon } from '@hy2scale/ui';
+import { HoverCard, MenuItem, MenuRadioItem, MenuSeparator, MenuSub, IconCircleUser, IconLanguages, IconLogOut, IconSunMoon } from '@hy2scale/ui';
 import i18n from '@/i18n';
 import * as api from '@/api';
 import { useAuthStore } from '@/store/auth';
@@ -50,9 +50,7 @@ export default function UserMenu({ withTheme }: { withTheme?: boolean }) {
         </MenuItem>
       </>
     )}>
-      <button type="button" className="con-me" aria-label={username} data-testid="user-menu">
-        {(Array.from(username.trim())[0] ?? '?').toLocaleUpperCase()}
-      </button>
+      <button type="button" className="con-icon" aria-label={username} data-testid="user-menu"><IconCircleUser size={16} /></button>
     </HoverCard>
   );
 }

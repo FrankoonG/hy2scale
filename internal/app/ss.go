@@ -45,6 +45,7 @@ func (a *App) StartSS(cfg SSConfig) {
 		return
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
+	a.noteService("ss", err)
 	if err != nil {
 		log.Printf("[ss] listen error: %v", err)
 		return

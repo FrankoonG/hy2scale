@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { NavSelect } from '@/hooks/useNavSelect';
+import { certDays, egressOf, useIssues, useServiceErrors } from '@/hooks/useIssues';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -9,8 +9,9 @@ import * as api from '@/api';
 import { getPolicy, getPolicyStatus } from '@/api/policy';
 import { directName, groupsOf } from '@/components/policy/groups';
 import type { TopologyNode, DiagPeerHistory, DiagHistoryBucket } from '@/api';
-import type { IfaceEntry, IfaceFamilyKey } from '@/api/types';
+import type { IfaceFamilyKey } from '@/api/types';
 import { useNodeStore } from '@/store/node';
+import { directPeers, type PeerRow } from '@/utils/peers';
 import { fmtBytes, fmtRate, fmtDuration } from '@/hooks/useFormat';
 import { useTheme } from '@/theme';
 import { PublicIP } from '@/components/CountryFlag';
@@ -347,46 +348,6 @@ function TrafficChart({ data, range }: { data: Point[]; range: Range }) {
 // ---------------------------------------------------------------------------
 // Direct peers
 // ---------------------------------------------------------------------------
-interface PeerRow {
-  name: string;
-  connected: boolean;
-  disabled: boolean;
-  inbound: boolean;
-  outbound: boolean;
-  latency: number;
-  tx: number;
-  rx: number;
-  bad: boolean; // incompatible / conflict / unsupported
-}
-
-function directPeers(topology: TopologyNode[]): PeerRow[] {
-  const m = new Map<string, PeerRow>();
-  const add = (n: TopologyNode, dir: 'in' | 'out') => {
-    const cur = m.get(n.name);
-    const bad = !!(n.incompatible || n.conflict || n.unsupported);
-    if (!cur) {
-      m.set(n.name, {
-        name: n.name, connected: n.connected, disabled: n.disabled,
-        inbound: dir === 'in', outbound: dir === 'out',
-        latency: n.latency_ms, tx: n.tx_rate || 0, rx: n.rx_rate || 0, bad,
-      });
-      return;
-    }
-    cur.inbound ||= dir === 'in';
-    cur.outbound ||= dir === 'out';
-    cur.connected ||= n.connected;
-    cur.bad ||= bad;
-    cur.tx += n.tx_rate || 0;
-    cur.rx += n.rx_rate || 0;
-    if (n.latency_ms > 0 && (cur.latency <= 0 || n.latency_ms < cur.latency)) cur.latency = n.latency_ms;
-  };
-  for (const n of topology) {
-    if (n.is_self) (n.children || []).forEach((c) => add(c, 'in'));
-    else add(n, 'out');
-  }
-  return [...m.values()];
-}
-
 function meshCount(topology: TopologyNode[], selfName?: string): number {
   const names = new Set<string>();
   const walk = (list?: TopologyNode[]) => {
@@ -449,6 +410,9 @@ export default function OverviewPage() {
   const { data: capture } = useQuery({ queryKey: ['policyStatus'], queryFn: getPolicyStatus, refetchInterval: 15000, retry: false });
   const { data: certs = [] } = useQuery({ queryKey: ['certs'], queryFn: api.getCerts, refetchInterval: 60000 });
 
+  const { data: down = {} } = useServiceErrors();
+  const { issues } = useIssues();
+
   const live = useLiveSamples(stats, statsTick);
 
   // ---- chart data ----
@@ -463,7 +427,6 @@ export default function OverviewPage() {
   const peers = useMemo(() => directPeers(topology), [topology]);
   const peersOnline = peers.filter((p) => p.connected && !p.disabled).length;
   const peersOffline = peers.filter((p) => !p.connected && !p.disabled);
-  const peersBad = peers.filter((p) => p.bad && !p.disabled);
   const mesh = useMemo(() => meshCount(topology, node?.node_id), [topology, node?.node_id]);
   const peerRows = useMemo(() => {
     const rank = (p: PeerRow) => (p.disabled ? 3 : !p.connected ? 0 : p.bad ? 1 : 2);
@@ -511,42 +474,29 @@ export default function OverviewPage() {
   const socks = proxies.find((p) => p.protocol === 'socks5');
   const http = proxies.find((p) => p.protocol === 'http');
   const services: { key: string; label: string; on: boolean; running?: boolean; port: string; devices: number }[] = [
-    { key: 'hy2', label: t('proxies.hy2'), on: !!node?.server?.listen, port: portOf(node?.server?.listen), devices: byProto.hy2 || 0 },
-    { key: 'socks5', label: t('proxies.socks5'), on: !!socks?.enabled, port: portOf(socks?.listen), devices: byProto.socks5 || 0 },
-    { key: 'http', label: t('proxies.http'), on: !!http?.enabled, port: portOf(http?.listen), devices: byProto.http || 0 },
-    { key: 'ss', label: t('proxies.ss'), on: !!ss?.enabled, port: portOf(ss?.listen), devices: byProto.ss || 0 },
-    { key: 'trojan', label: t('proxies.trojan'), on: !!trojan?.enabled, port: portOf(trojan?.listen), devices: byProto.trojan || 0 },
+    { key: 'hy2', label: t('proxies.hy2'), on: !!node?.server?.listen, running: !down.hy2, port: portOf(node?.server?.listen), devices: byProto.hy2 || 0 },
+    { key: 'socks5', label: t('proxies.socks5'), on: !!socks?.enabled, running: !down.socks5, port: portOf(socks?.listen), devices: byProto.socks5 || 0 },
+    { key: 'http', label: t('proxies.http'), on: !!http?.enabled, running: !down.http, port: portOf(http?.listen), devices: byProto.http || 0 },
+    { key: 'ss', label: t('proxies.ss'), on: !!ss?.enabled, running: !down.ss, port: portOf(ss?.listen), devices: byProto.ss || 0 },
+    { key: 'trojan', label: t('proxies.trojan'), on: !!trojan?.enabled, running: !down.trojan, port: portOf(trojan?.listen), devices: byProto.trojan || 0 },
     { key: 'l2tp', label: t('proxies.l2tp'), on: !!l2tp?.enabled, running: l2tp?.running, port: portOf(l2tp?.listen), devices: l2tp?.connected || 0 },
     { key: 'ikev2', label: t('proxies.ikev2'), on: !!ikev2?.enabled, running: ikev2?.running, port: '500/4500', devices: ikev2?.connected || 0 },
     { key: 'wg', label: t('proxies.wireguard'), on: !!wg?.enabled, running: wg?.running, port: portOf(wg?.listen_port), devices: wg?.connected || 0 },
     { key: 'openvpn', label: t('proxies.openvpn'), on: !!ovpn?.enabled, running: ovpn?.running, port: portOf(ovpn?.port), devices: ovpn?.connected || 0 },
   ];
   const servicesOn = services.filter((s) => s.on).length;
-  const servicesDown = services.filter((s) => s.on && s.running === false);
 
   // ---- network ----
-  const egress = ifaces?.egress || { ipv4: '', ipv6: '' };
   const ifList = ifaces?.interfaces || [];
   const ifUp = ifList.filter((x) => x.up).length;
-  const egressInfo = (fam: IfaceFamilyKey) => {
-    const name = egress[fam];
-    if (!name) return { name: '', iface: undefined as IfaceEntry | undefined, ok: true };
-    const iface = ifList.find((x) => x.name === name);
-    const ok = !!iface && iface.up && iface.egress_usable?.[fam]?.ok !== false;
-    return { name, iface, ok };
-  };
-  const eg4 = egressInfo('ipv4');
-  const eg6 = egressInfo('ipv6');
+  const eg4 = egressOf(ifaces, 'ipv4');
+  const eg6 = egressOf(ifaces, 'ipv6');
   const captureOn = [capture?.local.active && t('policy.layerLocal'), capture?.forward.active && t('policy.layerForward')].filter(Boolean).join(' · ');
 
   // ---- certificates ----
   const certInfo = useMemo(() => {
-    const now = Date.now();
     const list = certs
-      .map((c) => {
-        const ts = Date.parse(c.not_after);
-        return { c, days: Number.isNaN(ts) ? null : Math.floor((ts - now) / 86400000) };
-      })
+      .map((c) => ({ c, days: certDays(c) }))
       .sort((a, b) => (a.days ?? Infinity) - (b.days ?? Infinity));
     const expired = list.filter((x) => x.days != null && x.days < 0).length;
     const expiring = list.filter((x) => x.days != null && x.days >= 0 && x.days <= 30).length;
@@ -554,20 +504,6 @@ export default function OverviewPage() {
   }, [certs]);
 
   const openCerts = (id?: string) => navigate('/settings', { state: { settingsTab: 'tls', ...(id && { select: id }) } });
-
-  // ---- attention ----
-  const issues: { level: 'red' | 'orange'; label: string; count?: number; to: string; state?: NavSelect & { tab?: string; settingsTab?: string } }[] = [];
-  for (const r of node?.rollback_configs || []) {
-    issues.push({ level: 'orange', label: t('overview.issue.rollbackConfig', { version: r.version, file: r.file }), to: '/settings', state: { settingsTab: 'logs' } });
-  }
-  if (peersOffline.length) issues.push({ level: 'red', label: t('overview.issue.peersOffline'), count: peersOffline.length, to: '/nodes', state: { select: peersOffline.map((p) => p.name) } });
-  if (peersBad.length) issues.push({ level: 'orange', label: t('overview.issue.peersIncompat'), count: peersBad.length, to: '/nodes', state: { select: peersBad.map((p) => p.name) } });
-  for (const s of servicesDown) issues.push({ level: 'red', label: t('overview.issue.serviceDown', { name: s.label }), to: '/proxies', state: { tab: s.key } });
-  if (!eg4.ok) issues.push({ level: 'orange', label: t('overview.issue.egress', { fam: 'IPv4' }), to: '/interfaces', state: { select: eg4.name } });
-  if (!eg6.ok) issues.push({ level: 'orange', label: t('overview.issue.egress', { fam: 'IPv6' }), to: '/interfaces', state: { select: eg6.name } });
-  if (certInfo.expired) issues.push({ level: 'red', label: t('overview.issue.certsExpired'), count: certInfo.expired, to: '/settings', state: { settingsTab: 'tls', select: certInfo.list.filter((x) => x.days != null && x.days < 0).map((x) => x.c.id) } });
-  if (certInfo.expiring) issues.push({ level: 'orange', label: t('overview.issue.certsExpiring'), count: certInfo.expiring, to: '/settings', state: { settingsTab: 'tls', select: certInfo.list.filter((x) => x.days != null && x.days >= 0 && x.days <= 30).map((x) => x.c.id) } });
-  if (userStats.over) issues.push({ level: 'orange', label: t('overview.issue.usersOverQuota'), count: userStats.over, to: '/users', state: { select: userStats.ids.over } });
 
   // ---- sparks ----
   const sConns = live.map((s) => s.conns);
@@ -582,7 +518,7 @@ export default function OverviewPage() {
     { key: 'd1', label: t('overview.range.d1') },
   ];
 
-  const egressLine = (fam: IfaceFamilyKey, e: ReturnType<typeof egressInfo>) => {
+  const egressLine = (fam: IfaceFamilyKey, e: ReturnType<typeof egressOf>) => {
     if (!e.name) return <span className="ov-muted">{t('overview.none')}</span>;
     const pub = e.iface?.public?.[fam];
     return (
@@ -619,7 +555,7 @@ export default function OverviewPage() {
           {issues.length > 0 && (
             <div className="ov-issues">
               {issues.map((it, i) => (
-                <div key={i} className={clsx('ov-issue', it.level)} {...linkProps(() => navigate(it.to, { state: it.state }))}>
+                <div key={i} className={clsx('ov-issue', it.level)} title={it.detail} {...linkProps(() => navigate(it.to, { state: it.state }))}>
                   <IconCircleAlert className="ov-issue-mark" size={16} />
                   <span className="ov-issue-label">{it.label}</span>
                   {it.count != null && <span className="ov-issue-count">{it.count}</span>}

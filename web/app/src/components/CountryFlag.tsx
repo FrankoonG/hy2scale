@@ -75,7 +75,12 @@ export function CountryFlag({ code, ip, geo }: { code?: string; ip?: string; geo
   if (!src) return flags ? null : <span className="cflag cflag-wait" aria-hidden />;
   const img = <img className="cflag" src={src} alt={code} data-country={code} draggable={false} />;
   if (!geo) return <span title={countryName(code, i18n.language)}>{img}</span>;
-  return <Tooltip content={<GeoDetails ip={ip} geo={geo} />}>{img}</Tooltip>;
+  // the card stands on the flag, large and faint
+  return (
+    <Tooltip content={<><span className="geo-flag" aria-hidden><img src={src} alt="" draggable={false} /></span><GeoDetails ip={ip} geo={geo} /></>}>
+      {img}
+    </Tooltip>
+  );
 }
 
 /** The flag of an address ("ip", "ip:port", "[v6]:port"); nothing when unknown. */

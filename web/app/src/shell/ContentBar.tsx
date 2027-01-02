@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { HoverCard, HoverTip, IconChevronRight, IconEllipsisVertical, IconList, IconMenu } from '@hy2scale/ui';
+import { NoticeDot } from '@/components/Notices';
 import ThemeMenu from '@/components/ThemeMenu';
 import UserMenu from '@/components/UserMenu';
 import { offProps, useBarActions } from '@/store/barActions';
@@ -69,7 +70,7 @@ export default function ContentBar({ title, listShown, narrow, onMenu, search }:
   return (
     <div className="con-bar" ref={bar} data-testid="content-bar">
       {narrow && (
-        <button type="button" className="con-icon" onClick={onMenu} aria-label={t('app.menu')} data-testid="nav-open"><IconMenu size={18} /></button>
+        <button type="button" className="con-icon" onClick={onMenu} aria-label={t('app.menu')} data-testid="nav-open"><IconMenu size={18} /><NoticeDot /></button>
       )}
       {narrow && hasList && (
         <button type="button" className="con-icon" onClick={() => setDrawer(true)} aria-label={t('nav.showList')} data-testid="list-open"><IconList size={18} /></button>

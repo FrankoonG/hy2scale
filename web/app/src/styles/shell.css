@@ -152,9 +152,6 @@
 .con-icon:is(:disabled,[aria-disabled=true]){opacity:.4;cursor:default;background:none;color:var(--text-secondary)}
 /* the theme and the account: always the bar's end */
 .con-account{display:flex;align-items:center;gap:6px;flex:none}
-.con-me{display:grid;place-items:center;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:var(--primary-light);color:var(--primary);box-shadow:0 0 0 1px var(--border);font:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;flex:none}
-.con-me:hover,.con-me[aria-expanded="true"]{box-shadow:0 0 0 2px var(--primary)}
-.con-me:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .con-icon.primary:not(:disabled){background:var(--primary);color:#fff}
 .con-icon.primary:not(:disabled):hover{background:var(--primary-dark)}
 .con-icon.danger:hover:not(:disabled){background:var(--red-bg);color:var(--red)}
@@ -165,12 +162,30 @@
 .logo-btn:hover,.logo-btn[aria-expanded="true"]{background:var(--surface-hover)}
 .logo-btn:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 .con-shell.narrow .logo-btn{margin:-6px}
-.logo-mark{position:absolute;top:4px;left:26px;width:8px;height:8px;border-radius:50%;background:var(--ver-new);box-shadow:0 0 0 2px var(--surface)}
+/* a notice: at the logo's lower right, breathing until the menu was opened */
+.notice-mark{position:absolute;left:23px;top:23px;width:8px;height:8px;border-radius:50%;color:var(--ver-new);background:currentColor;box-shadow:0 0 0 2px var(--surface);pointer-events:none}
+.notice-mark.red{color:var(--red)}
+.notice-mark.orange{color:var(--c-orange)}
+.notice-mark.fresh::after{content:"";position:absolute;inset:0;border-radius:50%;background:currentColor;animation:notice-breathe 2.4s ease-out infinite}
+@keyframes notice-breathe{0%{transform:scale(1);opacity:.55}70%,100%{transform:scale(2.6);opacity:0}}
+.con-shell.narrow .logo-btn .notice-mark{left:28px;top:28px}
+.con-icon{position:relative}
+.con-icon>.notice-mark{left:19px;top:18px}
+@media (prefers-reduced-motion:reduce){.notice-mark.fresh::after{animation:none;transform:scale(1.7);opacity:.35}}
+.notices{display:flex;flex-direction:column;max-height:min(320px,45vh);overflow-y:auto}
+.notices-title{padding:4px 10px;font-size:11px;font-weight:600;color:var(--text-muted)}
+.notices-none{padding:2px 10px 8px;font-size:12px;color:var(--text-muted)}
+.con-menu .hy-dropdown-item.notice{align-items:flex-start;gap:9px}
+.notice-dot{flex:none;width:7px;height:7px;margin-top:6px;border-radius:50%;background:var(--ver-new)}
+.notice-dot.red{background:var(--red)}
+.notice-dot.orange{background:var(--c-orange)}
+.notice-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.notice-detail{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .logo-menu{min-width:250px;max-width:min(340px,calc(100vw - 16px))}
 .logo-menu-head{display:flex;align-items:center;gap:8px;padding:6px 10px 8px}
 .logo-menu-name{flex:1;min-width:0;font-size:14px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .logo-menu .version-menu-rows{padding-bottom:8px}
-.logo-menu :is(.version-menu-actions,.version-menu-note,.version-menu-error){padding-bottom:8px}
+.logo-menu :is(.version-menu-actions,.version-menu-note){padding-bottom:8px}
 .user-card-name{padding:6px 10px 8px;font-size:12px;font-weight:600;color:var(--text-muted)}
 
 /* One surface: the content is not split into framed cards, dividers part it. */

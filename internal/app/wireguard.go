@@ -115,7 +115,8 @@ func PublicKeyFromPrivate(privB64 string) (string, error) {
 }
 
 // StartWireGuard starts userspace WireGuard with full traffic forwarding.
-func (a *App) StartWireGuard(cfg WireGuardConfig) error {
+func (a *App) StartWireGuard(cfg WireGuardConfig) (err error) {
+	defer func() { a.noteService("wg", err) }()
 	if !cfg.Enabled {
 		return nil
 	}

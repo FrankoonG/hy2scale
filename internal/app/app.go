@@ -332,6 +332,7 @@ type App struct {
 
 	// Track last successful exit path per primary exit_via (for UI display)
 	proxyHandles    map[string]*proxyHandle
+	svcErrors       serviceErrors
 	srvCancel       context.CancelFunc
 	ssListener      net.Listener
 	ssCancel        context.CancelFunc
@@ -827,6 +828,7 @@ func (a *App) StartProxy(pc ProxyConfig) {
 	ln, err := net.Listen("tcp", pc.Listen)
 	if err != nil {
 		log.Printf("[%s] proxy %s: %v", a.node.Name(), pc.ID, err)
+		a.noteService(pc.Protocol, err)
 		cancel()
 		return
 	}
@@ -835,6 +837,7 @@ func (a *App) StartProxy(pc ProxyConfig) {
 		tlsCfg, tlsErr := a.tls.TLSConfig(pc.TLSCert)
 		if tlsErr != nil {
 			log.Printf("[%s] proxy %s: TLS cert %q: %v", a.node.Name(), pc.ID, pc.TLSCert, tlsErr)
+			a.noteService(pc.Protocol, fmt.Errorf("TLS certificate %q: %w", pc.TLSCert, tlsErr))
 			ln.Close()
 			cancel()
 			return
@@ -842,6 +845,7 @@ func (a *App) StartProxy(pc ProxyConfig) {
 		ln = tls.NewListener(ln, tlsCfg)
 	}
 	a.proxyHandles[pc.ID] = &proxyHandle{listener: ln, cancel: cancel}
+	a.noteService(pc.Protocol, nil)
 	tlsLabel := ""
 	if pc.TLSCert != "" {
 		tlsLabel = "+tls"
@@ -1427,7 +1431,8 @@ func (a *App) RestartServer() {
 
 // restartServer stops the current hy2 server (if running) and starts a new one.
 // This disconnects all inbound peers, forcing them to reconnect and discover the new ID.
-func (a *App) restartServer() error {
+func (a *App) restartServer() (err error) {
+	defer func() { a.noteService("hy2", err) }()
 	if a.srvCancel != nil {
 		a.srvCancel()
 		time.Sleep(500 * time.Millisecond)

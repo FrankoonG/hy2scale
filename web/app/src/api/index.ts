@@ -23,6 +23,9 @@ export const updateNode = (data: Partial<NodeConfig>) =>
 // Stats
 export const getStats = () => api<Stats>('/stats');
 
+/** The servers that are on and did not start: key → reason. */
+export const getServiceErrors = () => api<Record<string, string>>('/service-errors');
+
 // Topology
 export const getTopology = () => api<TopologyNode[]>('/topology');
 export const getPathStatus = () => api<PathStatus[]>('/paths/status');

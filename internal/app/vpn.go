@@ -570,7 +570,8 @@ func (c *IKEv2Config) mtuVal() int {
 }
 
 // StartIKEv2 starts the IKEv2 server.
-func (a *App) StartIKEv2(cfg IKEv2Config) error {
+func (a *App) StartIKEv2(cfg IKEv2Config) (err error) {
+	defer func() { a.noteService("ikev2", err) }()
 	if !cfg.Enabled {
 		a.stopVPN("ikev2")
 		return nil
@@ -667,7 +668,8 @@ func (c *L2TPConfig) mtuVal() int {
 }
 
 // StartL2TP starts the L2TP/IPsec server.
-func (a *App) StartL2TP(cfg L2TPConfig) error {
+func (a *App) StartL2TP(cfg L2TPConfig) (err error) {
+	defer func() { a.noteService("l2tp", err) }()
 	if !cfg.Enabled {
 		a.stopVPN("l2tp")
 		return nil
@@ -735,7 +737,8 @@ func (c *OpenVPNConfig) mtuVal() int {
 }
 
 // StartOpenVPN starts the OpenVPN server (UDP, user/password auth).
-func (a *App) StartOpenVPN(cfg OpenVPNConfig) error {
+func (a *App) StartOpenVPN(cfg OpenVPNConfig) (err error) {
+	defer func() { a.noteService("openvpn", err) }()
 	if !cfg.Enabled {
 		a.stopVPN("openvpn")
 		return nil

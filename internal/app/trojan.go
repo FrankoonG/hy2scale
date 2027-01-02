@@ -65,9 +65,11 @@ func (a *App) StartTrojan(cfg TrojanConfig) {
 	tlsCfg, err := a.trojanTLS(cfg.CertID)
 	if err != nil {
 		log.Printf("[trojan] TLS certificate %q: %v", cfg.CertID, err)
+		a.noteService("trojan", fmt.Errorf("TLS certificate %q: %w", cfg.CertID, err))
 		return
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
+	a.noteService("trojan", err)
 	if err != nil {
 		log.Printf("[trojan] listen error: %v", err)
 		return
