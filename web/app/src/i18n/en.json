@@ -1203,6 +1203,8 @@
   "storage.geoBuild": "Version",
   "storage.geoSize": "Size",
   "storage.geoStatus": "Status",
+  "storage.geoNoneOn": "No database is on: addresses show no country or network.",
+  "storage.geoEnableAll": "Enable all",
   "storage.geoOn": "Enabled",
   "storage.geoUpdate": "Update now",
   "storage.geoUses": "{{name}} in use",

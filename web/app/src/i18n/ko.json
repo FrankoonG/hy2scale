@@ -1203,6 +1203,8 @@
   "storage.geoBuild": "버전",
   "storage.geoSize": "크기",
   "storage.geoStatus": "상태",
+  "storage.geoNoneOn": "사용 중인 데이터베이스가 없어 주소의 국가와 네트워크가 표시되지 않습니다.",
+  "storage.geoEnableAll": "모두 사용",
   "storage.geoOn": "사용",
   "storage.geoUpdate": "지금 갱신",
   "storage.geoUses": "{{name}} 사용 중",

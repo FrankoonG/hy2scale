@@ -1203,6 +1203,8 @@
   "storage.geoBuild": "版本",
   "storage.geoSize": "大小",
   "storage.geoStatus": "状态",
+  "storage.geoNoneOn": "没有启用数据库，地址不显示国家和网络。",
+  "storage.geoEnableAll": "全部启用",
   "storage.geoOn": "启用",
   "storage.geoUpdate": "立即更新",
   "storage.geoUses": "正在使用 {{name}}",

@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  Badge, Card, IconButton, IconRefreshCw, IconTrash, IconUpload, Progress, Table, Toggle, Tooltip, actionsColumn,
+  Badge, Button, Card, IconButton, IconRefreshCw, IconTrash, IconUpload, Progress, Table, Toggle, Tooltip, actionsColumn,
   useConfirm, useToast, type Column,
 } from '@hy2scale/ui';
 import {
-  deleteGeoDatabase, getGeoStatus, setGeoEntry, updateGeoNow, uploadGeoDatabase, type GeoEntry, type GeoStatus,
+  deleteGeoDatabase, enableAllGeo, getGeoStatus, setGeoEntry, updateGeoNow, uploadGeoDatabase, type GeoEntry, type GeoStatus,
 } from '@/api/storage';
 import { useGeoStatus, clearGeoCache, geoBusy } from '@/hooks/useGeo';
 import { fmtBytes } from '@/hooks/useFormat';
@@ -56,11 +56,11 @@ export default function GeoIPCard() {
   const show = (s: GeoStatus) => qc.setQueryData(['geoStatus'], s);
   const reload = async () => { const s = await getGeoStatus(); show(s); return s; };
 
-  const turn = async (e: GeoEntry, on: boolean) => {
-    setSwitching(e.id);
+  const turn = async (id: string, set: () => Promise<GeoStatus>) => {
+    setSwitching(id);
     try {
       await qc.cancelQueries({ queryKey: ['geoStatus'] });
-      show(await setGeoEntry(e.id, on));
+      show(await set());
     } catch (err) { fail(err); } finally { setSwitching(''); }
   };
   const update = (id?: string) => updateGeoNow(id).then(reload).catch(fail);
@@ -123,7 +123,7 @@ export default function GeoIPCard() {
     {
       key: 'on', title: t('storage.geoOn'), className: 'geo-col-on', hideable: false, render: (r) => !isSending(r) && r.auto && (
         <Toggle size="sm" checked={r.enabled} disabled={switching !== ''} aria-label={nameOf(r.id)} data-testid={`geo-on-${r.id}`}
-          onChange={(e) => turn(r, e.target.checked)} />
+          onChange={(e) => { const on = e.target.checked; turn(r.id, () => setGeoEntry(r.id, on)); }} />
       ),
     },
     actionsColumn<Row>((r) => (isSending(r) ? [] : [
@@ -153,6 +153,12 @@ export default function GeoIPCard() {
       >
         <input ref={pick} type="file" accept={ACCEPT} hidden data-testid="geo-file"
           onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
+        {status && !status.available && !sending && !entries.some((e) => e.auto && e.enabled) && (
+          <div className="geo-start" data-testid="geo-start">
+            <span>{t('storage.geoNoneOn')}</span>
+            <Button size="sm" variant="primary" loading={switching === 'all'} onClick={() => turn('all', enableAllGeo)} data-testid="geo-all">{t('storage.geoEnableAll')}</Button>
+          </div>
+        )}
         <Table<Row>
           id="geoip"
           columns={columns}

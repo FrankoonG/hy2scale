@@ -44,6 +44,9 @@ export interface GeoInfo {
 export const getGeoStatus = () => api<GeoStatus>('/geoip/status');
 export const setGeoEntry = (id: string, enabled: boolean) =>
   api<GeoStatus>(`/geoip/entries/${id}`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+/** Turns every automatic database on; only those needed are downloaded. */
+export const enableAllGeo = () =>
+  api<GeoStatus>('/geoip/settings', { method: 'PUT', body: JSON.stringify({ mode: 'auto' }) });
 /** Checks one automatic database now, or all that are on. */
 export const updateGeoNow = (id?: string) => api('/geoip/update', { method: 'POST', body: JSON.stringify({ id }) });
 /** An uploaded database, or the file of an automatic one that is off. */
