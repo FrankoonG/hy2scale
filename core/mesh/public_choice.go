@@ -25,7 +25,8 @@ import (
 // failing for a minute (for 10 seconds while a network has none of its relays
 // connected) is down: it is skipped (members facing the same
 // outage move on to the same next relay) and, while a network would choose
-// it, probed again after 5-30 minutes, and soon when some relay connects
+// it or take it in turn, probed again every 5-7 minutes for an hour and then
+// after up to 30-45, and soon when some relay connects
 // again after failures (the network came back); a relay that requires
 // authentication is left for hours; one given up after 10 seconds is probed
 // every 10-15 seconds at first while others connect, as members that never
@@ -60,6 +61,7 @@ const (
 
 	publicProbeFirst = 5 * time.Minute // a down relay is probed after this (plus jitter)
 	publicProbeMax   = 30 * time.Minute
+	publicProbeQuick = time.Hour        // ...and that often until it has been failing this long, then at a doubling interval
 	publicWantedFor  = 2 * time.Minute  // a relay a network chose (were it up) this recently is probed
 	publicUnusable   = 6 * time.Hour    // a relay requiring authentication is left this long
 	publicRefusing   = 30 * time.Minute // one that refused this device's events: it may have been its own trouble
@@ -275,6 +277,9 @@ func (failure *laneFailure) probeAgain(began, now time.Time) {
 		return
 	}
 	failure.backoff = min(max(2*failure.backoff, publicProbeFirst), publicProbeMax)
+	if now.Sub(failure.since) < publicProbeQuick {
+		failure.backoff = publicProbeFirst
+	}
 	failure.retryAt = now.Add(probeDelay(failure.backoff))
 }
 
@@ -538,9 +543,7 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			if endpoint.Kind != kind {
 				continue
 			}
-			if len(fallback) < slots+1 {
-				public.noteWanted(endpoint.ID, now) // would be chosen were it up: worth probing
-			}
+			public.noteWanted(endpoint.ID, now) // may be chosen or have its turn (laneTurn) were it up: worth probing
 			if !public.down(endpoint.ID, now) && len(candidates) < slots+1 {
 				candidates = append(candidates, endpoint)
 			}
@@ -549,11 +552,6 @@ func (public *publicTransport) chooseLanes(active []PublicEndpoint, hints []lane
 			}
 		}
 		if len(candidates) == 0 {
-			for _, endpoint := range ranked {
-				if endpoint.Kind == kind {
-					public.noteWanted(endpoint.ID, now) // any that works will do
-				}
-			}
 			chosen = append(chosen, fallback...)
 			continue
 		}
