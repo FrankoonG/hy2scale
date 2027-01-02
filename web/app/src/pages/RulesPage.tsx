@@ -16,7 +16,7 @@ import GroupModal from '@/components/policy/GroupModal';
 import { groupsOf, issueText, scoped } from '@/components/policy/groups';
 import { RefsBadge, refsList } from '@/components/policy/RefsLine';
 import { useRulesImportExport } from '@/components/policy/RulesImportExport';
-import SetPane, { type SetTab } from '@/components/policy/SetPane';
+import SetPane, { type SetView } from '@/components/policy/SetPane';
 import TestPane from '@/components/policy/TestPane';
 import type { SetKind } from '@/components/policy/shared';
 import { AreaList, type AreaGroup, type AreaItem } from '@/shell/area';
@@ -45,8 +45,8 @@ export default function RulesPage() {
   const leave = useLeave();
   const naming = useModalState<RuleGroup | null>();
   // `turn` changes with every opening: an editor starts from what the node has
-  const [{ pick, turn, tab }, setState] = useState<{ pick: Pick; turn: number; tab?: SetTab }>({ pick: { kind: 'test' }, turn: 0 });
-  const open = (next: Pick, tab?: SetTab) => setState((s) => ({ pick: next, turn: s.turn + 1, tab }));
+  const [{ pick, turn, view }, setState] = useState<{ pick: Pick; turn: number; view?: SetView }>({ pick: { kind: 'test' }, turn: 0 });
+  const open = (next: Pick, view?: SetView) => setState((s) => ({ pick: next, turn: s.turn + 1, view }));
   const choose = async (next: Pick) => {
     if (JSON.stringify(next) !== JSON.stringify(pick) && await leave()) open(next);
   };
@@ -157,7 +157,7 @@ export default function RulesPage() {
       {pick.kind === 'test' ? <TestPane key={pick.group ?? ''} cfg={cfg} group={pick.group} />
         : !cfg ? null
         : !at ? <DirectPane key={turn} cfg={cfg} onDone={() => open(pick)} />
-        : !gone && <SetPane key={turn} kind={at.kind} group={at.group} editing={set} cfg={scoped(cfg, at.group)} startTab={tab}
+        : !gone && <SetPane key={turn} kind={at.kind} group={at.group} editing={set} cfg={scoped(cfg, at.group)} view={view}
             onDone={(to, on) => (to ? open({ kind: at.kind, id: to, group: at.group }, on) : open({ kind: 'test' }))} />}
       <GroupModal {...naming.modalProps} editing={naming.data ?? null} taken={groups.map((g) => g.name)} />
       {io.modal}

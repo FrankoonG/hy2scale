@@ -284,6 +284,7 @@ export const IconFolderOpen = icon('folder-open', <path d="m6 14 1.5-2.9A2 2 0 0
 export const IconInfo = icon('info', <><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></>);
 export const IconCrosshair = icon('crosshair', <><circle cx="12" cy="12" r="10" /><line x1="22" x2="18" y1="12" y2="12" /><line x1="6" x2="2" y1="12" y2="12" /><line x1="12" x2="12" y1="6" y2="2" /><line x1="12" x2="12" y1="22" y2="18" /></>);
 export const IconArrowUp = icon('arrow-up', <><path d="m5 12 7-7 7 7" /><path d="M12 19V5" /></>);
+export const IconArrowRight = icon('arrow-right', <><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></>);
 export const IconArrowDown = icon('arrow-down', <><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></>);
 export const IconZap = icon('zap', <path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" />);
 export const IconKey = icon('key', <><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /><path d="m21 2-9.6 9.6" /><circle cx="7.5" cy="15.5" r="5.5" /></>);

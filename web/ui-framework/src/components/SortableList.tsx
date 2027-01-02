@@ -73,6 +73,7 @@ function Row<T>({ item, draggable, constraintsRef, className, end, onRemove, rem
   return (
     <Reorder.Item
       value={item}
+      layout="position" // rows slide to their place; one that grows is not stretched
       dragListener={false}
       dragControls={controls}
       dragConstraints={constraintsRef}

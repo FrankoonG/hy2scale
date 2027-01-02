@@ -36,7 +36,7 @@ export { SegmentedControl } from './components/SegmentedControl';
 export type { SegmentedControlProps, SegmentedItem } from './components/SegmentedControl';
 export { SortableList } from './components/SortableList';
 export type { SortableListProps } from './components/SortableList';
-export { Collapsible, SectionDivider } from './components/Collapsible';
+export { Collapsible, Fold, SectionDivider } from './components/Collapsible';
 export type { CollapsibleProps } from './components/Collapsible';
 
 // Overlay

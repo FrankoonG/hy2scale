@@ -2,15 +2,13 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { Badge, Button, Card, FormGrid, FormGroup, Input, SegmentedControl, Select } from '@hy2scale/ui';
-import { testPolicy, type PolicyConfig, type PolicyTestResult, type Terminal } from '@/api/policy';
+import { testPolicy, type PolicyConfig, type PolicyTestResult } from '@/api/policy';
 import * as api from '@/api';
 import { ExitViaCell } from '@/components/ExitViaCell';
 import { groupsOf } from './groups';
-import { SOURCE_KINDS, describeTerminal, ruleLabel } from './shared';
+import { SOURCE_KINDS, describeTerminal, endTone, ruleLabel } from './shared';
 
 const USER_KINDS = new Set(['socks5', 'http', 'ss', 'trojan', 'hy2', 'ikev2', 'l2tp', 'openvpn', 'access']);
-
-const TONE: Record<Terminal['type'], 'blue' | 'green' | 'red' | 'muted'> = { exit: 'blue', default: 'green', deny: 'red', iface: 'blue', call: 'muted' };
 
 /** Dry run: which rules a connection would pass through, and where it ends. */
 export default function TestPane({ cfg, group }: { cfg?: PolicyConfig; /** starts in this rule group */ group?: string }) {
@@ -106,7 +104,7 @@ export default function TestPane({ cfg, group }: { cfg?: PolicyConfig; /** start
                   <Badge variant="blue">{t('policy.term.exit')}</Badge>
                   <ExitViaCell exitVia={res.terminal.paths[0]} exitPaths={res.terminal.paths} exitMode={res.terminal.mode} />
                 </>
-              ) : <Badge variant={TONE[res.terminal.type]}>{describeTerminal(res.terminal, t, policyNames)}</Badge>}
+              ) : <Badge variant={endTone(res.terminal)}>{describeTerminal(res.terminal, t, policyNames)}</Badge>}
               {res.reason && <span className="muted">({res.reason})</span>}
             </div>
             <div className="ptest-chain">

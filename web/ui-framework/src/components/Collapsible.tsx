@@ -1,5 +1,6 @@
 import { type ReactNode } from 'react';
 import clsx from 'clsx';
+import { AnimatePresence, motion } from 'framer-motion';
 import { IconChevronRight } from '../icons';
 
 export interface SectionDividerProps {
@@ -10,6 +11,25 @@ export interface SectionDividerProps {
 /** Small uppercase heading with a rule above it, splitting a form into parts. */
 export function SectionDivider({ children, className }: SectionDividerProps) {
   return <div className={clsx('section-divider', className)}>{children}</div>;
+}
+
+/** Content that grows open and shrinks closed; what follows it moves along. */
+export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  return (
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.div
+          // cut off only while it moves: menus and focus rings reach past it
+          initial={{ height: 0, opacity: 0, overflow: 'hidden' }}
+          animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
+          exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
+          transition={{ duration: 0.2, ease: 'easeOut' }}
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
 }
 
 export interface CollapsibleProps {

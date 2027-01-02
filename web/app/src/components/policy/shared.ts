@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next';
-import type { Action, Cond, CondField, End } from '@/api/policy';
+import type { Action, Cond, CondField, End, Rule } from '@/api/policy';
 
 /** Client-side id of a new rule (sets get theirs from the node). */
 export const newId = () => 'r' + Math.random().toString(36).slice(2, 10);
@@ -63,17 +63,18 @@ export const fieldInfo = (f: CondField) => FIELDS.find((x) => x.field === f)!;
 /** Values typed as one line: split on commas, spaces and new lines. */
 export const parseValues = (s: string) => s.split(/[\s,]+/).map((v) => v.trim()).filter(Boolean);
 
-/** One-line description of a condition, for lists and collapsed rows. */
-export function describeCond(c: Cond | undefined, t: TFunction, names: { cond: Map<string, string>; user: Map<string, string> }): string {
+/** One-line description of a condition, for lists and collapsed rows; groups `inside` it are in brackets. */
+export function describeCond(c: Cond | undefined, t: TFunction, names: { cond: Map<string, string>; user: Map<string, string> }, inside = false): string {
   if (!c) return t('policy.always');
   switch (c.type) {
     case 'all':
     case 'any': {
       if (!c.items.length) return t('policy.always');
-      const parts = c.items.map((x) => describeCond(x, t, names));
-      return parts.length === 1 ? parts[0] : `(${parts.join(c.type === 'all' ? ` ${t('policy.and')} ` : ` ${t('policy.or')} `)})`;
+      const parts = c.items.map((x) => describeCond(x, t, names, c.items.length > 1 || inside));
+      const text = parts.join(` ${t(c.type === 'all' ? 'policy.and' : 'policy.or')} `);
+      return inside && parts.length > 1 ? `(${text})` : text;
     }
-    case 'not': return `${t('policy.not')} ${describeCond(c.item, t, names)}`;
+    case 'not': return `${t('policy.not')} ${describeCond(c.item, t, names, true)}`;
     case 'ref': return `[${names.cond.get(c.ref) || c.ref}]`;
     case 'match': {
       const vals = c.field === 'user' ? c.values.map((v) => names.user.get(v) || v) : c.field === 'src_kind' ? c.values.map((v) => t(`policy.kind.${v}`)) : c.values;
@@ -94,6 +95,54 @@ export function describeTerminal(x: Action, t: TFunction, policies: Map<string, 
     case 'call': return `${t('policy.term.call')}: ${policies.get(x.policy) || x.policy}`;
     case 'default': return t('policy.term.default');
   }
+}
+
+/** The colour of an end, as a badge. */
+export function endTone(x: Action): 'blue' | 'green' | 'red' | 'muted' {
+  switch (x.type) {
+    case 'exit':
+    case 'iface': return 'blue';
+    case 'default': return 'green';
+    case 'deny': return 'red';
+    case 'result': return x.result ? 'green' : 'red';
+    default: return 'muted';
+  }
+}
+
+/**
+ * Which entries of a flow are open: by rule id, a flow's end by `endKey`.
+ * One that is not listed: a rule is open (it was just added), an end closed.
+ */
+export type Folds = Record<string, boolean>;
+/** The key of a flow's end; `of` is the rule holding a nested flow. */
+export const endKey = (of?: string) => `end:${of ?? ''}`;
+
+/** Every rule of a flow closed, the nested ones included. */
+export function foldAll(rules: Rule[], out: Folds = {}): Folds {
+  for (const r of rules) {
+    out[r.id] = false;
+    if (r.then.type === 'flow') foldAll(r.then.rules, out);
+  }
+  return out;
+}
+
+/** What to open to see an error's place ("rules[1].then.rules[0].when"). */
+export function foldsAt(rules: Rule[], path: string): Folds {
+  const out: Folds = {};
+  let of: string | undefined;
+  let rest = path;
+  for (let list: Rule[] = rules; ;) {
+    const m = /^rules\[(\d+)\](?:\.then\.(?=rules\[|default))?/.exec(rest);
+    const r = m && list[Number(m[1])];
+    if (!r) break;
+    out[r.id] = true;
+    of = r.id;
+    rest = rest.slice(m[0].length);
+    if (r.then.type !== 'flow') break;
+    list = r.then.rules;
+  }
+  if (rest.startsWith('default')) out[endKey(of)] = true;
+  return out;
 }
 
 export type SetKind = 'policy' | 'condition';

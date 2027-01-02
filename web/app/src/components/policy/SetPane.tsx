@@ -15,7 +15,7 @@ import { ContentActions, SaveButtons } from '@/shell/ContentActions';
 import FlowEditor from './FlowEditor';
 import { issueText } from './groups';
 import { refsList } from './RefsLine';
-import type { SetKind } from './shared';
+import { foldAll, foldsAt, type Folds, type SetKind } from './shared';
 
 // CodeMirror with the YAML parser and React Flow stay out of the main
 // bundle. Both load with the editor, so a tab shows at once.
@@ -26,6 +26,8 @@ const loadVisual = () => import('./visual/VisualEditor');
 const VisualEditor = lazy(loadVisual);
 
 export type SetTab = 'flow' | 'visual' | 'config';
+/** How a set is looked at: the tab, and the flow's open entries. */
+export interface SetView { tab: SetTab; folds: Folds }
 interface Diag { from: number; to: number; message: string }
 
 /**
@@ -33,14 +35,14 @@ interface Diag { from: number; to: number; message: string }
  * a flow (form), a graph (visual) or in config mode (YAML). Leaving config
  * mode and saving from it both require the text to parse.
  */
-export default function SetPane({ kind, group, editing, cfg, startTab, onDone }: {
+export default function SetPane({ kind, group, editing, cfg, view, onDone }: {
   kind: SetKind; editing: ConditionSet | PolicySet | null;
   /** the rule group it belongs to, and the rules with that group's sets */
   group: string; cfg?: PolicyConfig;
-  /** the tab it opens with (the one it was saved from) */
-  startTab?: SetTab;
-  /** after a save (the set's id and the tab shown) or a delete (null) */
-  onDone: (id: string | null, tab?: SetTab) => void;
+  /** the view it opens with (the one it was saved from) */
+  view?: SetView;
+  /** after a save (the set's id and the view then) or a delete (null) */
+  onDone: (id: string | null, view?: SetView) => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -53,10 +55,13 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
   const [def, setDef] = useState<End | undefined>(editing?.default);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ msg: string; path?: string } | null>(null);
-  const [tab, setTab] = useState<SetTab>(startTab === 'visual' ? 'visual' : 'flow');
-  // what is on screen when a save comes back: the tab may have changed, or the pane be gone
-  const now = useRef<{ tab: SetTab; here: boolean }>({ tab, here: true });
+  const [tab, setTab] = useState<SetTab>(view?.tab === 'visual' ? 'visual' : 'flow');
+  const [folds, setFolds] = useState<Folds>(() => view?.folds ?? foldAll(editing?.rules ?? []));
+  const fold = (patch: Folds) => setFolds((f) => ({ ...f, ...patch }));
+  // what is on screen when a save comes back: the view may have changed, or the pane be gone
+  const now = useRef<SetView & { here: boolean }>({ tab, folds, here: true });
   now.current.tab = tab;
+  now.current.folds = folds;
   useEffect(() => { const n = now.current; n.here = true; return () => { n.here = false; }; }, []);
   const [text, setText] = useState('');
   const [diags, setDiags] = useState<Diag[]>([]);
@@ -77,7 +82,8 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
   const ctx = useMemo(() => ({
     kind, policies, ifaceAvailable: caps?.iface_terminal?.available ?? true,
     cond: { conditions, users: users.map((u) => ({ id: u.id, name: u.username })), geo: caps?.geoip ?? true },
-  }), [kind, policies, conditions, users, caps]);
+    names: { cond: names, policies: names, user: new Map(users.map((u) => [u.id, u.username])) },
+  }), [kind, policies, conditions, users, caps, names]);
 
   /** The config text as a flow; null (with the error shown) when it does not parse. */
   const parseText = async () => {
@@ -107,7 +113,7 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
     setTab(k as SetTab);
   };
 
-  useEffect(() => { if (startTab === 'config') void switchTab('config'); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (view?.tab === 'config') void switchTab('config'); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const revert = async () => {
     const [n, r, d] = JSON.parse(opened.current) as [string, Rule[], End | null];
@@ -142,7 +148,7 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
       if (res?.warnings?.length) toast.info(res.warnings.join('; '));
       await qc.invalidateQueries({ queryKey: ['policy'] });
       toast.success(t('policy.saved'));
-      if (now.current.here) onDone(editing?.id ?? res.id, now.current.tab);
+      if (now.current.here) onDone(editing?.id ?? res.id, { tab: now.current.tab, folds: now.current.folds });
     } catch (e: any) {
       const msg = String(e?.message || e);
       const path = e instanceof PolicyValidationError ? e.path : undefined;
@@ -153,6 +159,7 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
         setError({ msg: t('policy.yamlSyntax', { line: at.line, msg }) });
       } else {
         setError({ msg, path });
+        if (path) fold(foldsAt(body.rules, path));
       }
     } finally {
       setSaving(false);
@@ -204,7 +211,7 @@ export default function SetPane({ kind, group, editing, cfg, startTab, onDone }:
             </div>
           )}
           {tab === 'flow' ? (
-            <FlowEditor rules={rules} onRules={setRules} def={def} onDef={setDef} ctx={ctx} />
+            <FlowEditor rules={rules} onRules={setRules} def={def} onDef={setDef} ctx={ctx} folds={folds} onFolds={fold} />
           ) : tab === 'visual' ? (
             <Suspense fallback={<div className="pvis-loading" />}>
               <VisualEditor rules={rules} onRules={setRules} def={def} onDef={setDef} ctx={ctx} name={name} names={names} />

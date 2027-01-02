@@ -15,14 +15,39 @@
 /* set editor */
 .pset{display:flex;flex-direction:column;gap:14px}
 .pset-error{font-size:13px;color:var(--red)}
-.prule{display:flex;flex-direction:column;gap:10px;flex:1;min-width:0;padding:10px 12px;border:1px solid var(--border-light);border-radius:var(--radius);background:var(--surface)}
+/* an entry of a flow: its line, and the editors under it once open */
+.prule{display:flex;flex-direction:column;flex:1;min-width:0;border:1px solid var(--border-light);border-radius:var(--radius);background:var(--surface);transition:border-color .12s}
+.prule:has(>.prule-head:hover){border-color:var(--border)}
 .prule.off{opacity:.55}
-.prule-head{display:flex;align-items:center;gap:10px}
-.prule-name{max-width:260px}
+.prule-head{display:flex;align-items:center;gap:10px;min-height:44px;padding:5px 8px 5px 6px;border-radius:var(--radius);cursor:pointer}
+.prule-fold{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:var(--radius-sm);background:none;color:var(--text-muted);cursor:pointer}
+.prule-fold>svg{transition:transform .15s}
+.prule.open>.prule-head>.prule-fold>svg{transform:rotate(90deg)}
+.prule-head:hover>.prule-fold{color:var(--text)}
+.prule-fold:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.prule-head .hy-input.prule-name{flex:0 1 200px;width:200px;min-width:90px;padding:5px 8px;border-color:transparent;background:none;font-weight:600;text-overflow:ellipsis}
+.prule-head .hy-input.prule-name:hover{border-color:var(--border)}
+.prule-head .hy-input.prule-name:focus{border-color:var(--primary);background:var(--input-bg)}
+.prule-head .hy-input.prule-name::placeholder{color:var(--text-muted);font-weight:500}
+.prule-sum{flex:1;display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;color:var(--text-secondary)}
+.prule-cond{flex-shrink:4;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prule-arrow{flex:none;color:var(--text-muted)}
+.hy-badge.prule-end{flex:0 1 auto;min-width:48px;max-width:60%}
+.prule-end>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.prule-else{padding-left:2px;font-size:13px;font-weight:600;color:var(--text-secondary)}
+.prule-body{display:flex;flex-direction:column;gap:10px;padding:4px 12px 12px 14px}
+/* the grip stays at the line when the entry is open */
+.pflow>.hy-sortable>.hy-sortable-list>.hy-sortable-row{align-items:flex-start}
+.pflow>.hy-sortable>.hy-sortable-list>.hy-sortable-row>.hy-sortable-grip{height:46px}
+@container flow (max-width:560px){
+  .prule:not(.open):not(.prule-default)>.prule-head{flex-wrap:wrap}
+  .prule-head .hy-input.prule-name{flex:1 1 90px}
+  .prule:not(.prule-default)>.prule-head>.prule-sum{order:1;flex:1 0 100%;padding:0 4px 4px 34px}
+  .prule.open>.prule-head>.prule-sum{display:none}
+}
 .prule-row{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;align-items:start}
 .prule-k{padding-top:8px;font-size:12px;font-weight:600;color:var(--text-muted)}
-.prule-default{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;padding:8px 12px;border:1px dashed var(--border);border-radius:var(--radius);font-size:13px;color:var(--text-secondary)}
-.prule-default .prule-k{padding-top:0}
+.prule.prule-default{flex:none;border:1px dashed var(--border)}
 
 /* condition editor */
 .cond{display:flex;flex-direction:column;gap:6px;min-width:0}
@@ -88,12 +113,9 @@
 .ptest-fields{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px}
 .rules-page .muted,.pset .muted,.direct .muted,.ptest .muted{color:var(--text-muted)}
 
-.pflow{display:flex;flex-direction:column;gap:10px;min-width:0}
+.pflow{display:flex;flex-direction:column;gap:10px;min-width:0;container:flow/inline-size}
 .pflow.nested{margin-left:8px;padding:10px 0 2px 12px;border-left:2px solid var(--border)}
 .pflow.nested .prule{background:var(--bg)}
-.prule-default .term{flex:1}
-.prule-default{align-items:start}
-.prule-default .prule-k{padding-top:8px}
 
 /* config mode */
 .pset-tabs{margin-top:2px}

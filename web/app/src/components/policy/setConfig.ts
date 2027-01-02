@@ -3,6 +3,7 @@
 // main bundle.
 import { Document, isMap, isNode, isScalar, isSeq, parseDocument, visit, type Node } from 'yaml';
 import type { End, Rule } from '@/api/policy';
+import { newId } from './shared';
 
 export interface FlowBody { rules: Rule[]; default?: End }
 
@@ -12,7 +13,7 @@ const forYaml = (rules: Rule[]): unknown[] => rules.map(({ id, name, enabled, wh
   then: then.type === 'flow' ? { ...then, rules: forYaml(then.rules) } : then,
 }));
 const fromYaml = (rules: unknown): Rule[] => (Array.isArray(rules) ? rules : []).map((r: any) => ({
-  ...r, enabled: r?.enabled !== false,
+  ...r, id: r?.id || newId(), enabled: r?.enabled !== false,
   ...(r?.then?.type === 'flow' ? { then: { ...r.then, rules: fromYaml(r.then.rules) } } : {}),
 }));
 
