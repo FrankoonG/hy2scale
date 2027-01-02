@@ -453,6 +453,8 @@ func (e *Engine) joinLoop(ctx context.Context, gs *gatewayState) {
 		case <-ctx.Done():
 		case <-timer.C:
 		case <-wake:
+		case <-e.relayBack(gs):
+			e.relayUsed(gs)
 		}
 		timer.Stop()
 		e.setStatus(gs, func(s *GatewayStatus) {
@@ -580,6 +582,9 @@ func (e *Engine) attachGateway(ctx context.Context, gs *gatewayState, client hyc
 	defer detach()
 	err := e.node.AttachAccess(ctx, g.Name, client, func(actual string) bool {
 		answered = true
+		e.mu.Lock()
+		gs.publicSoon()
+		e.mu.Unlock()
 		e.setStatus(gs, func(s *GatewayStatus) {
 			s.Connected, s.Since, s.Addr, s.LastErr, s.Send = true, time.Now(), addr, "", send
 			s.Actual, s.Native = "", false

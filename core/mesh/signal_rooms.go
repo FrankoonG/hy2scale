@@ -290,7 +290,12 @@ func (group *SignalGroup) reconcile(now time.Time) {
 		active := relayEndpoints(public.catalog)
 		own = public.chooseLanes(active, nil, group.rank, now)
 		chosen = public.withHints(own, hints, now)
-		chosen = append(chosen, group.spare(public.spareLanes(active, chosen, group.rank, now), now)...)
+		spare := public.spareLanes(active, chosen, group.rank, now)
+		if !group.waiting() {
+			// there for seconds: one that failed a while ago may be back
+			spare = append(spare, public.downLanes(active, chosen, group.rank, now)...)
+		}
+		chosen = append(chosen, group.spare(spare, now)...)
 		public.noteUnreached(own, chosen, now)
 	}
 	group.mu.Lock()
@@ -299,6 +304,13 @@ func (group *SignalGroup) reconcile(now time.Time) {
 	for _, room := range rooms {
 		room.place(public, chosen)
 	}
+}
+
+// waiting: the group is of the side that waits (Await).
+func (group *SignalGroup) waiting() bool {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	return group.waits
 }
 
 // spare: those of the spare relays the group takes as well.
@@ -357,6 +369,9 @@ func (room *SignalRoom) place(public *publicTransport, chosen []PublicEndpoint) 
 
 func (room *SignalRoom) serve(ctx context.Context, public *publicTransport, endpoint PublicEndpoint, lane *signalLane) {
 	delay := 2 * time.Second
+	if hub, err := public.hub(endpoint); err == nil && !room.group.waiting() {
+		hub.dialSoon() // it may be waiting long after earlier failures
+	}
 	for ctx.Err() == nil {
 		start := time.Now()
 		if hub, err := public.hub(endpoint); err == nil {

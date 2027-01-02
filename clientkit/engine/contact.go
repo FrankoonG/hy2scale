@@ -143,7 +143,12 @@ func (e *Engine) followContact(ctx context.Context, gs *gatewayState, client hyc
 func (e *Engine) joinPublic(ctx context.Context, gs *gatewayState, tlsCfg hyclient.TLSConfig) (string, error) {
 	manager := e.members.Load()
 	seed, err := hex.DecodeString(e.Config().PunchSeed)
+	var reached time.Time
+	if manager != nil {
+		reached = manager.PublicReached()
+	}
 	e.mu.Lock()
+	gs.public.retry.Reached(reached)
 	contact, last, gateway := e.contactLocked(gs), gs.public, gs.cfg
 	e.mu.Unlock()
 	if contact == nil || err != nil || len(seed) != 32 || manager == nil || !manager.PublicUsable() {
@@ -157,13 +162,15 @@ func (e *Engine) joinPublic(ctx context.Context, gs *gatewayState, tlsCfg hyclie
 		options = &PunchConfig{}
 	}
 	gatherer := e.punchGatherer(ctx, options)
-	gatherer.Call = nodepunch.Caller(manager, *contact, [32]byte(seed))
+	call, done := nodepunch.Begin(manager, *contact, [32]byte(seed))
+	gatherer.Call = call
 	gatherer.Mappings = manager.PublicMappings()
 	// no name: the gateway knows the user by the contact. No birthday
 	// method: the gateway does not take part in one here.
 	initiator := punch.Initiator{Gatherer: gatherer, Birthday: punch.Birthday{Disable: true}, Shapes: true}
 	result, err := initiator.Punch(ctx, punch.Request{Target: gateway.Name, Signal: [][]string{{gateway.Name}},
 		Family: options.Family, RequireCreds: true})
+	done()
 	if err != nil && ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -179,6 +186,37 @@ func (e *Engine) joinPublic(ctx context.Context, gs *gatewayState, tlsCfg hyclie
 		return "", err
 	}
 	return e.loginPunched(ctx, gs, tlsCfg, result, true)
+}
+
+// relayBack is closed once a public relay is reached again, after a try to
+// meet gs's gateway that reached none (nil: it would change nothing). Who is
+// woken by it calls relayUsed: one return of the relays is one try.
+func (e *Engine) relayBack(gs *gatewayState) <-chan struct{} {
+	manager := e.members.Load()
+	if manager == nil {
+		return nil
+	}
+	e.mu.Lock()
+	retry := gs.public.retry // (only this loop changes it, or a wake follows)
+	e.mu.Unlock()
+	if !retry.Unmet() {
+		return nil
+	}
+	next := manager.AwaitPublic() // before the time: a return in between is seen
+	if retry.Reached(manager.PublicReached()) {
+		now := make(chan struct{})
+		close(now)
+		return now
+	}
+	return next
+}
+
+// relayUsed notes that relayBack brought the next try of gs forward,
+// whatever way that goes.
+func (e *Engine) relayUsed(gs *gatewayState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	gs.public.retry.Reached(time.Now())
 }
 
 // publicSoon lets gs ask over public services at once. Called with e.mu

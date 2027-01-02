@@ -53,6 +53,8 @@ type laneHub struct {
 	wake       chan struct{}
 	again      chan struct{} // see redial
 	soon       chan struct{} // see networkChanged
+	early      chan struct{} // see dialSoon
+	waiting    atomic.Bool   // for the next attempt to connect
 	emptyUntil time.Time     // without rooms it closes then
 	generation atomic.Uint64
 }
@@ -60,7 +62,7 @@ type laneHub struct {
 func newLaneHub(parent context.Context, owner *publicTransport, endpoint PublicEndpoint, lane Lane) *laneHub {
 	ctx, cancel := context.WithCancel(parent)
 	hub := &laneHub{owner: owner, endpoint: endpoint, lane: lane, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), soon: make(chan struct{}, 1), emptyUntil: time.Now().Add(hubIdle)}
+		rooms: make(map[*publicLobby]struct{}), changed: make(chan struct{}), wake: make(chan struct{}, 1), again: make(chan struct{}, 1), soon: make(chan struct{}, 1), early: make(chan struct{}, 1), emptyUntil: time.Now().Add(hubIdle)}
 	if owner != nil {
 		hub.replays = &owner.replays
 	}
@@ -98,6 +100,18 @@ func (hub *laneHub) networkChanged() {
 	}
 	select {
 	case hub.soon <- struct{}{}:
+	default:
+	}
+}
+
+// dialSoon ends the wait for the next attempt to connect; the waits after it
+// are as long as they would have been.
+func (hub *laneHub) dialSoon() {
+	if !hub.waiting.Load() {
+		return
+	}
+	select {
+	case hub.early <- struct{}{}:
 	default:
 	}
 }
@@ -248,15 +262,23 @@ func (hub *laneHub) run() {
 		}
 		timer := time.NewTimer(delay + rand.N(delay/2))
 		select {
+		case <-hub.early: // from before
+		default:
+		}
+		hub.waiting.Store(true)
+		select {
 		case <-hub.ctx.Done():
 		case <-timer.C:
 		case <-hub.again:
+		case <-hub.early:
 		case <-hub.soon:
 			timer.Stop()
+			hub.waiting.Store(false)
 			delay = hubRedialMin
 			continue
 		}
 		timer.Stop()
+		hub.waiting.Store(false)
 		// failures, and sessions that end soon after they began, back off
 		if err != nil || time.Since(start) < hubLongSession {
 			delay = min(delay*2, hubRedialMax)
@@ -288,6 +310,23 @@ func (hub *laneHub) idle() bool {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	return len(hub.rooms) == 0 && !time.Now().Before(hub.emptyUntil)
+}
+
+// resting: it neither dials now nor carries anything.
+func (hub *laneHub) resting() bool {
+	if hub.waiting.Load() {
+		return true
+	}
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	return hub.conn != nil && len(hub.rooms) == 0
+}
+
+// missed: rooms wait for its next attempt to connect.
+func (hub *laneHub) missed() bool {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	return hub.waiting.Load() && len(hub.rooms) != 0
 }
 
 var errLaneAddress = errors.New("relay name resolves to a local address")
@@ -380,6 +419,7 @@ func (hub *laneHub) serve(conn LaneConn, started time.Time) error {
 			if hub.owner != nil {
 				stamp, latency := time.Now(), time.Since(started).Milliseconds()
 				hub.owner.catalog.SetHealth(hub.endpoint.ID, &PublicHealth{LastOK: &stamp, LatencyMS: &latency})
+				hub.owner.noteReached(hub.endpoint.ID)
 				hub.owner.noteLaneResult(hub.endpoint, true, started, stamp)
 				hub.owner.noteReason(hub.endpoint, "", stamp)
 			}

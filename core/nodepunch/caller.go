@@ -43,6 +43,24 @@ const (
 // Set Request.RequireCreds, and check Result.CertSHA256 against the
 // certificate before a password is sent.
 func Caller(manager *mesh.Manager, contact Contact, seed [32]byte) punch.Caller {
+	return func(ctx context.Context, path []string, msg punch.Msg, timeout time.Duration) (punch.Reply, error) {
+		call, done := Begin(manager, contact, seed)
+		defer done()
+		return call(ctx, path, msg, timeout)
+	}
+}
+
+// Begin is Caller with the relays connected to from now on, until done: what
+// the request needs (the candidates) is gathered meanwhile.
+func Begin(manager *mesh.Manager, contact Contact, seed [32]byte) (ask punch.Caller, done func()) {
+	var group *mesh.SignalGroup
+	var room *mesh.SignalRoom
+	done = func() {}
+	if contact.Usable() && manager.PublicUsable() {
+		group = manager.OpenSignalGroup(groupKey(contact.Key), contact.Relays)
+		room = group.Open([32]byte(contact.Secret), mesh.Tag{}, false)
+		done = group.Close
+	}
 	return func(ctx context.Context, _ []string, msg punch.Msg, timeout time.Duration) (punch.Reply, error) {
 		if msg.Op != "punch" {
 			return punch.Reply{}, errors.New("nodepunch: not a punch")
@@ -50,14 +68,11 @@ func Caller(manager *mesh.Manager, contact Contact, seed [32]byte) punch.Caller 
 		if !contact.Usable() {
 			return punch.Reply{}, errors.New("nodepunch: no usable contact")
 		}
-		if !manager.PublicUsable() {
+		if group == nil || !manager.PublicUsable() {
 			return punch.Reply{}, ErrOff
 		}
 		ctx, cancel := context.WithTimeout(ctx, min(timeout, callTimeout))
 		defer cancel()
-		group := manager.OpenSignalGroup(groupKey(contact.Key), contact.Relays)
-		defer group.Close()
-		room := group.Open([32]byte(contact.Secret), mesh.Tag{}, false)
 		local, err := endpoint(contact.Secret, contact.Key, room.Tag(), clientIdentity(seed, contact.Key))
 		if err != nil {
 			return punch.Reply{}, err
@@ -65,7 +80,7 @@ func Caller(manager *mesh.Manager, contact Contact, seed [32]byte) punch.Caller 
 		call := &call{group: group, room: room, endpoint: local, contact: contact, msg: msg, node: nodeTag(contact.Secret),
 			pending: make(map[[32]byte]*callSession), open: make(map[[32]byte]*callSession), tried: make(map[string]int)}
 		return call.run(ctx)
-	}
+	}, done
 }
 
 type call struct {

@@ -64,12 +64,18 @@ const (
 	publicUnusable   = 6 * time.Hour    // a relay requiring authentication is left this long
 	publicRefusing   = 30 * time.Minute // one that refused this device's events: it may have been its own trouble
 	publicProbeSoon  = 20 * time.Second // after the network came back
+	publicDialSoon   = 2 * time.Second  // ...those rooms wait for
+	publicDialAgain  = 30 * time.Second // ...at most this often
 
 	publicEarlyProbe = 10 * time.Second // one given up early is probed this often (plus jitter)...
 	publicEarlyFor   = 3 * time.Minute  // ...until it has been failing this long
 
 	publicAloneProbe    = 10 * time.Second // while no relay is connected one is probed after this (plus jitter)...
 	publicAloneProbeMax = time.Minute      // ...doubling up to this
+	// while someone waits for one (AwaitPublic) it does not double for
+	// publicEarlyFor after a relay failed, and only to this for publicAwaitedFor
+	publicAwaitedProbe = 20 * time.Second
+	publicAwaitedFor   = 10 * time.Minute
 )
 
 type laneHint struct {
@@ -309,6 +315,64 @@ func (public *publicTransport) noteLaneResult(endpoint PublicEndpoint, ok bool, 
 	}
 }
 
+// noteReached: a relay took a subscription. Those who wait for one are told
+// (Manager.PublicReached); when it had failed before, the network may have
+// come back: those that rooms wait for are dialled soon as well, but not
+// again for publicDialAgain, as a relay may come and go.
+func (public *publicTransport) noteReached(id string) {
+	now := time.Now()
+	public.mu.Lock()
+	public.reached = now
+	if public.reachedNext != nil {
+		close(public.reachedNext)
+		public.reachedNext = nil
+	}
+	var hubs []*laneHub
+	if public.failing[id] != nil && now.Sub(public.dialled) >= publicDialAgain {
+		public.dialled = now
+		hubs = slices.Collect(maps.Values(public.hubs))
+	}
+	public.mu.Unlock()
+	for _, hub := range hubs {
+		if hub.ctx.Err() == nil && hub.missed() {
+			time.AfterFunc(mathrand.N(publicDialSoon), hub.dialSoon)
+		}
+	}
+}
+
+// PublicReached tells when a public relay last took a subscription.
+func (manager *Manager) PublicReached() time.Time {
+	public := manager.publicLanes.Load()
+	if public == nil {
+		return time.Time{}
+	}
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	return public.reached
+}
+
+// AwaitPublic gives a channel closed the next time a public relay takes a
+// subscription (nil: public services are off). While someone waits, relays
+// that failed lately are probed more often.
+func (manager *Manager) AwaitPublic() <-chan struct{} {
+	public := manager.publicLanes.Load()
+	if public == nil {
+		return nil
+	}
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	if public.reachedNext == nil {
+		public.reachedNext = make(chan struct{})
+	}
+	return public.reachedNext
+}
+
+// awaitedLocked: someone waits for a relay, and this one has not been failing
+// for long (public.mu held).
+func (public *publicTransport) awaitedLocked(failure *laneFailure, now time.Time) bool {
+	return public.reachedNext != nil && now.Sub(failure.since) < publicAwaitedFor
+}
+
 // noteUnreached: a network carried on chosen, own among them ranked by this
 // device. With none of them connected and taking events its members cannot be
 // met: those of own
@@ -362,7 +426,8 @@ func (public *publicTransport) probeDown(now time.Time) {
 		if !connected {
 			// a hub idle for a while has ended, and stays listed
 			hub := public.hubs[id]
-			if (hub == nil || hub.ctx.Err() != nil) && !failure.unusable && !now.Before(failure.aloneAt) {
+			free := hub == nil || hub.ctx.Err() != nil || public.awaitedLocked(failure, now) && hub.resting()
+			if free && !failure.unusable && !now.Before(failure.aloneAt) {
 				failure.probing = true
 				due = append(due, failure)
 			}
@@ -410,6 +475,7 @@ func (public *publicTransport) probe(failure *laneFailure) {
 	}()
 	now := time.Now()
 	if err == nil {
+		public.noteReached(endpoint.ID)
 		public.noteLaneResult(endpoint, true, now, now)
 		return
 	}
@@ -421,7 +487,14 @@ func (public *publicTransport) probe(failure *laneFailure) {
 	defer public.mu.Unlock()
 	failure.probing = false
 	failure.probeAgain(began, now)
-	failure.alone = min(max(2*failure.alone, publicAloneProbe), publicAloneProbeMax)
+	most := publicAloneProbeMax
+	if public.awaitedLocked(failure, now) {
+		most = publicAwaitedProbe
+		if now.Sub(failure.since) < publicEarlyFor {
+			most = publicAloneProbe
+		}
+	}
+	failure.alone = min(max(2*failure.alone, publicAloneProbe), most)
 	failure.aloneAt = now.Add(probeDelay(failure.alone))
 }
 
@@ -540,6 +613,20 @@ func (public *publicTransport) spareLanes(active, chosen []PublicEndpoint, scope
 		return boolOrder(public.inUse(b.ID)) - boolOrder(public.inUse(a.ID))
 	})
 	return spare
+}
+
+// downLanes: the relays that are down, as scope ranks them; not those of no
+// use to this device.
+func (public *publicTransport) downLanes(active, chosen []PublicEndpoint, scope RendezvousScope, now time.Time) []PublicEndpoint {
+	return slices.DeleteFunc(rankLanes(active, scope), func(endpoint PublicEndpoint) bool {
+		if slices.ContainsFunc(chosen, func(other PublicEndpoint) bool { return other.ID == endpoint.ID }) {
+			return true
+		}
+		public.mu.Lock()
+		defer public.mu.Unlock()
+		failure := public.failing[endpoint.ID]
+		return failure == nil || !failure.down(now) || failure.unusable
+	})
 }
 
 // laneTurn takes one of the spare relays after the other while someone is

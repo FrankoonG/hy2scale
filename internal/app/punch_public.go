@@ -388,11 +388,13 @@ func (p *punchPublic) punch(ctx context.Context, cl ClientEntry, addr string, in
 	if !ok || p.a.mesh == nil || cl.Password == "" || !p.a.mesh.mgr.PublicUsable() {
 		return nil, errNoContact
 	}
-	if !retry.Due(time.Now()) {
+	if retry.Reached(p.a.mesh.mgr.PublicReached()); !retry.Due(time.Now()) {
 		return nil, errPunchBackoff
 	}
 	asker := *in
-	asker.Call = nodepunch.Caller(p.a.mesh.mgr, contact, seed)
+	call, done := nodepunch.Begin(p.a.mesh.mgr, contact, seed)
+	defer done()
+	asker.Call = call
 	asker.Reflectors = nil
 	asker.Mappings = p.a.mesh.mgr.PublicMappings()
 	asker.Name = "" // the node does not believe it

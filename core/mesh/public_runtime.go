@@ -12,20 +12,23 @@ import (
 )
 
 type publicTransport struct {
-	catalog   *PublicCatalog
-	newLane   func(PublicEndpoint) (Lane, error)
-	ctx       context.Context
-	mu        sync.Mutex
-	lanes     map[string]Lane
-	hubs      map[string]*laneHub
-	failing   map[string]*laneFailure // relays failing (cleared on success)
-	wanted    map[string]time.Time    // relays a network would choose, when last
-	stop      context.CancelFunc
-	directory atomic.Pointer[DHTDirectory]
-	unmapped  atomic.Pointer[string] // what noteUnmapped logged last
-	told      map[string]laneTold    // why relays were not reached, as logged
-	walkAgain atomic.Bool            // the next DHT refresh is due now
-	replays   publicReplays          // frames accepted lately, per scope, by the device's rooms
+	catalog     *PublicCatalog
+	newLane     func(PublicEndpoint) (Lane, error)
+	ctx         context.Context
+	mu          sync.Mutex
+	lanes       map[string]Lane
+	hubs        map[string]*laneHub
+	failing     map[string]*laneFailure // relays failing (cleared on success)
+	wanted      map[string]time.Time    // relays a network would choose, when last
+	reached     time.Time               // a relay last took a subscription
+	dialled     time.Time               // for that the others were dialled again, last
+	reachedNext chan struct{}           // closed the next time (nil: nobody asked)
+	stop        context.CancelFunc
+	directory   atomic.Pointer[DHTDirectory]
+	unmapped    atomic.Pointer[string] // what noteUnmapped logged last
+	told        map[string]laneTold    // why relays were not reached, as logged
+	walkAgain   atomic.Bool            // the next DHT refresh is due now
+	replays     publicReplays          // frames accepted lately, per scope, by the device's rooms
 }
 
 // SetPublicLanes sets the device policy and the factories for live lanes.
