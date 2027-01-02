@@ -131,6 +131,13 @@
 .con-crumbs{display:flex;align-items:center;gap:6px;min-width:0;font-size:14px;font-weight:600}
 .con-crumb{color:var(--text-muted);white-space:nowrap}
 .con-crumb.last{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.con-crumb.views{display:inline-flex;min-width:0;overflow:visible}
+.con-view{display:inline-flex;align-items:center;gap:7px;min-width:0;margin:0 -5px 0 -8px;padding:4px 8px;border:none;border-radius:var(--radius-sm);background:none;font:inherit;color:inherit;cursor:pointer;transition:background .12s,color .12s}
+.con-view>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.con-view svg{flex:none;opacity:.55;transition:opacity .12s}
+.con-view:hover{background:var(--surface-hover);color:var(--text)}
+.con-view:hover svg{opacity:1;color:var(--primary)}
+.con-view:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 .con-crumb-count{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--type-bg);color:var(--text-secondary)}
 .con-crumb-sep{flex:none;color:var(--text-muted)}
 .con-fill{flex:1;min-width:0}
@@ -193,6 +200,16 @@
 .con-content>.page-enter{display:flex;flex-direction:column}
 .con-content.full{padding:0;overflow:hidden}
 .con-content.full>.page-enter{flex:1;min-height:0}
+/* a page with two forms (ViewPane) */
+.view-pane{display:flex;flex-direction:column;min-width:0}
+.view-pane.full{flex:1;min-height:0}
+.view-pane.turned{animation:view-in .28s ease-out}
+.view-pane.full.turned{animation-name:view-fade}
+@keyframes view-in{from{opacity:0;transform:translateY(8px)}}
+@keyframes view-fade{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.view-pane.turned{animation:none}}
+.con-content .hy-card.no-pad .hy-cards{padding:4px 24px 12px}
+.con-content .hy-card.no-pad .mesh-net-meta~.list-scope .hy-cards{padding-top:16px}
 .con-content .hy-page{gap:24px}
 .con-content .hy-card{background:transparent;border:none;box-shadow:none;border-radius:0;padding:0 0 24px;margin-bottom:0;border-bottom:1px solid var(--border-light)}
 .con-content .hy-card:last-child{border-bottom:none;padding-bottom:0}
@@ -221,7 +238,9 @@
 .con-shell.narrow .con-panel{width:auto}
 .con-veil{z-index:99}
 .con-shell.narrow .con-bar{padding:0 8px;gap:4px}
-.con-shell.narrow .con-crumbs.sub>:not(.last){display:none}
+.con-shell.narrow .con-crumbs.sub>:not(.last,.views){display:none}
+.con-shell.narrow .con-crumbs.sub .con-view>span{display:none}
+.con-shell.narrow .con-content .hy-card.no-pad .hy-cards{padding:4px 16px 12px}
 .con-shell.narrow .con-content-actions{flex:0 1 auto;min-width:0}
 .con-shell.narrow .con-content:not(.full){padding:16px}
 .con-shell.narrow .con-content .hy-card.no-pad>.hy-card-body{margin:0 -16px}

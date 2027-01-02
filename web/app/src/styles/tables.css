@@ -29,7 +29,11 @@ a.peer-link:hover{text-decoration:underline}
 .text-bad{color:var(--red)}
 .cell-small{font-size:12px}
 .badge-list{display:inline-flex;flex-wrap:wrap;gap:4px}
-.name-with-mark{display:inline-flex;align-items:center;gap:6px}
+.name-with-mark{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.peer-addr-sub.under-dot{padding-left:13px}
+/* an address a line (IPv4, IPv6) */
+.cell-nowrap{white-space:nowrap}
+.cell-lines{display:flex;flex-direction:column;gap:2px;font-family:var(--mono);font-size:12px;white-space:nowrap}
 .alert-mark{color:var(--red);cursor:help;flex-shrink:0}
 .tip-title{font-weight:600;margin-bottom:4px}
 .cell-exit{min-width:180px}

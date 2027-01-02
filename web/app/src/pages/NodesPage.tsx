@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IconExternalLink, IconLink, IconNetwork, IconPencil, IconPlus, IconPower, IconShare2, IconTrash, IconZap,
-  useToast, useConfirm, useSelection, type RowAction,
+  Card, Table, actionsColumn, useToast, useConfirm, useSelection, type Column, type RowAction,
 } from '@hy2scale/ui';
 import type { TopologyNode } from '@/api';
 import * as api from '@/api';
@@ -22,6 +22,7 @@ import NodesGraphView from '@/components/NodesGraphView';
 import { useDeselectOnBlankClick } from '@/hooks/useDeselectOnBlankClick';
 import { versionAtLeast } from '@/utils/version';
 import { latencyClass } from '@/utils/latency';
+import { ipSortKey } from '@/utils/ipaddr';
 import { fmtPunchAddr, punchesFor } from '@/utils/punch';
 import VersionBadge from '@/components/VersionBadge';
 import { PublicIP } from '@/components/CountryFlag';
@@ -30,6 +31,8 @@ import SelectionBar from '@/shell/SelectionBar';
 import { BulkButtons } from '@/components/SelectionActions';
 import { AreaList, Dot } from '@/shell/area';
 import { usePageActions } from '@/store/barActions';
+import { usePageView } from '@/store/pageView';
+import ViewPane from '@/shell/ViewPane';
 import { remoteChains, useRemoteAccess } from '@/utils/remoteAuth';
 
 /** A node of the tree, under the node it is reached through. */
@@ -166,13 +169,14 @@ export default function NodesPage() {
   };
 
   const findData = (key: string) => entries.find((x) => x.key === key)?.n;
+  const { view } = usePageView('nodes');
   // Every node can be selected; what is done to several at once skips this node.
   const keys = useMemo(() => entries.map((x) => x.key), [entries]);
   const selection = useSelection(keys);
   // Opened with { select } (the logo's menu, the overview): select those
   // nodes once they are there.
   useNavSelect(keys, selection);
-  // A click outside the canvas clears a single selection; the blank canvas
+  // A click outside the canvas or the list clears a single selection; the blank canvas
   // clears its own.
   const canvasRef = useRef<HTMLDivElement | null>(null);
   useDeselectOnBlankClick(selection, canvasRef);
@@ -310,6 +314,51 @@ export default function NodesPage() {
     onOpen: (el: HTMLElement) => { const r = el.getBoundingClientRect(); openDetails(key, { x: r.left + r.width / 2, y: r.top + r.height / 2 }); },
   }));
 
+  const nameOf = (n: TopologyNode, key: string) => n.name || (n.is_self ? node?.name : '') || key;
+  const unusable = (n: TopologyNode) => n.disabled || n.incompatible || n.conflict || n.unsupported || n.connected === false;
+  const ips = (n: TopologyNode) => [n.egress?.ipv4, n.egress?.ipv6].filter((x) => x?.ok && x.ip).map((x) => x!.ip!);
+  const columns: Column<Entry>[] = [
+    {
+      key: 'name', title: t('nodes.node'), className: 'col-name', hideable: false, sortValue: ({ n, key }) => nameOf(n, key),
+      render: ({ n, key, depth }) => (
+        <>
+          <span className="name-with-mark"><Dot tone={tone(n)} /><span className="peer-name-cell">{nameOf(n, key)}</span>{marks(n)}</span>
+          {/* one reached through others: the way to it */}
+          {depth > 1 || (depth === 1 && !topology.some((x) => x.is_self && x.children?.includes(n)))
+            ? <span className="peer-addr-sub under-dot">{key.split('/').slice(0, -1).join(' / ')}</span>
+            : n.addr && <span className="peer-addr-sub under-dot">{fmtAddr(n.addr)}</span>}
+        </>
+      ),
+    },
+    {
+      key: 'status', title: t('nodes.status'), width: '110px', sortValue: ({ n }) => (n.is_self ? 0 : unusable(n) || n.latency_ms <= 0 ? null : n.latency_ms),
+      render: ({ n, key }) => latencyCell(n, key),
+    },
+    {
+      key: 'egress', title: t('nodes.egressIp'), sortValue: ({ n }) => ipSortKey(ips(n)[0]),
+      render: ({ n }) => (ips(n).length
+        ? <div className="cell-lines">{ips(n).map((ip) => <PublicIP key={ip} ip={ip} />)}</div>
+        : <span className="text-muted">—</span>),
+    },
+    {
+      key: 'version', title: t('nodes.detail.version'), width: '150px', sortValue: ({ n }) => n.version || null,
+      render: ({ n }) => <span className="mono text-muted">{n.version || '—'}</span>,
+    },
+    {
+      key: 'traffic', title: t('nodes.traffic'), width: '170px', className: 'col-right', sortValue: ({ n }) => (n.tx_rate || 0) + (n.rx_rate || 0),
+      render: ({ n }) => <span className="mono cell-nowrap">{rates(n) ?? <span className="text-muted">—</span>}</span>,
+    },
+    actionsColumn<Entry>(({ n, key }) => nodeActions(n, key)),
+  ];
+  const listEl = (
+    <Card fill={1} noPadding>
+      {actionsFor()}
+      <Table id="nodes.list" columns={columns} data={entries} rowKey={(x) => x.key} depth={(x) => x.depth} paginate={false} selection={selection}
+        rowClassName={({ n }) => (n.disabled ? 'disabled-row' : undefined)} emptyText={t('app.loading')}
+        onRowClick={(x, _i, origin) => openDetails(x.key, origin)} />
+    </Card>
+  );
+
   const graphEl = (
     <NodesGraphView
       full
@@ -339,9 +388,9 @@ export default function NodesPage() {
   );
 
   return (
-    <div className="hy-topo-full">
+    <div className={view === 'canvas' ? 'hy-topo-full' : 'hy-page'}>
       <AreaList count={topology.length} selection={selection} groups={[{ key: 'nodes', items }]} />
-      <div ref={canvasRef} style={{ display: 'contents' }}>{graphEl}</div>
+      <div ref={canvasRef} style={{ display: 'contents' }}><ViewPane view={view} selected={selection.selected}>{view === 'canvas' ? graphEl : listEl}</ViewPane></div>
 
       <NodeModal
         open={modalOpen}

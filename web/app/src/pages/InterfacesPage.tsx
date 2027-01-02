@@ -1,15 +1,15 @@
-import { useState, useCallback, type MouseEvent } from 'react';
+import { useState, useCallback, type MouseEvent, type ReactNode } from 'react';
 import { useNavSelect } from '@/hooks/useNavSelect';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
-  IconShare2, IconTrash, IconZap, useToast, useConfirm, useSelection, type RowAction,
+  Badge, Card, IconEye, IconEyeOff, IconGlobe, IconPencil, IconPlus, IconPower, IconRefreshCw, IconRotateCw,
+  IconShare2, IconTrash, IconZap, Table, Tooltip, actionsColumn, useToast, useConfirm, useSelection, type Column, type RowAction,
 } from '@hy2scale/ui';
 import * as api from '@/api';
 import type { IfaceEntry, IfaceFamily, IfaceFamilyKey, IfaceAddr, Egress } from '@/api/types';
-import { isLinkLocal6 } from '@/utils/ipaddr';
+import { ipSortKey, isLinkLocal6 } from '@/utils/ipaddr';
 import InterfaceModal, { childToBody } from '@/components/InterfaceModal';
 import InterfaceDeleteModal from '@/components/InterfaceDeleteModal';
 import InterfaceDetailModal from '@/components/InterfaceDetailModal';
@@ -19,6 +19,10 @@ import InterfacesTopoView from '@/components/InterfacesTopoView';
 import { useIfaceOpts } from '@/store/ifaceOpts';
 import { useNodeStore } from '@/store/node';
 import { usePageActions } from '@/store/barActions';
+import { usePageView } from '@/store/pageView';
+import ViewPane from '@/shell/ViewPane';
+import { ListScope } from '@/hooks/useDeselectOnBlankClick';
+import { PublicIP } from '@/components/CountryFlag';
 import { AreaList, Dot, type AreaItem } from '@/shell/area';
 import { BarActions, BarButton } from '@/shell/BarButton';
 import SelectionBar from '@/shell/SelectionBar';
@@ -55,6 +59,7 @@ export default function InterfacesPage() {
     refetchInterval: 2000,
   });
   const all = data?.interfaces || [];
+  const { view } = usePageView('interfaces');
   const showHidden = useIfaceOpts((s) => s.showHidden);
   const setShowHidden = useIfaceOpts((s) => s.setShowHidden);
   const hiddenCount = all.filter(isHiddenIface).length;
@@ -294,6 +299,11 @@ export default function InterfacesPage() {
         else setPicking(true);
       },
     },
+    // the canvas has it in its style menu
+    view === 'list' && hiddenCount > 0 && {
+      key: 'hidden', icon: showHidden ? <IconEye /> : <IconEyeOff />, label: t('iface.showHidden'), active: showHidden, testId: 'show-hidden',
+      onClick: () => setShowHidden(!showHidden),
+    },
   ]);
   /** What is wrong with it, else its address. */
   const subLine = (x: IfaceEntry) => {
@@ -318,14 +328,76 @@ export default function InterfacesPage() {
     onOpen: (el) => { const r = el.getBoundingClientRect(); setDetailFrom({ x: r.left + r.width / 2, y: r.top + r.height / 2 }); setDetail(x.name); },
   });
   const main = (x: IfaceEntry) => !isHiddenIface(x);
+  // a sub-interface whose NIC is gone still has its place
+  const mainRows = [...withKids(tops.filter(main)), ...children.filter((c) => !known.has(c.parent)).map((x) => ({ x, depth: 0 }))];
+  const otherRows = withKids(tops.filter((x) => !main(x)));
   const directory = (
     <AreaList count={list.length} selection={selection} groups={[
-      // a sub-interface whose NIC is gone still has its place
-      { key: 'ifaces', items: [...withKids(tops.filter(main)), ...children.filter((c) => !known.has(c.parent)).map((x) => ({ x, depth: 0 }))].map(item) },
-      { key: 'others', label: t('iface.others'), items: withKids(tops.filter((x) => !main(x))).map(item) },
+      { key: 'ifaces', items: mainRows.map(item) },
+      { key: 'others', label: t('iface.others'), items: otherRows.map(item) },
     ]} />
   );
   const emptyText = <span>{isError ? `${t('iface.loadFailed')}: ${String((error as any)?.message || error)}` : data ? t('iface.empty') : t('app.loading')}</span>;
+
+  // ---- the list ----
+  const addrLine = (x: IfaceEntry, fam: IfaceFamilyKey) => {
+    const f = x[fam];
+    const addrs = f && f.mode !== 'off' ? orderedAddrs(f, fam) : [];
+    const badge = egressBadge(x, fam);
+    let main: ReactNode = null;
+    if (addrs.length) {
+      main = (
+        <>
+          <span data-testid={`addr-${fam}`}>{addrs[0].prefix}</span>
+          {addrs.length > 1 && (
+            <Tooltip content={<div className="cell-lines">{addrs.map((a) => <span key={a.prefix}>{a.prefix}</span>)}</div>}><Badge variant="muted">+{addrs.length - 1}</Badge></Tooltip>
+          )}
+        </>
+      );
+    } else if (f && f.mode !== 'off' && f.state === 'acquiring') main = <span className="iface-pending">{t('iface.acquiring')}</span>;
+    else if (f && f.mode !== 'off' && f.state === 'failed') main = <span className="iface-bad" title={f.error || undefined}>{t('iface.failed')}</span>;
+    return main || badge ? <span className="iface-line" key={fam} data-fam={fam}>{main}{badge}</span> : null;
+  };
+  const pubLine = (x: IfaceEntry, fam: IfaceFamilyKey) => {
+    const p = x.public?.[fam];
+    if (!p) return null;
+    return (
+      <span className="iface-line" key={fam} data-fam={fam}>
+        {p.ok ? <PublicIP ip={p.ip} testId={`pub-${fam}`} /> : <span className="iface-bad" title={p.error || undefined}>{t('iface.unavailable')}</span>}
+      </span>
+    );
+  };
+  const lines = (xs: ReactNode[]) => {
+    const some = xs.filter(Boolean);
+    return some.length ? <div className="cell-lines">{some}</div> : <span className="text-muted">—</span>;
+  };
+  type Row = { x: IfaceEntry; depth: number };
+  const columns: Column<Row>[] = [
+    {
+      key: 'name', title: t('iface.name'), className: 'col-name', hideable: false, sortValue: ({ x }) => x.name,
+      render: ({ x }) => (
+        <span className="name-with-mark">
+          <Dot tone={x.enabled === false ? 'gray' : x.up ? 'green' : 'red'} />
+          <span className="peer-name-cell">{x.name}</span>
+          <IfaceTypeBadge iface={x} />
+          {x.role && <span className="iface-tag">{t(`iface.role.${x.role}`)}</span>}
+          {punchIface === x.name && <span className="iface-tag punch" data-testid="tag-punch">{t('iface.punchTag')}</span>}
+          {peerEgress.has(x.name) && <span className="iface-tag" data-testid="tag-peer-egress">{t('iface.peerEgressTag')}</span>}
+          {x.kind === 'child' && x.vlan?.enabled && <span className="iface-tag" data-testid="tag-vlan">{t('iface.vlanTag', { id: x.vlan.id })}</span>}
+          {x.enabled === false ? <span className="iface-tag off">{t('iface.disabledTag')}</span> : !x.up && <span className="iface-tag off">{t('iface.down')}</span>}
+        </span>
+      ),
+    },
+    {
+      key: 'addr', title: t('iface.address'), sortValue: ({ x }) => ipSortKey(orderedAddrs(x.ipv4, 'ipv4')[0]?.prefix || orderedAddrs(x.ipv6, 'ipv6')[0]?.prefix),
+      render: ({ x }) => lines(FAMS.map((fam) => addrLine(x, fam))),
+    },
+    {
+      key: 'pub', title: t('iface.publicIp'), sortValue: ({ x }) => ipSortKey(x.public?.ipv4?.ip || x.public?.ipv6?.ip),
+      render: ({ x }) => lines(FAMS.map((fam) => pubLine(x, fam))),
+    },
+    actionsColumn<Row>(({ x }) => ifaceActions(x)),
+  ];
 
   const modals = (
     <>
@@ -376,9 +448,18 @@ export default function InterfacesPage() {
   );
 
   return (
-    <div className="hy-topo-full">
+    <div className={view === 'canvas' ? 'hy-topo-full' : 'hy-page'}>
       {directory}
-      <InterfacesTopoView
+      <ViewPane view={view} selected={selection.selected}>{view === 'list' ? (
+        <Card fill={1} noPadding>
+          {actionBar}
+          <ListScope selection={selection}>
+            <Table id="interfaces.list" columns={columns} data={[...mainRows, ...otherRows]} rowKey={(r) => r.x.name} depth={(r) => r.depth}
+              paginate={false} selection={selection} emptyText={emptyText} rowClassName={({ x }) => (x.enabled === false ? 'disabled-row' : undefined)}
+              onRowClick={({ x }, _i, origin) => { setDetailFrom(origin); setDetail(x.name); }} />
+          </ListScope>
+        </Card>
+      ) : <InterfacesTopoView
         list={list}
         egress={egress}
         punchIface={punchIface}
@@ -393,7 +474,7 @@ export default function InterfacesPage() {
         showHidden={showHidden}
         onShowHidden={setShowHidden}
         hiddenCount={hiddenCount}
-      />
+      />}</ViewPane>
       {modals}
     </div>
   );

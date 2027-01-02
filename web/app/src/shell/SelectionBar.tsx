@@ -39,6 +39,6 @@ export default function SelectionBar({ count, onClear, more, children }: {
 export function pickRow(selection: { selectKeys: (keys: string[]) => void }, key: string) {
   selection.selectKeys([key]);
   requestAnimationFrame(() => {
-    document.querySelector(`tr[data-row-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' });
+    document.querySelector(`[data-row-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' });
   });
 }

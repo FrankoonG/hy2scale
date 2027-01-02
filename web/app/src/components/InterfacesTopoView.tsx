@@ -471,8 +471,8 @@ export default function InterfacesTopoView({
                     data-testid={`iface-style-${k}`}
                     onClick={() => { close(); if (k !== style) morphTo(() => setStyle(k)); }}
                   >
-                    <span className="hy-dd-check">{k === style && <IconCheck size={14} />}</span>
                     <span className="hy-topo-canvas-name">{styleLabel(k)}</span>
+                    <span className="hy-dd-check">{k === style && <IconCheck size={14} />}</span>
                   </button>
                 ))}
                 <div className="hy-dd-divider" />

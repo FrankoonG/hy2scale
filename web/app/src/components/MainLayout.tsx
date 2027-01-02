@@ -6,6 +6,7 @@ import { AnimatePresence } from 'framer-motion';
 import { HoverTip, Sidebar, useMediaQuery, IconChevronLeft, IconChevronRight } from '@hy2scale/ui';
 import { useAuthStore } from '@/store/auth';
 import { useColumn } from '@/store/layout';
+import { usePageView } from '@/store/pageView';
 import LogoMenu from '@/components/LogoMenu';
 import BrandLogo from '@/components/login/BrandLogo';
 import ContentBar from '@/shell/ContentBar';
@@ -14,9 +15,6 @@ import { playAppEnter, takeHandoff } from '@/hooks/authTransition';
 import { bottomNav, navGroups, navIcons, navKeys, navPath } from '@/shell/nav';
 import { SearchField, isMac } from '@/shell/SearchField';
 import SearchPalette from '@/shell/SearchPalette';
-
-/** Pages whose content is one canvas, edge to edge. */
-const CANVAS = ['nodes', 'interfaces'];
 
 /**
  * The frame: an icon rail for the pages, the page's directory (the search,
@@ -36,6 +34,7 @@ export default function MainLayout({ children }: { children: ReactNode }) {
 
   const forcePasswordChange = useAuthStore((s) => s.forcePasswordChange);
   const page = navKeys.find((k) => location.pathname.startsWith(navPath(k))) || 'overview';
+  const { view } = usePageView(page);
 
   const hasList = useColumn((s) => s.lists > 0);
   const hidden = useColumn((s) => !!s.hidden[page]);
@@ -110,9 +109,10 @@ export default function MainLayout({ children }: { children: ReactNode }) {
               </button>
             </HoverTip>
           )}
-          <ContentBar title={t(`nav.${page}`)} listShown={listShown} narrow={narrow} onMenu={() => setNavOpen(true)}
+          <ContentBar page={page} title={t(`nav.${page}`)} listShown={listShown} narrow={narrow} onMenu={() => setNavOpen(true)}
             search={!listShown ? search('in-bar') : undefined} />
-          <div className={clsx('con-content', CANVAS.includes(page) && 'full')} ref={content}>
+          {/* a canvas goes edge to edge */}
+          <div className={clsx('con-content', view === 'canvas' && 'full')} ref={content}>
             <div className="page-enter" key={page}>{children}</div>
           </div>
         </div>

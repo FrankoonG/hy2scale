@@ -45,13 +45,11 @@ export interface TableProps<T> {
   /** Rows as a table, or as cards: the first column titles a card, the
    *  other shown columns are its fields (same columns, sort and pages). */
   view?: 'table' | 'cards';
-  /** A card's own content in the card view (instead of title and fields). */
-  renderCard?: (row: T, index: number) => ReactNode;
-  /** In the card view: a control at the card's bottom right (an actions menu). */
-  cardEnd?: (row: T, index: number) => ReactNode;
+  /** How far a row stands under the one before it (a tree, listed in order); not while the list is sorted. */
+  depth?: (row: T) => number;
 }
 
-export function Table<T>({ columns: allColumns, data: rawData, rowKey, rowClassName, emptyText, selection, id, paginate = true, onRowClick: rowAction, view = 'table', renderCard, cardEnd }: TableProps<T>) {
+export function Table<T>({ columns: allColumns, data: rawData, rowKey, rowClassName, emptyText, selection, id, paginate = true, onRowClick: rowAction, view = 'table', depth }: TableProps<T>) {
   const tid = tableId(id, allColumns.map((c) => c.key));
   const prefs = useColumnPrefs(tid, allColumns);
   const columns = prefs.visible;
@@ -66,7 +64,8 @@ export function Table<T>({ columns: allColumns, data: rawData, rowKey, rowClassN
   const offset = paginate ? pager.start : 0;
 
   if (view === 'cards') {
-    const [head, ...fields] = columns;
+    const [head, ...fields] = columns.filter((c) => c.key !== 'actions');
+    const end = columns.find((c) => c.key === 'actions');
     return (
       // the card's fields follow the columns chosen in the table view
       <div className="hy-table-box cards">
@@ -83,13 +82,13 @@ export function Table<T>({ columns: allColumns, data: rawData, rowKey, rowClassN
                   if (rowAction) rowAction(row, i, rowOrigin(e.currentTarget));
                   else selection?.toggle(key);
                 }}>
-                {renderCard ? renderCard(row, i) : <>
                 <div className="hy-row-card-head">
                   {selection && (
                     <input type="checkbox" className="hy-row-card-check" checked={!!isSelected}
                       onClick={(e) => e.stopPropagation()} onChange={() => selection.toggle(key)} />
                   )}
                   <div className="hy-row-card-title">{head?.render(row, i)}</div>
+                  {end?.render(row, i)}
                 </div>
                 {fields.length > 0 && (
                   <dl className="hy-row-card-fields">
@@ -100,8 +99,6 @@ export function Table<T>({ columns: allColumns, data: rawData, rowKey, rowClassN
                     ))}
                   </dl>
                 )}
-                </>}
-                {cardEnd && <div className="hy-row-card-end">{cardEnd(row, i)}</div>}
               </div>
             );
           })}
@@ -177,8 +174,8 @@ export function Table<T>({ columns: allColumns, data: rawData, rowKey, rowClassN
                     <input type="checkbox" checked={!!isSelected} onChange={() => selection.toggle(key)} />
                   </td>
                 )}
-                {columns.map((col) => (
-                  <td key={col.key} className={col.className}>{col.render(row, i)}</td>
+                {columns.map((col, ci) => (
+                  <td key={col.key} className={col.className} style={ci === 0 && depth && !sortCol && depth(row) > 0 ? { paddingLeft: 10 + depth(row) * 20 } : undefined}>{col.render(row, i)}</td>
                 ))}
               </tr>
             );

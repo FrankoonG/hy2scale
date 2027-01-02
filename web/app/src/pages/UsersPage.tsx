@@ -26,6 +26,8 @@ import { usePageFilter } from '@/store/searchScope';
 import { BarButton } from '@/shell/BarButton';
 import SelectionBar from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
+import { usePageView } from '@/store/pageView';
+import ViewPane from '@/shell/ViewPane';
 import UsageMeter from '@/components/UsageMeter';
 import { BulkButtons, pickSelected } from '@/components/SelectionActions';
 import { boldMarkup } from '@/utils/richText';
@@ -108,6 +110,7 @@ export default function UsersPage() {
     ] },
   ]);
 
+  const { view } = usePageView('users');
   const selection = useSelection(shown.map((u) => u.id));
   useNavSelect(useMemo(() => shown.map((u) => u.id), [shown]), selection);
   const selected = pickSelected(shown, selection.selected, (u) => u.id);
@@ -144,7 +147,7 @@ export default function UsersPage() {
       ),
     },
     {
-      key: 'exit', title: t('users.exitKind'),
+      key: 'exit', title: t('users.exitKind'), className: 'cell-wide',
       sortValue: (u) => {
         const kind = userKind(u);
         if (kind === 'access') return t('users.nodeAccess');
@@ -209,7 +212,7 @@ export default function UsersPage() {
       },
     },
     {
-      key: 'traffic', title: t('users.traffic'), width: '130px', className: 'col-right',
+      key: 'traffic', title: t('users.traffic'), width: '130px', className: 'col-right cell-wide',
       sortValue: (u) => u.traffic_used,
       render: (u) => <UsageMeter used={u.traffic_used} limit={u.traffic_limit} format={gb(2)} formatLimit={gb(1)} />,
     },
@@ -264,10 +267,11 @@ export default function UsersPage() {
           <BarButton icon={IconUndo} label={t('users.bulkResetTraffic')} onClick={() => actions.reset(selected)} testId="bulk-reset" />
         </BulkButtons>
       </SelectionBar>
-      <Card fill={1} noPadding>
+      <ViewPane view={view} selected={selection.selected}><Card fill={1} noPadding>
         <ListScope selection={selection}>
           <Table
             id="users"
+            view={view === 'cards' ? 'cards' : 'table'}
             columns={userColumns}
             data={shown}
             rowKey={(u) => u.id}
@@ -277,7 +281,7 @@ export default function UsersPage() {
             onRowClick={(u, _i, origin) => info.show({ user: u, tab: 'details' }, origin)}
           />
         </ListScope>
-      </Card>
+      </Card></ViewPane>
 
       {dialogs}
 

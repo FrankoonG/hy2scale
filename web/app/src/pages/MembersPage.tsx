@@ -15,6 +15,8 @@ import { ContentActions } from '@/shell/ContentActions';
 import { BarButton } from '@/shell/BarButton';
 import SelectionBar, { pickRow } from '@/shell/SelectionBar';
 import { usePageActions } from '@/store/barActions';
+import { usePageView } from '@/store/pageView';
+import ViewPane from '@/shell/ViewPane';
 import { ListScope } from '@/hooks/useDeselectOnBlankClick';
 import { pickSelected } from '@/components/SelectionActions';
 import MeshAddModal from '@/components/mesh/MeshAddModal';
@@ -70,6 +72,7 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
   const [busy, setBusy] = useState(false);
   const members = net.members || [];
   const online = members.filter((m) => m.online).length;
+  const { view } = usePageView('members');
   const selection = useSelection(members.map((m) => m.device));
   const selected = pickSelected(members, selection.selected, (m) => m.device);
   const one = selected.length === 1 ? selected[0] : null;
@@ -131,7 +134,7 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
       ),
     },
     { key: 'ipv4', title: 'IPv4', sortValue: (m) => m.ipv4 || null, render: (m) => <span className="mono">{m.ipv4}</span> },
-    { key: 'ipv6', title: 'IPv6', sortValue: (m) => m.ipv6 || null, render: (m) => <span className="mono">{m.ipv6}</span> },
+    { key: 'ipv6', title: 'IPv6', className: 'cell-wide', sortValue: (m) => m.ipv6 || null, render: (m) => <span className="mono">{m.ipv6}</span> },
     { key: 'role', title: t('mesh.role'), sortValue: (m) => m.role, render: (m) => <Badge variant={roleVariant(m.role)}>{t(`mesh.roles.${m.role}`)}</Badge> },
     {
       key: 'state', title: t('mesh.status'), sortValue: (m) => (m.online ? 1 : 0), render: (m) => (
@@ -176,7 +179,7 @@ function NetworkView({ net, pick, onPicked, onInvite }: {
       </div>
       <Admissions net={net} />
       <ListScope selection={selection}>
-        <Table id={`mesh-${net.id}`} columns={columns} data={members} rowKey={(m) => m.device} emptyText={t('mesh.noMembers')} selection={selection} />
+        <ViewPane view={view} selected={selection.selected}><Table id={`mesh-${net.id}`} view={view === 'cards' ? 'cards' : 'table'} columns={columns} data={members} rowKey={(m) => m.device} emptyText={t('mesh.noMembers')} selection={selection} /></ViewPane>
       </ListScope>
     </Card>
   );

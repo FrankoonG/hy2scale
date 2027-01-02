@@ -2,6 +2,7 @@
 /* ====== Interfaces page ====== */
 /* Two fixed lines per cell (IPv4 / IPv6). */
 .iface-muted{color:var(--text-muted)}
+.iface-line{display:inline-flex;align-items:center;gap:6px;min-height:20px}
 .iface-bad{color:var(--red);font-weight:500;font-family:var(--font)}
 .iface-pending{color:var(--text-muted);font-style:italic;font-family:var(--font)}
 /* Egress badge: hy-badge look; solid = selected, ghost = hover-only switch. */
