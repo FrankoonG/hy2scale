@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -12,8 +14,6 @@ import (
 
 // GeoDir is the GeoIP databases' directory, next to the configuration.
 const GeoDir = "geoip"
-
-var errGeoAuto = errors.New("databases are updated automatically; switch to manual to change them")
 
 // openGeoStore opens the GeoIP store next to the configuration and hands
 // its databases to the engine. Paths from an older configuration are
@@ -80,6 +80,7 @@ func (k *Control) geoRoutes(mux *http.ServeMux) {
 			writeJSON(w, s.Places(q.Get("country"), q.Get("region"), q.Get("lang")))
 		}
 	})
+	// every automatic database on ("auto") or off ("manual")
 	mux.HandleFunc("PUT /v1/geoip/mode", func(w http.ResponseWriter, r *http.Request) {
 		s := store(w)
 		if s == nil {
@@ -95,27 +96,58 @@ func (k *Control) geoRoutes(mux *http.ServeMux) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, s.Status())
 	})
+	// one automatic database on or off
+	mux.HandleFunc("PUT /v1/geoip/entries/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s := store(w)
+		if s == nil {
+			return
+		}
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if !readOverlayJSON(w, r, &req) {
+			return
+		}
+		if req.Enabled == nil {
+			writeErr(w, http.StatusBadRequest, errors.New(`"enabled" must be true or false`))
+			return
+		}
+		if err := s.SetEntry(r.PathValue("id"), *req.Enabled); err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, s.Status())
+	})
+	// {"id": …}: of that automatic database only
 	mux.HandleFunc("POST /v1/geoip/update", func(w http.ResponseWriter, r *http.Request) {
 		s := store(w)
 		if s == nil {
 			return
 		}
-		if s.Mode() != geostore.ModeAuto {
-			writeErr(w, http.StatusConflict, errors.New("automatic updates are off"))
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil && err != io.EOF {
+			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		s.TriggerCheck()
+		switch {
+		case s.Mode() != geostore.ModeAuto:
+			writeErr(w, http.StatusConflict, errors.New("automatic updates are off"))
+			return
+		case req.ID == "":
+			s.TriggerCheck()
+		case !s.TriggerCheck(req.ID):
+			writeErr(w, http.StatusConflict, errors.New("this database is off"))
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/geoip/upload", func(w http.ResponseWriter, r *http.Request) {
 		s := store(w)
 		if s == nil {
-			return
-		}
-		if s.Mode() == geostore.ModeAuto {
-			writeErr(w, http.StatusConflict, errGeoAuto)
 			return
 		}
 		info, err := s.Install(http.MaxBytesReader(w, r.Body, geostore.MaxUpload))
@@ -133,17 +165,24 @@ func (k *Control) geoRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, info)
 	})
-	mux.HandleFunc("DELETE /v1/geoip/{kind}", func(w http.ResponseWriter, r *http.Request) {
+	// an uploaded database (by its kind), or the file of an automatic one
+	// that is off
+	mux.HandleFunc("DELETE /v1/geoip/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s := store(w)
 		if s == nil {
 			return
 		}
-		if s.Mode() == geostore.ModeAuto {
-			writeErr(w, http.StatusConflict, errGeoAuto)
+		id := r.PathValue("id")
+		switch {
+		case !geostore.ValidKind(id) && !geostore.ValidAuto(id):
+			writeErr(w, http.StatusBadRequest, errors.New("unknown database"))
+			return
+		case s.IsOn(id):
+			writeErr(w, http.StatusConflict, errors.New("turn this database off first"))
 			return
 		}
-		if err := s.Remove(r.PathValue("kind")); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+		if err := s.Remove(id); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

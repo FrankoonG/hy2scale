@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // meta.json: where each database came from (and its HTTP validators, for
@@ -34,11 +35,22 @@ type autoMeta struct {
 	Failed     bool   `json:"failed,omitempty"`
 }
 
+// entryMeta: the last check of one automatic entry.
+type entryMeta struct {
+	LastCheck  string `json:"last_check,omitempty"`
+	LastUpdate string `json:"last_update,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
 type meta struct {
-	// Mode: manual or auto ("" = manual), kept with the files
-	Mode  string               `json:"mode,omitempty"`
-	Files map[string]*fileMeta `json:"files"`
-	Auto  autoMeta             `json:"auto"`
+	// Mode and On: which automatic entries are on ("auto": those of On, all
+	// of them without it, as before the list; else none)
+	Mode string   `json:"mode,omitempty"`
+	On   []string `json:"on,omitempty"`
+
+	Files   map[string]*fileMeta `json:"files"` // by entry (an upload's id is its kind)
+	Auto    autoMeta             `json:"auto"`
+	Entries map[string]entryMeta `json:"entries,omitempty"`
 }
 
 func (s *Store) metaPath() string { return filepath.Join(s.dir, "meta.json") }
@@ -79,7 +91,23 @@ func (s *Store) saveMeta() {
 	}
 }
 
-// fileMeta: the record of kind (nil = none); a copy.
+func (s *Store) entryMeta(id string) entryMeta {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	return s.meta.Entries[id]
+}
+
+func (s *Store) setEntryMeta(id string, m entryMeta) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	if s.meta.Entries == nil {
+		s.meta.Entries = map[string]entryMeta{}
+	}
+	s.meta.Entries[id] = m
+	s.saveMeta()
+}
+
+// fileMeta: the record of an entry's file (nil = none); a copy.
 func (s *Store) fileMeta(kind string) *fileMeta {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
@@ -119,4 +147,27 @@ func (s *Store) autoMeta() autoMeta {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
 	return s.meta.Auto
+}
+
+// storedAuto lists the automatic entries kept as on.
+func (s *Store) storedAuto() []string {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	switch {
+	case s.meta.Mode != ModeAuto:
+		return nil
+	case len(s.meta.On) == 0:
+		return AutoIDs()
+	}
+	return slices.Clone(s.meta.On)
+}
+
+func (s *Store) storeAuto(ids []string) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	s.meta.Mode, s.meta.On = ModeManual, nil
+	if len(ids) > 0 {
+		s.meta.Mode, s.meta.On = ModeAuto, slices.Clone(ids)
+	}
+	s.saveMeta()
 }

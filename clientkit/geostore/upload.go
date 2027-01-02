@@ -29,9 +29,9 @@ func (s *Store) Install(r io.Reader) (DBInfo, error) {
 	return s.installStream(r, "", fileMeta{Source: SourceUpload})
 }
 
-// installStream is Install of a database that must be of kind want ("" =
-// any), recorded with fm.
-func (s *Store) installStream(r io.Reader, want string, fm fileMeta) (DBInfo, error) {
+// installStream is Install of the automatic entry id's file ("" = an
+// upload), recorded with fm.
+func (s *Store) installStream(r io.Reader, id string, fm fileMeta) (DBInfo, error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return DBInfo{}, err
 	}
@@ -48,7 +48,7 @@ func (s *Store) installStream(r io.Reader, want string, fm fileMeta) (DBInfo, er
 		os.Remove(tmp)
 		return DBInfo{}, err
 	}
-	return s.installTemp(tmp, want, fm)
+	return s.installTemp(tmp, id, fm)
 }
 
 // unpack writes the database in r to w.

@@ -119,7 +119,7 @@ func (k *Control) Close() {
 	k.saveMinutes()
 	k.forwards.closeAll()
 	if k.geo != nil {
-		k.geo.DisableAuto()
+		k.geo.Stop()
 	}
 	k.overlay.mu.Lock()
 	defer k.overlay.mu.Unlock()
