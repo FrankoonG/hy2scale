@@ -49,10 +49,10 @@ export default function IKEv2Tab() {
     }
   }, { enabled, mode, pool, pool6, certId, psk, pskUserMode, localId, mtu, exitPath, exitPolicy });
 
-  const handleSave = async () => {
-    if (!pool) { toast.error(t('ikev2.poolRequired')); return; }
-    if (mode === 'mschapv2' && !certId) { toast.error(t('ikev2.certRequired')); return; }
-    if (mode === 'psk' && !psk) { toast.error(t('ikev2.pskRequired')); return; }
+  const handleSave = async (): Promise<boolean> => {
+    if (!pool) { toast.error(t('ikev2.poolRequired')); return false; }
+    if (mode === 'mschapv2' && !certId) { toast.error(t('ikev2.certRequired')); return false; }
+    if (mode === 'psk' && !psk) { toast.error(t('ikev2.pskRequired')); return false; }
 
     setLoading(true);
     try {
@@ -71,8 +71,10 @@ export default function IKEv2Tab() {
       toast.success(t('ikev2.saved'));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['ikev2'] });
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setLoading(false);
     }

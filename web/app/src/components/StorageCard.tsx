@@ -42,14 +42,16 @@ function useStorageForm(kind: StoredFeature, cur?: StorageKind) {
     setMb(String(cur.max_mb));
   };
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     setSaving(true);
     try {
       await updateStorageSettings({ [kind]: { enabled, retention_days: Number(days) || 1, max_mb: Number(mb) || 1 } });
       await qc.invalidateQueries({ queryKey: ['storageSettings'] });
       toast.success(t('storage.saved'));
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setSaving(false);
     }

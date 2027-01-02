@@ -73,7 +73,6 @@ export default function SetPane({ kind, group, editing, cfg, view, onDone }: {
   const opened = useRef(JSON.stringify([name, rules, def ?? null]));
   const openedText = useRef('');
   const dirty = JSON.stringify([name, rules, def ?? null]) !== opened.current || (tab === 'config' && text !== openedText.current);
-  useUnsaved(dirty);
 
   const isPolicy = kind === 'policy';
   const conditions = useMemo(() => (cfg?.conditions || []).filter((c) => c.id !== editing?.id).map((c) => ({ id: c.id, name: c.name })), [cfg, editing]);
@@ -128,14 +127,14 @@ export default function SetPane({ kind, group, editing, cfg, view, onDone }: {
     }
   };
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     const nm = name.trim();
-    if (!nm) { setError({ msg: t('policy.nameRequired') }); return; }
-    if ((isPolicy ? cfg?.policies : cfg?.conditions)?.some((s) => s.name.trim() === nm && s.id !== editing?.id)) { setError({ msg: t('policy.nameTaken') }); return; }
+    if (!nm) { setError({ msg: t('policy.nameRequired') }); return false; }
+    if ((isPolicy ? cfg?.policies : cfg?.conditions)?.some((s) => s.name.trim() === nm && s.id !== editing?.id)) { setError({ msg: t('policy.nameTaken') }); return false; }
     let body: { rules: Rule[]; default?: End } = { rules, default: def };
     if (tab === 'config') {
       const parsed = await parseText();
-      if (!parsed) return;
+      if (!parsed) return false;
       body = parsed;
     }
     setSaving(true);
@@ -149,6 +148,7 @@ export default function SetPane({ kind, group, editing, cfg, view, onDone }: {
       await qc.invalidateQueries({ queryKey: ['policy'] });
       toast.success(t('policy.saved'));
       if (now.current.here) onDone(editing?.id ?? res.id, { tab: now.current.tab, folds: now.current.folds });
+      return true;
     } catch (e: any) {
       const msg = String(e?.message || e);
       const path = e instanceof PolicyValidationError ? e.path : undefined;
@@ -161,10 +161,13 @@ export default function SetPane({ kind, group, editing, cfg, view, onDone }: {
         setError({ msg, path });
         if (path) fold(foldsAt(body.rules, path));
       }
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  useUnsaved(dirty, { save, revert });
 
   const remove = async () => {
     if (!editing) return;

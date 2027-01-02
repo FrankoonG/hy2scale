@@ -46,7 +46,7 @@ export default function WgServerCard({ wgQ, onAddress, noActions }: {
     setMtu(String(d.mtu || 1420));
   }, { enabled, listenPort, address, address6, privKey, mtu });
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setSaving(true);
     try {
       await api.updateWireGuard({
@@ -56,7 +56,11 @@ export default function WgServerCard({ wgQ, onAddress, noActions }: {
       toast.success(t('wg.saved'));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['wireguard'] });
-    } catch (e: any) { toast.error(String(e.message || e)); }
+      return true;
+    } catch (e: any) {
+      toast.error(String(e.message || e));
+      return false;
+    }
     finally { setSaving(false); }
   };
 

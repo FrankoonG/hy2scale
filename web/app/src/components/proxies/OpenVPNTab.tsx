@@ -72,9 +72,9 @@ export default function OpenVPNTab() {
     }
   }, { enabled, port, proto, listenIP, pool, pool6, certId, mtu, dns, control, digest, shape, fullTunnel, tunnelIPv6, routes, extra });
 
-  const save = async (rotateKey = false) => {
-    if (!pool) { toast.error(t('openvpn.poolRequired')); return; }
-    if (!certId) { toast.error(t('openvpn.caRequired')); return; }
+  const save = async (rotateKey = false): Promise<boolean> => {
+    if (!pool) { toast.error(t('openvpn.poolRequired')); return false; }
+    if (!certId) { toast.error(t('openvpn.caRequired')); return false; }
     setLoading(true);
     try {
       await api.updateOpenVPN({
@@ -86,8 +86,10 @@ export default function OpenVPNTab() {
       toast.success(t(rotateKey ? 'openvpn.keyRotated' : 'openvpn.saved'));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['openvpn'] });
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setLoading(false);
     }

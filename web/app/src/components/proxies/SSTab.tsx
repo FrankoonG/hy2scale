@@ -31,15 +31,17 @@ export default function SSTab() {
     }
   }, { enabled, listen, method });
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setLoading(true);
     try {
       await api.updateSS({ listen, enabled, method });
       toast.success(t('ss.saved'));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['ss'] });
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setLoading(false);
     }

@@ -96,9 +96,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <ToastProvider>
           <ConfirmProvider>
             <ToastBridge />
-            <LeaveGuard />
             <TitleTips />
             <UiLabels>
+              <LeaveGuard />
               <App />
             </UiLabels>
           </ConfirmProvider>

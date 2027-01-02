@@ -6,6 +6,7 @@ import i18n from '@/i18n';
 import * as api from '@/api';
 import { useAuthStore } from '@/store/auth';
 import { signOut } from '@/hooks/authTransition';
+import { useLeave } from '@/store/unsaved';
 import { languages, currentLanguage } from '@/components/PrefSwitcher';
 import { useTheme, setThemePref, themePrefs, themeLabelKey } from '@/theme';
 
@@ -16,6 +17,7 @@ import { useTheme, setThemePref, themePrefs, themeLabelKey } from '@/theme';
 export default function UserMenu({ withTheme }: { withTheme?: boolean }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const leave = useLeave();
   const loginUser = useAuthStore((s) => s.username);
   const forcePasswordChange = useAuthStore((s) => s.forcePasswordChange);
   const { data: me } = useQuery({ queryKey: ['me'], queryFn: api.getMe, staleTime: 60000, retry: false });
@@ -43,7 +45,7 @@ export default function UserMenu({ withTheme }: { withTheme?: boolean }) {
         )}
         <MenuSeparator />
         <MenuItem icon={IconLogOut} disabled={forcePasswordChange} testId="user-menu-logout"
-          onClick={() => { close(); signOut(navigate); }}>
+          onClick={async () => { close(); if (await leave()) signOut(navigate); }}>
           {t('app.logout')}
         </MenuItem>
       </>

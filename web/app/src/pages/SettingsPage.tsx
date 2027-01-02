@@ -7,7 +7,7 @@ import * as api from '@/api';
 import { useAuthStore } from '@/store/auth';
 import { AreaList } from '@/shell/area';
 import { SaveActions } from '@/shell/ContentActions';
-import { useUnsaved } from '@/store/unsaved';
+import { useLeave } from '@/store/unsaved';
 import { useSystemForm, useWebForm, usePasswordForm, type SystemSection } from './settings/forms';
 import NetworkTab from './settings/NetworkTab';
 import DnsTab from './settings/DnsTab';
@@ -36,7 +36,8 @@ export default function SettingsPage() {
   // A forced password change leaves only the account page.
   const activeTab: SettingsTab = forcePasswordChange ? 'account' : tab;
 
-  // Form state stays here so switching tabs keeps unsaved edits.
+  // A sub-page left with edits asks first, so one form at a time has any.
+  const leave = useLeave();
   const sys = useSystemForm(settingsQ);
   const web = useWebForm(settingsQ);
   const pw = usePasswordForm();
@@ -81,7 +82,6 @@ export default function SettingsPage() {
   // Each sub-page is saved as a whole, from the content bar.
   const section: Partial<Record<SettingsTab, SystemSection>> = { network: 'network', dns: 'dns', public: 'public', nested: 'nested', upgrade: 'update' };
   const sec = section[activeTab];
-  useUnsaved(Object.values(section).some((s) => sys.dirty(s)) || web.dirty || pw.dirty);
   const SAVE_ID: Partial<Record<SettingsTab, string>> = { public: 'public-ip-save', upgrade: 'auto-update-save' };
   const actions = sec ? (
     <SaveActions dirty={sys.dirty(sec)} saving={sys.saving === sec} onSave={() => sys.save(sec)} onRevert={() => sys.revert(sec)}
@@ -96,7 +96,7 @@ export default function SettingsPage() {
     <div className="hy-page">
       <AreaList groups={groups.map((g) => ({ key: g.key, label: g.label, items: g.pages.map(([key, label]) => ({
         key, label, active: key === activeTab, disabled: forcePasswordChange && key !== 'account', testId: `settings-${key}`,
-        onClick: () => setTab(key),
+        onClick: async () => { if (key === activeTab || await leave()) setTab(key); },
       })) }))} />
       {actions}
       <TabPanel fill axis="y" activeKey={activeTab} keys={groups.flatMap((g) => g.pages.map(([key]) => key))}>

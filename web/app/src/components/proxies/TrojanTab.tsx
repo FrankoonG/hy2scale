@@ -34,16 +34,18 @@ export default function TrojanTab() {
     }
   }, { enabled, listen, certId, fallback });
 
-  const handleSave = async () => {
-    if (!certs.some((c) => c.id === certId && !!c.key_file)) { toast.error(t('trojan.certRequired')); return; }
+  const handleSave = async (): Promise<boolean> => {
+    if (!certs.some((c) => c.id === certId && !!c.key_file)) { toast.error(t('trojan.certRequired')); return false; }
     setLoading(true);
     try {
       await api.updateTrojan({ listen: listen.trim(), enabled, cert_id: certId, fallback: fallback.trim() });
       toast.success(t('trojan.saved'));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['trojan'] });
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setLoading(false);
     }

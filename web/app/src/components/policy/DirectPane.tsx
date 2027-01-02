@@ -52,7 +52,7 @@ export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone:
   const setLocal = (p: Partial<PolicySystem['local']>) => setSys((s) => ({ ...s, local: { ...s.local, ...p } }));
   const setFwd = (p: Partial<PolicySystem['forward']>) => setSys((s) => ({ ...s, forward: { ...s.forward, ...p } }));
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     setSaving(true);
     try {
       await updatePolicySettings({
@@ -64,8 +64,10 @@ export default function DirectPane({ cfg, onDone }: { cfg: PolicyConfig; onDone:
       qc.invalidateQueries({ queryKey: ['policyStatus'] });
       toast.success(t('policy.saved'));
       if (here.current) onDone();
+      return true;
     } catch (e: any) {
       toast.error(String(e?.message || e));
+      return false;
     } finally {
       setSaving(false);
     }

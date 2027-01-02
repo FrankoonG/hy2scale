@@ -21,7 +21,9 @@ export function ContentActions({ children }: { children: ReactNode }) {
 
 /** Put back and save, always the last in the bar: off while nothing changed. */
 export function SaveButtons({ dirty, saving, onSave, onRevert, disabled, testId, revertTestId }: {
-  dirty: boolean; saving: boolean; onSave: () => void; onRevert?: () => void;
+  dirty: boolean; saving: boolean; 
+  /** true: saved; false: refused, and it said why */
+  onSave: () => Promise<boolean>; onRevert?: () => void;
   /** no saving at all here (a feature this node lacks) */
   disabled?: boolean; testId?: string; revertTestId?: string;
 }) {
@@ -29,13 +31,13 @@ export function SaveButtons({ dirty, saving, onSave, onRevert, disabled, testId,
   return (
     <div className="con-save">
       {onRevert && <BarButton icon={IconUndo} label={t('app.revert')} onClick={onRevert} disabled={!dirty || saving} testId={revertTestId ?? 'content-revert'} />}
-      <BarButton icon={IconSave} label={t('app.save')} primary onClick={onSave} loading={saving} disabled={!dirty || disabled} testId={testId ?? 'content-save'} />
+      <BarButton icon={IconSave} label={t('app.save')} primary onClick={() => void onSave()} loading={saving} disabled={!dirty || disabled} testId={testId ?? 'content-save'} />
     </div>
   );
 }
 
 /** The same for a form page, which is then also asked about before it is left. */
-export function SaveActions(props: Parameters<typeof SaveButtons>[0]) {
-  useUnsaved(props.dirty);
+export function SaveActions(props: Parameters<typeof SaveButtons>[0] & { onRevert: () => void }) {
+  useUnsaved(props.dirty, { save: props.disabled ? undefined : props.onSave, revert: props.onRevert });
   return <ContentActions><SaveButtons {...props} /></ContentActions>;
 }

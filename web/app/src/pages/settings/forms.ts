@@ -10,9 +10,9 @@ import { signOut } from '@/hooks/authTransition';
 import { sha256 } from '@/hooks/useAuth';
 import { toListItems, fromListItems, type ListItem } from '@/components/OrderedList';
 
-// Form state lives in the page (not in each tab) so switching tabs keeps
-// unsaved edits; each card seeds its own fields and re-seeds only after its
-// own save, so saving one card never reverts another.
+// Form state lives in the page (not in each tab); each card seeds its own
+// fields and re-seeds only after its own save, so saving one card never
+// reverts another.
 
 /** Server defaults of the System tab's numeric fields. */
 export const SYSTEM_DEFAULTS = {
@@ -187,9 +187,9 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
   // All hot-reloadable: DNS (read at handshake time), nested limits, the DNS
   // resolver (cache purged on save; upstreams = `dns`), public IP, punch,
   // the automatic-update schedule.
-  const save = async (sec: SystemSection) => {
+  const save = async (sec: SystemSection): Promise<boolean> => {
     const body = payload(sec);
-    if (!body) return;
+    if (!body) return false;
     setSaving(sec);
     try {
       const { public_ip, ...node } = body;
@@ -199,7 +199,11 @@ export function useSystemForm(settingsQ: UseQueryResult<UISettings>) {
       saved.current = sec;
       resync();
       queryClient.invalidateQueries({ queryKey: ['settings'] });
-    } catch (e: any) { toast.error(String(e.message || e)); }
+      return true;
+    } catch (e: any) {
+      toast.error(String(e.message || e));
+      return false;
+    }
     finally { setSaving(null); }
   };
 
@@ -236,7 +240,7 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
     setRaPorts(s.remote_access_ports || '');
   }, { listen, basePath, httpsCertId, sessionTimeout, subViaNodes, subHTTP, raPorts });
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
     setSaving(true);
     try {
       await api.updateWebSettings({
@@ -248,7 +252,11 @@ export function useWebForm(settingsQ: UseQueryResult<UISettings>) {
       toast.success(t('settings.saved'));
       resync();
       queryClient.invalidateQueries({ queryKey: ['settings'] });
-    } catch (e: any) { toast.error(String(e.message || e)); }
+      return true;
+    } catch (e: any) {
+      toast.error(String(e.message || e));
+      return false;
+    }
     finally { setSaving(false); }
   };
 
@@ -271,10 +279,10 @@ export function usePasswordForm() {
   const [confirmPw, setConfirmPw] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const save = async () => {
-    if (!curPw) { toast.error(t('settings.passwordRequired')); return; }
-    if (!newUser && !newPw) { toast.error(t('settings.enterNewCreds')); return; }
-    if (newPw && newPw !== confirmPw) { toast.error(t('error.passwordMismatch')); return; }
+  const save = async (): Promise<boolean> => {
+    if (!curPw) { toast.error(t('settings.passwordRequired')); return false; }
+    if (!newUser && !newPw) { toast.error(t('settings.enterNewCreds')); return false; }
+    if (newPw && newPw !== confirmPw) { toast.error(t('error.passwordMismatch')); return false; }
     setSaving(true);
     try {
       const curHash = await sha256(curPw);
@@ -282,7 +290,11 @@ export function usePasswordForm() {
       await api.changePassword({ current_password: curHash, new_username: newUser || undefined, new_password: newHash });
       toast.success(t('settings.passwordUpdated'));
       setTimeout(() => signOut(navigate), 2000);
-    } catch (e: any) { toast.error(String(e.message || e)); }
+      return true;
+    } catch (e: any) {
+      toast.error(String(e.message || e));
+      return false;
+    }
     finally { setSaving(false); }
   };
 

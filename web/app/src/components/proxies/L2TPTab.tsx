@@ -32,10 +32,10 @@ export default function L2TPTab() {
     }
   }, { enabled, pool, psk, mtu });
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     if (!pool || !psk) {
       toast.error(t('l2tp.poolPskRequired'));
-      return;
+      return false;
     }
     setLoading(true);
     try {
@@ -43,8 +43,10 @@ export default function L2TPTab() {
       toast.success(t('l2tp.saved'));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['l2tp'] });
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setLoading(false);
     }

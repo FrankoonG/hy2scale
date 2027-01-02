@@ -44,7 +44,7 @@ export default function ListenProxyTab({ protocol }: { protocol: keyof typeof PR
     setTlsCert(p?.tls_cert || '');
   }, { enabled, listen, tlsCert });
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setLoading(true);
     try {
       const data = { id: current?.id ?? protocol, protocol, listen, enabled, tls_cert: tlsCert || undefined };
@@ -53,8 +53,10 @@ export default function ListenProxyTab({ protocol }: { protocol: keyof typeof PR
       toast.success(t(`${ns}.saved`));
       form.resync();
       queryClient.invalidateQueries({ queryKey: ['proxies'] });
+      return true;
     } catch (e: any) {
       toast.error(String(e.message || e));
+      return false;
     } finally {
       setLoading(false);
     }
